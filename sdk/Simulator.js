@@ -305,6 +305,8 @@
     });
   }
   globalThis.FM1SamplePreview = data => request('samples', {data});
+  /* Groove Keystone dev hook: send raw MIDI/SysEx to the simulator and read its main-thread core. */
+  globalThis.FM1SimDebug = {midi: data => request('midi', {data}), core: () => node ? null : preview};
   async function select(track,source) {
     try {await request('select',{track,source});}
     catch(error){

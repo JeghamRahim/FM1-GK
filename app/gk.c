@@ -1,0 +1,592 @@
+/* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
+ * Groove Keystone (GK) performance layer. See gk.h. */
+#include "gk.h"
+#include "instrument.h"
+#include <string.h>
+
+#ifdef FM1_HOST_TEST
+#include <stdatomic.h>
+#define GK_WORD _Atomic(unsigned)
+#else
+#define GK_WORD volatile unsigned
+#endif
+
+/* ------------------------------------------------------------------ data */
+/* bflag: bit0 accent, bit1 slide, bits 2..7 length-1 (1..64 steps). */
+struct gk_pattern {
+    uint8_t bars, grid;
+    uint8_t drum[GK_STEPS], dvel[GK_STEPS];
+    uint8_t note[GK_STEPS], bvel[GK_STEPS], bflag[GK_STEPS];
+};
+enum { GK_PATTERN_BYTES = 2 + 5 * GK_STEPS };
+_Static_assert(sizeof(struct gk_pattern) == GK_PATTERN_BYTES, "gk pattern layout");
+static struct gk_pattern store[GK_SCENES][GK_SLOTS];
+
+static const char *const slot_names[GK_SLOTS + 1] = {
+    "INTRO 1", "INTRO 2", "VAR 1", "VAR 2", "VAR 3", "VAR 4",
+    "FILL 1", "FILL 2", "FILL 3", "FILL 4", "OUTRO 1", "OUTRO 2", "END"};
+/* Pads in white-key order, exactly as the web app's PADS array. */
+static const uint8_t pad_slot[12] = {GK_I1, GK_I2, GK_O1, GK_O2, GK_V1, GK_V2, GK_V3, GK_V4,
+                                     GK_F1, GK_F2, GK_F3, GK_F4};
+/* GK lanes: kick, snare, closed hat, open hat, clap, low tom, high tom, crash.
+ * Each lane tries General MIDI notes until the drum source has a pad. */
+static const uint8_t lane_notes[GK_LANES][4] = {
+    {36, 35, 0, 0}, {38, 40, 37, 0}, {42, 44, 0, 0}, {46, 42, 0, 0},
+    {39, 37, 0, 0}, {41, 43, 45, 0}, {50, 48, 47, 45}, {49, 57, 51, 46}};
+
+static int8_t lane_pad[GK_LANES];
+static uint8_t active, scene, slot, active_var, q_var, q_fill, q_outro, q_scene;
+static uint8_t cur_scene, cur_slot, plan_scene, plan_slot, was_playing, start_pending;
+static uint8_t last_step, cur_len, other_muted;
+static uint8_t engine_id[GK_STEPS]; /* scene*16+slot held by each engine cell, 255 unknown */
+static uint8_t rx_scene = GK_NONE, rx_slot = GK_NONE, rx_quantized;
+static uint32_t rx_ms;
+
+static unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
+static unsigned is_intro(unsigned s) { return s <= GK_I2; }
+static unsigned is_outro(unsigned s) { return s == GK_O1 || s == GK_O2; }
+static unsigned steps_of(const struct gk_pattern *p) { return (p->bars ? p->bars : 1U) * 16U; }
+const char *gk_slot_name(unsigned s) { return s <= GK_SILENT ? slot_names[s] : ""; }
+static unsigned pattern_empty(const struct gk_pattern *p)
+{
+    for (unsigned i = 0; i < GK_STEPS; ++i)
+        if (p->drum[i] || p->note[i]) return 0;
+    return 1;
+}
+static void pattern_clear(struct gk_pattern *p) { memset(p, 0, sizeof *p); p->bars = 1; }
+
+/* --------------------------------------------------------- engine cells */
+static int transport(uint8_t status)
+{
+    const uint8_t m[1] = {status};
+    return groove_midi_local(m, 1) ? -2 : 0;
+}
+static void map_lanes(void)
+{
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        lane_pad[l] = -1;
+        for (unsigned k = 0; k < 4 && lane_notes[l][k] && lane_pad[l] < 0; ++k) {
+            int pad = groove_pad_index(GK_DRUM_TRACK, lane_notes[l][k]);
+            if (pad >= 0 && pad < 16) lane_pad[l] = (int8_t)pad;
+        }
+    }
+}
+/* Build the 64 engine cells of one pattern (both tracks). */
+static void build(const struct gk_pattern *p, struct groove_step drums[GK_STEPS],
+                  struct groove_step bass[GK_STEPS])
+{
+    memset(drums, 0, sizeof(struct groove_step) * GK_STEPS);
+    memset(bass, 0, sizeof(struct groove_step) * GK_STEPS);
+    if (!p) return;
+    unsigned len = steps_of(p);
+    for (unsigned i = 0; i < len; ++i) {
+        uint16_t mask = 0;
+        for (unsigned l = 0; l < GK_LANES; ++l)
+            if ((p->drum[i] >> l) & 1U && lane_pad[l] >= 0) mask |= (uint16_t)(1U << lane_pad[l]);
+        if (mask) { drums[i].drums = mask; drums[i].velocity = p->dvel[i] ? p->dvel[i] : 100; }
+    }
+    for (unsigned i = 0; i < len; ++i) {
+        if (!p->note[i]) continue;
+        unsigned flags = p->bflag[i], n = (flags >> 2) + 1U, accent = flags & 1U, slide = (flags >> 1) & 1U;
+        unsigned vel = accent ? 127U : p->bvel[i] ? (p->bvel[i] > 110 ? 110U : p->bvel[i]) : 95U;
+        unsigned end = i + n;
+        if (end > len) end = len;
+        for (unsigned j = i + 1; j < end; ++j)
+            if (p->note[j]) { end = j; break; }
+        for (unsigned j = i; j < end; ++j) {
+            unsigned last = j + 1 == end;
+            bass[j].note = p->note[i];
+            bass[j].velocity = (uint8_t)vel;
+            /* Gate 15 = full step, 10 = about 60 %. Tie keeps a long note
+             * (or slides into the next one) without a new attack. */
+            unsigned gate = end - i == 1 && !slide ? 10U : 15U;
+            unsigned tie = !last || slide;
+            bass[j].drums = (uint16_t)((gate << 5) | (tie ? 1U << 12 : 0U));
+        }
+    }
+}
+static unsigned id_of(unsigned sc, unsigned sl) { return sc * 16U + sl; }
+static const struct gk_pattern *pattern_of(unsigned sc, unsigned sl)
+{
+    return sl < GK_SLOTS && sc < GK_SCENES ? &store[sc][sl] : NULL;
+}
+static unsigned length_of(unsigned sc, unsigned sl)
+{
+    const struct gk_pattern *p = pattern_of(sc, sl);
+    return p ? steps_of(p) : 16U;
+}
+/* Write the cells of (sc, sl) into every engine step that is safe to change:
+ * already played in this loop, or beyond the playing pattern's end. */
+static void load(unsigned sc, unsigned sl, unsigned all)
+{
+    static struct groove_step drums[GK_STEPS], bass[GK_STEPS];
+    unsigned id = id_of(sc, sl), first = GK_STEPS, last = 0;
+    for (unsigned i = 0; i < GK_STEPS; ++i)
+        if (engine_id[i] != id && (all || i <= last_step || i >= cur_len)) {
+            if (first == GK_STEPS) first = i;
+            last = i;
+        }
+    if (first == GK_STEPS) return;
+    build(pattern_of(sc, sl), drums, bass);
+    /* Replace one contiguous run per track; cells inside it that must not
+     * change yet are rewritten with what the engine already holds. */
+    for (unsigned i = first; i <= last; ++i) {
+        unsigned safe = all || i <= last_step || i >= cur_len;
+        if (!safe) {
+            struct groove_view keep;
+            groove_get_view(GK_DRUM_TRACK, i, &keep); drums[i] = keep.step;
+            groove_get_view(GK_BASS_TRACK, i, &keep); bass[i] = keep.step;
+        } else engine_id[i] = (uint8_t)id;
+    }
+    groove_sequence_replace(GK_DRUM_TRACK, first, drums + first, last - first + 1);
+    groove_sequence_replace(GK_BASS_TRACK, first, bass + first, last - first + 1);
+}
+static void request_length(unsigned steps)
+{
+    if (groove_sequence_length(GK_DRUM_TRACK) != steps) groove_sequence_length_set(GK_DRUM_TRACK, steps);
+    if (groove_sequence_length(GK_BASS_TRACK) != steps) groove_sequence_length_set(GK_BASS_TRACK, steps);
+}
+
+/* -------------------------------------------------------- arrangement */
+static void plan(void)
+{
+    unsigned sc = q_scene != GK_NONE ? q_scene : scene;
+    if (is_outro(cur_slot)) { plan_scene = (uint8_t)sc; plan_slot = GK_SILENT; return; }
+    plan_scene = (uint8_t)sc;
+    if (q_outro != GK_NONE) { plan_slot = q_outro; return; }
+    if (q_fill != GK_NONE) { plan_slot = q_fill; return; }
+    unsigned av = active_var;
+    if (is_intro(cur_slot)) av = GK_V1;
+    if (q_var != GK_NONE) av = q_var;
+    plan_slot = (uint8_t)av;
+}
+static void arrive(void)
+{
+    /* The planned pattern is now playing; apply the web app's barEnd rules. */
+    unsigned prev = cur_slot;
+    cur_scene = plan_scene; cur_slot = plan_slot;
+    scene = cur_scene; slot = cur_slot;
+    if (q_scene == scene) q_scene = GK_NONE;
+    if (cur_slot == GK_SILENT) return;
+    if (q_outro == cur_slot) q_outro = GK_NONE;
+    if (q_fill == cur_slot) q_fill = GK_NONE;
+    if (is_var(cur_slot)) {
+        active_var = cur_slot;
+        if (q_var == cur_slot) q_var = GK_NONE;
+    }
+    (void)prev;
+    cur_len = (uint8_t)length_of(cur_scene, cur_slot);
+}
+static void stop_state(void)
+{
+    q_var = q_fill = q_outro = GK_NONE;
+    if (q_scene != GK_NONE) { scene = q_scene; q_scene = GK_NONE; }
+    was_playing = start_pending = 0;
+}
+static int start(unsigned sl)
+{
+    cur_scene = scene; cur_slot = (uint8_t)sl; slot = (uint8_t)sl;
+    if (is_var(sl)) active_var = (uint8_t)sl;
+    q_var = q_fill = q_outro = q_scene = GK_NONE;
+    cur_len = (uint8_t)length_of(scene, sl);
+    last_step = 0;
+    load(scene, sl, 1);
+    request_length(cur_len);
+    if (transport(0xfa)) return -2;
+    start_pending = 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------- storage */
+enum { GK_MAGIC = 0x31534b47U /* "GKS1" */, GK_BANK_BYTES = 2 * 4096 };
+struct gk_record { uint32_t magic, sequence, bytes, crc; };
+_Static_assert(sizeof(struct gk_record) + sizeof store <= GK_BANK_BYTES, "GK bank fits two sectors");
+static uint32_t saved_sequence, dirty_ms;
+static uint8_t dirty, storage_bank;
+static int8_t storage_state;
+uint32_t gk_flash_offset(void) { return GROOVE_GK_OFFSET; }
+static int storage_free(void)
+{
+    if (fm1_flash_size() < GROOVE_FLASH_BYTES) return FM1_FLASH_UNAVAILABLE;
+    /* An older sample bank may extend into GK's sectors: never overwrite it. */
+    if (GROOVE_SAMPLE_OFFSET + groove_samples_size() > GROOVE_GK_OFFSET) return -10;
+    return 0;
+}
+static void storage_load(void)
+{
+    storage_state = (int8_t)storage_free();
+    if (storage_state) return;
+    int best = -1;
+    for (unsigned b = 0; b < 2; ++b) {
+        struct gk_record r;
+        uint32_t at = GROOVE_GK_OFFSET + b * GK_BANK_BYTES;
+        if (fm1_flash_read(at, &r, sizeof r) || r.magic != GK_MAGIC || r.bytes != sizeof store) continue;
+        static struct gk_pattern scratch[GK_SCENES][GK_SLOTS];
+        if (fm1_flash_read(at + sizeof r, scratch, sizeof scratch)) continue;
+        if (~groove_crc32(~0U, scratch, sizeof scratch) != r.crc) continue;
+        if (best >= 0 && r.sequence <= saved_sequence) continue;
+        memcpy(store, scratch, sizeof store);
+        saved_sequence = r.sequence; storage_bank = (uint8_t)b; best = (int)b;
+    }
+    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+        for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
+            if (store[sc][sl].bars < 1 || store[sc][sl].bars > 4) pattern_clear(&store[sc][sl]);
+}
+static void storage_save(void)
+{
+    int r = storage_free();
+    storage_state = (int8_t)r;
+    if (r) return;
+    unsigned bank = storage_bank ^ 1U;
+    uint32_t at = GROOVE_GK_OFFSET + bank * GK_BANK_BYTES;
+    struct gk_record rec = {GK_MAGIC, saved_sequence + 1U, sizeof store, ~groove_crc32(~0U, store, sizeof store)};
+    r = fm1_flash_erase(at);
+    if (!r) r = fm1_flash_erase(at + 4096);
+    if (!r) r = fm1_flash_write(at + sizeof rec, store, sizeof store);
+    if (!r) r = fm1_flash_write(at, &rec, sizeof rec); /* header last = commit */
+    if (r) { storage_state = (int8_t)r; return; }
+    saved_sequence = rec.sequence; storage_bank = (uint8_t)bank; dirty = 0;
+}
+
+/* ------------------------------------------------------------- SysEx */
+static struct { uint8_t bytes[1024]; uint8_t source; GK_WORD length; } incoming;
+static uint8_t part_buffer[2700];
+static unsigned part_length, part_next, part_scene, part_slot;
+static void barrier(void)
+{
+#ifndef FM1_HOST_TEST
+    __asm__ volatile("csync" ::: "memory");
+#endif
+}
+int gk_sysex_receive(const uint8_t *m, size_t n)
+{
+    if (!m || n < 9 || m[0] != 0xf0 || m[1] != 0x7d || m[2] != 0x44 || m[3] != 0x41) return 0;
+    if (n > sizeof incoming.bytes || incoming.length) return 1; /* ours, but busy: dropped */
+    incoming.source = (uint8_t)fm1_midi_input_source();
+    memcpy(incoming.bytes, m, n);
+    barrier();
+    incoming.length = (unsigned)n;
+    fm1_control_request();
+    return 1;
+}
+static void reply(const uint8_t *body, unsigned n)
+{
+    uint8_t m[128];
+    if (n + 7 > sizeof m) return;
+    unsigned sum = 0;
+    m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x44; m[3] = 0x41; m[4] = 1;
+    for (unsigned i = 0; i < n; ++i) { m[5 + i] = body[i] & 127U; sum += body[i] & 127U; }
+    m[5 + n] = (uint8_t)(sum & 127U); m[6 + n] = 0xf7;
+    if (fm1_midi_send_port(incoming.source, m, n + 7) == -1) (void)fm1_midi_send(m, n + 7);
+}
+static void ack(unsigned sc, unsigned sl, unsigned status)
+{
+    const uint8_t body[4] = {3, (uint8_t)sc, (uint8_t)sl, (uint8_t)status};
+    reply(body, 4);
+}
+/* Decode a v1 dump body (after the command byte). 0 ok, 2 bad data. */
+static int decode(const uint8_t *b, unsigned n)
+{
+    if (n < 8) return 2;
+    unsigned sc = b[0], sl = b[1], grid = b[2], bars = b[3];
+    if (sc >= GK_SCENES || sl >= GK_SLOTS || grid > 2 || bars < 1 || bars > 4) return 2;
+    static const uint8_t per_bar[3] = {16, 24, 12};
+    unsigned spb = per_bar[grid], len = bars * spb, k = 4;
+    unsigned hits = (unsigned)b[k] << 7 | b[k + 1]; k += 2;
+    if (k + hits * 5U + 2U > n) return 2;
+    static struct gk_pattern p;
+    pattern_clear(&p); p.bars = (uint8_t)bars; p.grid = (uint8_t)grid;
+    unsigned quantized = 0;
+#define GK_POS(i) (grid ? ((i) * 16U + spb / 2U) / spb : (i))
+    for (unsigned h = 0; h < hits; ++h, k += 5) {
+        unsigned lane = b[k], step = b[k + 1];
+        uint32_t v = (uint32_t)b[k + 2] << 14 | (uint32_t)b[k + 3] << 7 | b[k + 4];
+        if (lane >= GK_LANES || step >= len || !(v & 1U)) continue;
+        unsigned at = GK_POS(step);
+        if (at >= bars * 16U) at = bars * 16U - 1U;
+        quantized |= grid != 0;
+        unsigned vel = (v >> 12) & 127U, accent = (v >> 1) & 1U;
+        if (!vel) vel = accent ? 127U : 92U;
+        if (accent) vel = 127U;
+        p.drum[at] |= (uint8_t)(1U << lane);
+        if (vel > p.dvel[at]) p.dvel[at] = (uint8_t)vel;
+    }
+    unsigned notes = (unsigned)b[k] << 7 | b[k + 1]; k += 2;
+    if (k + notes * 5U != n) return 2;
+    for (unsigned h = 0; h < notes; ++h, k += 5) {
+        unsigned step = b[k], note = b[k + 1], flags = b[k + 2], length = b[k + 3], vel = b[k + 4];
+        if (step >= len || !note) continue;
+        unsigned at = GK_POS(step);
+        if (at >= bars * 16U || p.note[at]) continue;
+        unsigned steps = grid ? (length * 16U + spb / 2U) / spb : length;
+        if (steps < 1) steps = 1;
+        if (steps > 64) steps = 64;
+        p.note[at] = (uint8_t)note;
+        p.bvel[at] = (uint8_t)vel;
+        p.bflag[at] = (uint8_t)((flags & 3U) | ((steps - 1U) << 2));
+    }
+#undef GK_POS
+    store[sc][sl] = p;
+    for (unsigned i = 0; i < GK_STEPS; ++i)
+        if (engine_id[i] == id_of(sc, sl)) engine_id[i] = 255; /* reload if it is playing */
+    rx_scene = (uint8_t)sc; rx_slot = (uint8_t)sl; rx_ms = fm1_millis(); rx_quantized = (uint8_t)quantized;
+    dirty = 1; dirty_ms = rx_ms;
+    return 0;
+}
+/* Encode a slot as a v1 dump body (without the command byte). */
+static unsigned encode(unsigned sc, unsigned sl, uint8_t *out, unsigned capacity)
+{
+    const struct gk_pattern *p = &store[sc][sl];
+    unsigned len = steps_of(p), k = 0, hits = 0, notes = 0;
+    for (unsigned i = 0; i < len; ++i) {
+        for (unsigned l = 0; l < GK_LANES; ++l) hits += (p->drum[i] >> l) & 1U;
+        notes += p->note[i] != 0;
+    }
+    if (6U + hits * 5U + 2U + notes * 5U > capacity) return 0;
+    out[k++] = (uint8_t)sc; out[k++] = (uint8_t)sl; out[k++] = 0; out[k++] = p->bars;
+    out[k++] = (uint8_t)(hits >> 7); out[k++] = (uint8_t)(hits & 127U);
+    for (unsigned i = 0; i < len; ++i)
+        for (unsigned l = 0; l < GK_LANES; ++l)
+            if ((p->drum[i] >> l) & 1U) {
+                uint32_t v = 1U | (uint32_t)(p->dvel[i] & 127U) << 12;
+                out[k++] = (uint8_t)l; out[k++] = (uint8_t)i;
+                out[k++] = (uint8_t)(v >> 14 & 127U); out[k++] = (uint8_t)(v >> 7 & 127U); out[k++] = (uint8_t)(v & 127U);
+            }
+    out[k++] = (uint8_t)(notes >> 7); out[k++] = (uint8_t)(notes & 127U);
+    for (unsigned i = 0; i < len; ++i)
+        if (p->note[i]) {
+            out[k++] = (uint8_t)i; out[k++] = p->note[i]; out[k++] = p->bflag[i] & 3U;
+            out[k++] = (uint8_t)((p->bflag[i] >> 2) + 1U); out[k++] = p->bvel[i] & 127U;
+        }
+    return k;
+}
+static void send_slot(unsigned sc, unsigned sl)
+{
+    static uint8_t body[2700];
+    unsigned n = encode(sc, sl, body, sizeof body);
+    if (!n) return;
+    /* Replies must fit the 128-byte output queue: always use parts. */
+    enum { CHUNK = 100 };
+    unsigned total = (n + CHUNK - 1) / CHUNK;
+    for (unsigned part = 0; part < total; ++part) {
+        uint8_t msg[5 + CHUNK];
+        unsigned size = n - part * CHUNK < CHUNK ? n - part * CHUNK : CHUNK;
+        msg[0] = 4; msg[1] = (uint8_t)sc; msg[2] = (uint8_t)sl; msg[3] = (uint8_t)part; msg[4] = (uint8_t)total;
+        memcpy(msg + 5, body + part * CHUNK, size);
+        reply(msg, 5 + size);
+    }
+}
+static void sysex_poll(void)
+{
+    unsigned n = incoming.length;
+    if (!n) return;
+    barrier();
+    const uint8_t *m = incoming.bytes;
+    if (m[4] != 1 || m[n - 1] != 0xf7) { incoming.length = 0; return; }
+    const uint8_t *body = m + 5;
+    unsigned count = n - 7, sum = 0;
+    for (unsigned i = 0; i < count; ++i) sum += body[i];
+    unsigned cmd = body[0];
+    if ((sum & 127U) != m[n - 2]) {
+        if ((cmd == 1 || cmd == 4) && count >= 3) ack(body[1], body[2], 1);
+        incoming.length = 0; return;
+    }
+    if (cmd == 1) {
+        int r = decode(body + 1, count - 1);
+        ack(body[1], body[2], (unsigned)r);
+    } else if (cmd == 2 && count >= 3 && body[1] < GK_SCENES && body[2] < GK_SLOTS) {
+        send_slot(body[1], body[2]);
+    } else if (cmd == 4 && count >= 5) {
+        /* Multi-part dump: 04 scene slot part total <bytes of a cmd-01 body>. */
+        unsigned part = body[3], total = body[4], size = count - 5;
+        if (part == 0) { part_length = 0; part_next = 0; part_scene = body[1]; part_slot = body[2]; }
+        if (part != part_next || body[1] != part_scene || body[2] != part_slot ||
+            part_length + size > sizeof part_buffer || !total) {
+            part_next = 0; ack(body[1], body[2], 2);
+        } else {
+            memcpy(part_buffer + part_length, body + 5, size);
+            part_length += size; ++part_next;
+            if (part_next == total) {
+                int r = decode(part_buffer, part_length);
+                ack(body[1], body[2], (unsigned)r);
+                part_next = 0;
+            }
+        }
+    }
+    barrier();
+    incoming.length = 0;
+}
+
+/* --------------------------------------------------------------- API */
+void gk_init(void)
+{
+    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+        for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_clear(&store[sc][sl]);
+    active = scene = was_playing = start_pending = other_muted = 0;
+    slot = active_var = GK_V1; cur_scene = 0; cur_slot = GK_V1;
+    q_var = q_fill = q_outro = q_scene = GK_NONE;
+    memset(engine_id, 255, sizeof engine_id);
+    cur_len = 16; last_step = 0; dirty = 0; storage_bank = 1; saved_sequence = 0;
+    incoming.length = 0; part_next = 0;
+    storage_load();
+}
+void gk_enter(void)
+{
+    if (active) return;
+    unsigned bass = groove_source_type(GK_BASS_TRACK);
+    if (bass == GROOVE_808 || bass == GROOVE_SAMPLE) (void)groove_source_set(GK_BASS_TRACK, GROOVE_303);
+    if (!groove_pad_count(GK_DRUM_TRACK)) (void)groove_source_set(GK_DRUM_TRACK, GROOVE_808);
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
+        if (t == GK_BASS_TRACK || t == GK_DRUM_TRACK) continue;
+        struct groove_view v; groove_get_view(t, 0, &v);
+        if (!v.muted) { groove_mix_toggle(t, 0); other_muted |= (uint8_t)(1U << t); }
+    }
+    map_lanes();
+    memset(engine_id, 255, sizeof engine_id);
+    struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
+    if (!v.playing) {
+        cur_scene = scene; cur_slot = active_var; cur_len = (uint8_t)length_of(scene, active_var);
+        last_step = 0; load(scene, active_var, 1); request_length(cur_len);
+    }
+    active = 1;
+}
+void gk_poll(uint32_t now)
+{
+    sysex_poll();
+    if (!active) return;
+    struct groove_view v;
+    groove_get_view(GK_DRUM_TRACK, 0, &v);
+    if (!v.playing) {
+        if (was_playing) stop_state();
+        if (!start_pending) {
+            /* Stopped: the engine shows the slot PLAY will start. */
+            if (cur_scene != scene || cur_slot != active_var || engine_id[0] == 255 ||
+                engine_id[0] != id_of(scene, active_var)) {
+                cur_scene = scene; cur_slot = active_var; cur_len = (uint8_t)length_of(scene, active_var);
+                last_step = 0; load(scene, active_var, 1); request_length(cur_len);
+            }
+        }
+        if (dirty && now - dirty_ms >= 1500U) storage_save();
+        return;
+    }
+    if (!was_playing) { was_playing = 1; start_pending = 0; last_step = v.play_step; }
+    unsigned step = v.play_step;
+    if (step < last_step) {
+        /* Loop start: the planned pattern now plays. */
+        last_step = (uint8_t)step;
+        arrive();
+        if (cur_slot == GK_SILENT) { (void)transport(0xfc); return; }
+        load(cur_scene, cur_slot, 1);
+    }
+    last_step = (uint8_t)step;
+    plan();
+    if (plan_slot == GK_SILENT) {
+        /* After an outro nothing plays: blank the cells behind the playhead. */
+        static const struct groove_step none[GK_STEPS];
+        unsigned upto = step + 1U;
+        for (unsigned i = 0; i < upto && i < GK_STEPS; ++i)
+            if (engine_id[i] != 254) {
+                groove_sequence_replace(GK_DRUM_TRACK, i, none, 1);
+                groove_sequence_replace(GK_BASS_TRACK, i, none, 1);
+                engine_id[i] = 254;
+            }
+        return;
+    }
+    load(plan_scene, plan_slot, 0);
+    request_length(length_of(plan_scene, plan_slot));
+}
+int gk_play_toggle(void)
+{
+    struct groove_view v;
+    groove_get_view(GK_DRUM_TRACK, 0, &v);
+    if (v.playing || start_pending) { start_pending = 0; return transport(0xfc); }
+    return start(active_var);
+}
+int gk_pad(unsigned pad)
+{
+    if (pad >= 16) return 0;
+    struct groove_view v;
+    groove_get_view(GK_DRUM_TRACK, 0, &v);
+    unsigned running = v.playing || start_pending;
+    if (pad == GK_PAD_MUTE_BASS) { groove_mix_toggle(GK_BASS_TRACK, 0); return 0; }
+    if (pad == GK_PAD_MUTE_DRUMS) { groove_mix_toggle(GK_DRUM_TRACK, 0); return 0; }
+    if (pad == GK_PAD_SCENE1 || pad == GK_PAD_SCENE2) {
+        unsigned s = pad - GK_PAD_SCENE1;
+        if (running) q_scene = s == scene ? GK_NONE : (uint8_t)s;
+        else scene = (uint8_t)s;
+        return 0;
+    }
+    unsigned sl = pad_slot[pad];
+    if (!running) {
+        if (is_var(sl)) active_var = (uint8_t)sl;
+        return start(sl);
+    }
+    if (is_var(sl)) q_var = sl == active_var && slot == sl ? GK_NONE : (uint8_t)sl;
+    else if (is_outro(sl)) q_outro = (uint8_t)sl;
+    else q_fill = (uint8_t)sl;
+    return 0;
+}
+void gk_status_read(struct gk_status *s)
+{
+    memset(s, 0, sizeof *s);
+    struct groove_view v;
+    groove_get_view(GK_DRUM_TRACK, 0, &v);
+    s->active = active; s->playing = v.playing; s->scene = scene; s->slot = v.playing ? slot : active_var;
+    s->active_var = active_var; s->q_var = q_var; s->q_fill = q_fill; s->q_outro = q_outro; s->q_scene = q_scene;
+    s->planned_scene = plan_scene; s->planned_slot = v.playing ? plan_slot : GK_NONE;
+    s->step = v.playing ? v.play_step : 0; s->length = v.playing ? cur_len : (uint8_t)length_of(scene, active_var);
+    s->muted_drums = v.muted;
+    groove_get_view(GK_BASS_TRACK, 0, &v);
+    s->muted_bass = v.muted;
+    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+        for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
+            if (!pattern_empty(&store[sc][sl])) s->content[sc] |= (uint16_t)(1U << sl);
+    s->rx_scene = rx_scene; s->rx_slot = rx_slot; s->rx_ms = rx_ms; s->rx_quantized = rx_quantized;
+    s->storage = storage_state ? storage_state : dirty ? 1 : 0;
+}
+uint32_t gk_pad_leds(unsigned blink)
+{
+    struct gk_status s;
+    gk_status_read(&s);
+    uint32_t bits = 0;
+    for (unsigned pad = 0; pad < 12; ++pad) {
+        unsigned sl = pad_slot[pad], on = (s.content[s.scene] >> sl) & 1U;
+        unsigned queued = sl == s.q_var || sl == s.q_fill || sl == s.q_outro;
+        if (s.playing && sl == s.slot) on = 1;
+        if (queued) on = blink;
+        if (on) bits |= 1U << pad;
+    }
+    if (s.muted_bass) bits |= 1U << GK_PAD_MUTE_BASS;
+    if (s.muted_drums) bits |= 1U << GK_PAD_MUTE_DRUMS;
+    unsigned shown = s.q_scene != GK_NONE ? s.q_scene : s.scene;
+    if (s.q_scene != GK_NONE && blink) shown ^= 1U;
+    bits |= 1U << (GK_PAD_SCENE1 + (shown & 1U));
+    return bits;
+}
+
+#ifdef FM1_OPEN_WEB
+/* Browser simulator test hook: slot | playing<<4 | scene<<5 | step<<8 | planned slot<<16 | q_var<<20 | q_fill<<24 (4 bits each, 15 = none). */
+__attribute__((export_name("sim_gk_status"))) uint32_t sim_gk_status(void)
+{
+    struct gk_status s;
+    gk_status_read(&s);
+    unsigned n = 15U;
+    return (s.slot & 15U) | (uint32_t)s.playing << 4 | (uint32_t)(s.scene & 1U) << 5 | (uint32_t)s.step << 8 |
+           (uint32_t)(s.planned_slot == GK_NONE ? n : s.planned_slot & 15U) << 16 |
+           (uint32_t)(s.q_var == GK_NONE ? n : s.q_var) << 20 | (uint32_t)(s.q_fill == GK_NONE ? n : s.q_fill) << 24 |
+           (uint32_t)(s.active ? 1U : 0U) << 28;
+}
+/* Engine cell: note | velocity<<8 | drums/flags<<16. */
+__attribute__((export_name("sim_gk_cell"))) uint32_t sim_gk_cell(unsigned track, unsigned step)
+{
+    struct groove_view v;
+    groove_get_view(track, step, &v);
+    return v.step.note | (uint32_t)v.step.velocity << 8 | (uint32_t)v.step.drums << 16;
+}
+__attribute__((export_name("sim_gk_lanes"))) uint32_t sim_gk_lanes(void)
+{
+    uint32_t r = 0;
+    for (unsigned l = 0; l < GK_LANES; ++l) r |= (uint32_t)(lane_pad[l] & 15) << (l * 4);
+    return r;
+}
+#endif

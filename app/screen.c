@@ -3,6 +3,7 @@
 #include "fm_patch.h"
 #include "version.h"
 #include "fm1_engine_control.h"
+#include "gk.h"
 #include <string.h>
 enum {
     BACK = 0x0000,
@@ -123,7 +124,7 @@ static void text(unsigned x, unsigned y, const char *s, unsigned scale, uint16_t
 }
 /* Eight tracks stay visible on HOME. SEQ maps the sixteen white keys to one
  * quarter of the 64-step pattern. All drawing and edits run on app_control. */
-enum { OVERVIEW, STEPS, FM_EDIT, FM_ENV, FM_LFO, TONE_EDIT, MIX, BLE, PROJECT, NAME, EFFECTS, SOURCE, ACTIONS, STEP_EDIT, RHYTHM, FM_QUICK, PRESET_BROWSER, ARP_EDIT, STARTUP };
+enum { OVERVIEW, STEPS, FM_EDIT, FM_ENV, FM_LFO, TONE_EDIT, MIX, BLE, PROJECT, NAME, EFFECTS, SOURCE, ACTIONS, STEP_EDIT, RHYTHM, FM_QUICK, PRESET_BROWSER, ARP_EDIT, STARTUP, GK_PERF };
 enum { OCT_DOWN, OCT_UP, FX, SCL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC };
 #define BUTTON(b) (1U << (b))
 static const uint16_t colors[8] = {0x3c9f, 0x07bf, 0x4eae, 0x06d4, 0xac9f, 0xed18, 0xff06, 0xfba5};
@@ -159,6 +160,9 @@ static uint8_t midi_active[8];
 static unsigned track, cursor, selected_note = 60, drum, writing, page, fm_group, op;
 static unsigned music_page, subpage_return, project_return, rec_before_press, effects_page;
 static unsigned seq_page, arp_page;
+/* Groove Keystone: HOME held alone for 0.8 s returns to the GK page. */
+static unsigned gk_home_down, gk_home_used;
+static uint32_t gk_home_ms;
 static unsigned boot_active, boot_phase;
 static uint32_t boot_started;
 static const char *const seq_pages[] = {"1/8 BASIC", "2/8 STEP DETAILS", "3/8 RHYTHM/REC", "4/8 LOCKS", "5/8 SYNC / LOOP", "6/8 MIDI TRACK", "7/8 MIDI ROUTING", "8/8 TRACK ROLE"};
@@ -1190,6 +1194,10 @@ static void leds(const struct groove_view *v, unsigned visible)
                 bits |= 1U << white_keys[i];
         if (v->playing && (v->play_step & ~15U) == first)
             bits ^= 1U << white_keys[v->play_step & 15U];
+    } else if (visible == GK_PERF) {
+        uint32_t pads = gk_pad_leds(blink);
+        for (unsigned i = 0; i < 16; ++i)
+            if ((pads >> i) & 1U) bits |= 1U << white_keys[i];
     } else if (visible == PRESET_BROWSER) {
         bits = 1U << white_keys[preset_slot];
     } else if (visible == MIX) {
@@ -1335,12 +1343,116 @@ static __attribute__((noinline)) void edit_page_draw(unsigned visible)
         text(8, 231, "EDIT BACK  HOLD EDIT MORE", 1, DIM, BACK);
     }
 }
+/* ---------------------------------------------------------------- GK page */
+static const char *const gk_labels[16][2] = {
+    {"INTRO", "1"}, {"INTRO", "2"}, {"OUTRO", "1"}, {"OUTRO", "2"},
+    {"VAR", "1"}, {"VAR", "2"}, {"VAR", "3"}, {"VAR", "4"},
+    {"FILL", "1"}, {"FILL", "2"}, {"FILL", "3"}, {"FILL", "4"},
+    {"MUTE", "BASS"}, {"MUTE", "DRUMS"}, {"SCENE", "1"}, {"SCENE", "2"}};
+static const uint8_t gk_pad_slots[12] = {GK_I1, GK_I2, GK_O1, GK_O2, GK_V1, GK_V2, GK_V3, GK_V4,
+                                         GK_F1, GK_F2, GK_F3, GK_F4};
+static void gk_center(unsigned x, unsigned y, unsigned w, const char *t, uint16_t color, uint16_t bg)
+{
+    unsigned n = (unsigned)strlen(t) * 6U;
+    text(x + (w > n ? (w - n) / 2U : 0U), y, t, 1, color, bg);
+}
+static __attribute__((noinline)) void gk_draw(void)
+{
+    struct gk_status s;
+    gk_status_read(&s);
+    unsigned blink = (frame_time / 250U) & 1U;
+    unsigned receiving = s.rx_slot != GK_NONE && frame_time - s.rx_ms < 1500U;
+    unsigned tempo = frame_views[GK_DRUM_TRACK].tempo;
+    /* Header: GK, scene, tempo, storage. */
+    uint32_t sig = tempo | (uint32_t)s.scene << 10 | (uint32_t)(s.q_scene != GK_NONE) << 11 |
+                   (uint32_t)(s.q_scene != GK_NONE && blink) << 12 | (uint32_t)receiving << 13 |
+                   (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 |
+                   (uint32_t)(uint8_t)s.storage << 19;
+    if (!(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
+        cache->header_cache = sig;
+        paint_fill(0, 0, 240, 29, BACK);
+        if (receiving) {
+            char line[24] = "RECEIVED SC1 ";
+            line[11] = (char)('1' + (s.rx_scene & 1U));
+            memcpy(line + 13, gk_slot_name(s.rx_slot), strlen(gk_slot_name(s.rx_slot)) + 1);
+            text(8, 11, line, 1, GREEN, BACK);
+            if (s.rx_quantized) text(8, 20, "TRIPLETS MOVED TO 1/16", 1, DIM, BACK);
+        } else {
+            text(8, 8, "GK", 2, AMBER, BACK);
+            text(40, 8, "SCENE", 2, TEXT, BACK);
+            char d[2] = {(char)('1' + s.scene), 0};
+            text(112, 8, d, 2, TEXT, BACK);
+            if (s.q_scene != GK_NONE && blink) {
+                char q[4] = {'>', (char)('1' + s.q_scene), 0, 0};
+                text(128, 8, q, 2, ACCENT, BACK);
+            }
+        }
+        number(184, 8, (int)tempo, 3, 2, TEXT, BACK);
+        text(184, 0, s.storage < 0 ? "NO SAVE" : s.storage ? "SAVING " : "BPM    ", 1, s.storage < 0 ? AMBER : DIM, BACK);
+    }
+    /* Middle: playing slot, next slot, progress. */
+    if (!(paint_rendering && (paint_top >= 80 || paint_top + PAINT_ROWS <= 30))) {
+        unsigned next = s.planned_slot != GK_NONE && s.planned_slot != s.slot ? s.planned_slot : GK_NONE;
+        if (s.planned_slot == GK_SILENT) next = GK_SILENT;
+        uint32_t mid = s.slot | (uint32_t)(next & 15U) << 4 | (uint32_t)(next == GK_NONE) << 8 |
+                       (uint32_t)s.playing << 9 | (uint32_t)s.step << 10 | (uint32_t)s.length << 17 |
+                       (uint32_t)(s.planned_scene != s.scene) << 25;
+        if (mid != cache->middle_cache) {
+            cache->middle_cache = mid;
+            paint_fill(0, 31, 240, 49, BACK);
+            text(8, 36, gk_slot_name(s.slot), 3, s.playing ? AMBER : TEXT, BACK);
+            text(196, 36, s.playing ? "PLAY" : "STOP", 1, s.playing ? GREEN : DIM, BACK);
+            char bars[8] = "1 BAR"; bars[0] = (char)('0' + (s.length + 15U) / 16U);
+            if (s.length > 16) memcpy(bars + 1, " BARS", 6);
+            text(196, 48, bars, 1, DIM, BACK);
+            if (next != GK_NONE) {
+                char line[24] = "NEXT ";
+                if (s.planned_scene != s.scene) { memcpy(line + 5, "SC  ", 4); line[7] = (char)('1' + s.planned_scene); }
+                strncat(line, gk_slot_name(next), sizeof line - strlen(line) - 1);
+                text(8, 62, line, 1, ACCENT, BACK);
+            }
+            unsigned len = s.length ? s.length : 16U;
+            paint_fill(8, 74, 224, 4, PANEL);
+            if (s.playing) paint_fill(8, 74, (s.step + 1U) * 224U / len, 4, AMBER);
+            for (unsigned b = 16; b < len; b += 16) paint_fill(8 + b * 224U / len, 72, 1, 8, BACK);
+        }
+    }
+    /* Pads: 4 x 4, white keys 1-16. */
+    for (unsigned pad = 0; pad < 16; ++pad) {
+        unsigned row = pad / 4U, col = pad % 4U, x = 4 + col * 58U, y = 84 + row * 38U;
+        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 36 <= paint_top)) continue;
+        uint16_t fill = BACK, ink = DIM, edge = PANEL;
+        if (pad < 12) {
+            unsigned sl = gk_pad_slots[pad], has = (s.content[s.scene] >> sl) & 1U;
+            unsigned queued = sl == s.q_var || sl == s.q_fill || sl == s.q_outro;
+            if (has) { fill = PANEL; ink = TEXT; }
+            if (sl == s.slot) { if (s.playing) { fill = AMBER; ink = BACK; } else { ink = AMBER; edge = AMBER; } }
+            if (queued && blink) { fill = ACCENT; ink = BACK; }
+        } else if (pad == GK_PAD_MUTE_BASS || pad == GK_PAD_MUTE_DRUMS) {
+            unsigned muted = pad == GK_PAD_MUTE_BASS ? s.muted_bass : s.muted_drums;
+            fill = muted ? AMBER : PANEL; ink = muted ? BACK : TEXT;
+        } else {
+            unsigned sc = pad - GK_PAD_SCENE1;
+            if (sc == s.scene) { fill = ACCENT; ink = BACK; }
+            else { fill = PANEL; ink = TEXT; }
+            if (s.q_scene == sc && blink) { fill = AMBER; ink = BACK; }
+        }
+        uint32_t tile = ((uint32_t)fill << 16 | ink) ^ (edge == AMBER ? 0x5a5a5a5aU : 0U);
+        if (tile == cache->tile_cache[pad]) continue;
+        cache->tile_cache[pad] = tile;
+        paint_fill(x, y, 56, 36, fill);
+        if (fill == BACK || edge != PANEL) frame(x, y, 56, 36, edge);
+        gk_center(x, y + 8, 56, gk_labels[pad][0], ink, fill);
+        gk_center(x, y + 21, 56, gk_labels[pad][1], ink, fill);
+    }
+}
 static __attribute__((noinline, cold, minsize)) void boot_draw(void)
 {
     if (cache->title_cache != 0) {
         cache->title_cache = 0;
-        text(86, 48, "FM1", 4, TEXT, BACK);
-        text(81, 98, "OFFICIAL OPEN", 1, ACCENT, BACK);
+        text(96, 44, "GK", 4, AMBER, BACK);
+        text(75, 84, "GROOVE KEYSTONE", 1, TEXT, BACK);
+        text(81, 98, "FM1 OFFICIAL OPEN", 1, ACCENT, BACK);
         text((240 - 12 * (sizeof FM1_RELEASE_VERSION - 1)) / 2, 120,
              FM1_RELEASE_VERSION, 2, TEXT, BACK);
         text(102, 208, "M-VAVE", 1, DIM, BACK);
@@ -1381,6 +1493,10 @@ static void draw_page_body(const struct fm1_ble_status *ble)
     }
     if (visible == BLE) {
         draw_ble(ble);
+        return;
+    }
+    if (visible == GK_PERF) {
+        gk_draw();
         return;
     }
     header(v);
@@ -1754,6 +1870,7 @@ static void toggle_step(unsigned step)
 void groove_screen_init(void)
 {
     track = cursor = drum = writing = page = fm_group = op = 0;
+    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0;
     music_page = subpage_return = project_return = rec_before_press = OVERVIEW;
     rec_down = rec_used = 0;
     selected_note = 60;
@@ -1903,6 +2020,39 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         arp_down = arp_long = seq_down = rec_down = 0;
         groove_edit_record(0, track, cursor);
         return 1;
+    }
+    /* Groove Keystone: HOME alone, held 0.8 s, opens the GK page from any page. */
+    if (pressed & BUTTON(HOME)) { gk_home_down = 1; gk_home_used = 0; gk_home_ms = now; }
+    if (!(controls->buttons & BUTTON(HOME))) gk_home_down = 0;
+    if (gk_home_down && (controls->buttons != BUTTON(HOME) || encoder_active(controls->encoders)))
+        gk_home_used = 1;
+    if (gk_home_down && !gk_home_used && page != GK_PERF && now - gk_home_ms >= 800U) {
+        gk_home_used = 1;
+        if (!release_keys()) return 0;
+        blocked_keys |= controls->keys;
+        gk_enter(); page = GK_PERF;
+        goto controls_done;
+    }
+    if (page == GK_PERF) {
+        play_handled = 1;
+        if ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME)) {
+            page = OVERVIEW;  /* the official FM1 pages: sounds, mixer, effects */
+            gk_home_used = 1;
+            goto controls_done;
+        }
+        for (unsigned i = 0; i < 16; ++i)
+            if (key_down & (1U << white_keys[i]) & ~blocked_keys)
+                if (gk_pad(i) < 0) { retry_reset = 1; return 0; }
+        if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
+        const int16_t *e = controls->encoders;
+        if (e[0]) groove_tempo_edit(e[0]);                                  /* SELECT: tempo */
+        if (e[1]) groove_control_edit(GK_DRUM_TRACK, e[1], 0, 0);           /* ALGORITHM: drum kit */
+        if (e[6]) groove_control_edit(GK_BASS_TRACK, e[6], 0, 0);           /* PRESETS: bass sound */
+        if (e[2]) groove_control_edit(GK_DRUM_TRACK, 0, e[2], 0);           /* K1: drum level */
+        if (e[3]) groove_control_edit(GK_BASS_TRACK, 0, e[3], 0);           /* K2: bass level */
+        if (e[4]) groove_control_edit(GK_BASS_TRACK, 0, 0, e[4]);           /* K3: bass cutoff */
+        if (e[5]) groove_sequence_setting_edit(0, e[5]);                    /* K4: swing */
+        goto controls_done;
     }
     /* A project received over MIDI can replace the current instrument while
      * its editor is open. Leave editors that cannot apply to the new source. */
@@ -2519,6 +2669,7 @@ controls_done:
         memset(key_note, 0xff, sizeof key_note); project_keys = 0;
     }
     uint32_t keys = controls->keys & ~blocked_keys;
+    if (page == GK_PERF) keys = 0;
     /* EDIT's labelled black keys select OP1..6 / Pitch / Global / Mono / Poly;
      * they must never also generate keyboard MIDI, including on page changes. */
     if (page == FM_EDIT)
@@ -2566,6 +2717,8 @@ void groove_screen_control(void)
     struct fm1_controls controls;
     fm1_controls_read(&controls);
     uint32_t now = fm1_millis(), key_down = controls.keys & ~previous_keys;
+    if (page == GK_PERF && !boot_active) gk_enter();
+    gk_poll(now);
     unsigned master_changed = groove_master_update(controls.knob);
     if (master_changed && (!notice || notice == master_notice || (int32_t)(now - notice_until) >= 0)) {
         unsigned level = fm1_engine_output_level();

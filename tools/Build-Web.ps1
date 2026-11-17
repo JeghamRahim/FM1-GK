@@ -56,12 +56,12 @@ function Build-Simulator {
         }
     }
     $WasiSdk = [IO.Path]::GetFullPath($WasiSdk)
-    $compiler = Join-Path $WasiSdk 'bin/clang.exe'
+    $compiler = Join-Path $WasiSdk $(if ($IsWindows -or $null -eq $IsWindows) { 'bin/clang.exe' } else { 'bin/clang' })  # GK: macOS/Linux hosts
     if (!(Test-Path -LiteralPath $compiler) -or !(Test-Path -LiteralPath (Join-Path $WasiSdk 'share/wasi-sysroot'))) {
         throw 'Set FM1_WASI_SDK to an extracted WASI SDK 27 directory.'
     }
     # Switching SDKs or changing their files must invalidate the build cache.
-    $scanPath = if ($WasiSdk.StartsWith('\\?\')) { $WasiSdk } elseif ($WasiSdk.StartsWith('\\')) {
+    $scanPath = if ($IsMacOS -or $IsLinux) { $WasiSdk } elseif ($WasiSdk.StartsWith('\\?\')) { $WasiSdk } elseif ($WasiSdk.StartsWith('\\')) {
         '\\?\UNC\' + $WasiSdk.TrimStart('\')
     } else { '\\?\' + $WasiSdk }
     $toolStamp = Digest @($WasiSdk; Get-ChildItem -LiteralPath $scanPath -Recurse -File | Sort-Object FullName |

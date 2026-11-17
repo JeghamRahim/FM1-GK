@@ -3,6 +3,7 @@
 #include "tuning_hook.h"
 #include "fm_patch.h"
 #include "fm1_engine_control.h"
+#include "gk.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,6 +38,7 @@ static void barrier(void)
 }
 void fm1_app_sysex(const uint8_t *m, size_t n)
 {
+    if (gk_sysex_receive(m, n)) return; /* Groove Keystone patterns (F0 7D 44 41 ...) */
     if (!m || n < 6 || n > sizeof incoming.bytes || m[0] != 0xf0 || m[n - 1] != 0xf7 ||
         incoming.length)
         return;
@@ -99,7 +101,7 @@ static int command(unsigned cmd, const uint8_t *data, unsigned n, uint8_t *out, 
     /* Additive capability reply; command 21 retains its old exact layout. */
     if (cmd == 22 && !n) {
         out[0]=1; out[1]=128; out[2]=4; out[3]=(uint8_t)groove_fm_library_available();
-        put32(out+4,GROOVE_SAMPLE_LIMIT); out[8]=3; /* session roles and extended/synchronized delay */
+        put32(out+4,GROOVE_GK_SAMPLE_LIMIT); out[8]=3; /* session roles and extended/synchronized delay */
         *count=9; return 0;
     }
     if (cmd == 21 && !n) {
