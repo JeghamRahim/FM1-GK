@@ -261,6 +261,20 @@ static __attribute__((noinline)) int clamp(int value, int low, int high)
 {
     return value < low ? low : value > high ? high : value;
 }
+/* Groove Keystone: tracks set Off are left out of the track pages. Fills
+ * list with the tracks that are on, in order, and returns how many. */
+static unsigned tracks_on(unsigned list[8])
+{
+    unsigned n = 0;
+    for (unsigned t = 0; t < 8; ++t)
+        if (groove_track_role(t) != GROOVE_TRACK_OFF) list[n++] = t;
+    return n;
+}
+static unsigned track_row(const unsigned list[8], unsigned n, unsigned t)
+{
+    for (unsigned r = 0; r < n; ++r) if (list[r] >= t) return r;
+    return n ? n - 1 : 0;
+}
 static void move_step(const struct groove_view *view, int delta, int pages)
 {
     if (step_follow && view->playing) cursor = view->play_step;
@@ -517,16 +531,25 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
         number(196, 35, step_follow ? first + 16 : v[track].sequence_length, 2, 1, TEXT, BACK);
     }
     static const char *const chip_names[] = {"PSG YM", "PSG AY", "PSG NOIS", "PSG MIX"};
-    for (unsigned t = 0; t < 8; ++t) {
-        unsigned y = 48 + 18 * t;
+    unsigned list[8], count = tracks_on(list);
+    for (unsigned r = 0; r < 8; ++r) {
+        unsigned y = 48 + 18 * r;
         if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 16 <= paint_top)) continue;
-        uint32_t meta = v[t].program | ((uint32_t)v[t].volume << 7) | ((t == track) << 14) |
+        if (r >= count) {
+            if (cache->row_cache[r] != 0xfffffffeU) {
+                cache->row_cache[r] = 0xfffffffeU; paint_fill(5, y, 230, 16, BACK);
+                memset(cache->cell_cache[r], 0xff, sizeof cache->cell_cache[r]); cache->meter_cache[r] = ~0U;
+            }
+            continue;
+        }
+        unsigned t = list[r];
+        uint32_t meta = ((uint32_t)t << 25) | v[t].program | ((uint32_t)v[t].volume << 7) | ((t == track) << 14) |
                         ((uint32_t)v[t].modified << 15) | ((uint32_t)v[t].muted << 16) |
                         ((uint32_t)v[t].solo << 17) | ((uint32_t)v[t].ready << 18) |
                         ((uint32_t)v[t].type << 19) | ((uint32_t)midi_active[t] << 22) |
                         ((uint32_t)groove_track_role(t) << 23);
-        if (meta != cache->row_cache[t]) {
-            cache->row_cache[t] = meta;
+        if (meta != cache->row_cache[r]) {
+            cache->row_cache[r] = meta;
             paint_fill(5, y, 71, 16, BACK);
             uint16_t bg = t == track ? colors[t] : PANEL;
             paint_fill(6, y, 18, 16, bg);
@@ -559,10 +582,10 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
             unsigned on = enabled && (unsigned)((v[t].active_steps >> step) & 1U);
             unsigned head = v[t].playing && v[t].play_step == step;
             unsigned selected = enabled && t == track && step == cursor;
-            uint32_t sig = on | (head << 1) | (selected << 2) | ((uint32_t)v[t].audible << 3) | (enabled << 4);
-            if (sig == cache->cell_cache[t][i])
+            uint32_t sig = on | (head << 1) | (selected << 2) | ((uint32_t)v[t].audible << 3) | (enabled << 4) | (t << 5);
+            if (sig == cache->cell_cache[r][i])
                 continue;
-            cache->cell_cache[t][i] = sig;
+            cache->cell_cache[r][i] = sig;
             unsigned x = 80 + i * 8;
             paint_fill(x, y + 3, 6, 11, selected ? TEXT : BACK);
             paint_fill(x + 1, y + 5, 4, 8, on ? (v[t].audible ? colors[t] : DIM) : enabled ? PANEL : BACK);
@@ -570,9 +593,9 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
                 paint_fill(x, y + 3, 6, 2, GREEN);
         }
         unsigned meter = v[t].audible ? (v[t].level * 14 + 63) / 127 : 0;
-        unsigned meter_signature = meter | (v[t].level >= 124 ? 16U : 0U);
-        if (meter_signature != cache->meter_cache[t]) {
-            cache->meter_cache[t] = meter_signature;
+        unsigned meter_signature = meter | (v[t].level >= 124 ? 16U : 0U) | (t << 5);
+        if (meter_signature != cache->meter_cache[r]) {
+            cache->meter_cache[r] = meter_signature;
             paint_fill(216, y + 11, 14, 3, PANEL);
             if (meter)
                 paint_fill(216, y + 11, meter, 3, v[t].level >= 124 ? AMBER : colors[t]);
@@ -928,20 +951,26 @@ static __attribute__((noinline)) void tone_draw(const uint8_t values[GROOVE_TONE
 static __attribute__((noinline)) void mix_draw(const struct groove_view v[8])
 {
     if (paint_rendering && (paint_top >= 184 || paint_top + PAINT_ROWS <= 32)) return;
-    unsigned bank = track / 4;
+    unsigned list[8], count = tracks_on(list);
+    unsigned bank = track_row(list, count, track) / 4 | count << 4;
     if (cache->title_cache != bank) {
         cache->title_cache = bank;
         paint_fill(0, 32, 240, 33, BACK);
-        text(8, 35, "MIX  8 TRACKS", 1, TEXT, BACK);
+        char title[] = "MIX  8 TRACKS"; title[5] = (char)('0' + count);
+        text(8, 35, title, 1, TEXT, BACK);
         text(8, 51, "KEYS 1-8 MUTE  9-16 SOLO", 1, DIM, BACK);
     }
     for (unsigned i = 0; i < 16; ++i) {
-        unsigned t = i & 7U, on = i < 8 ? v[t].muted : v[t].solo;
-        uint32_t sig = on | ((t == track) << 1);
+        unsigned x = 8 + (i % 4) * 57, y = 72 + (i / 4) * 29;
+        if ((i & 7U) >= count) {
+            if (cache->tile_cache[i] != 0xfffffffeU) { cache->tile_cache[i] = 0xfffffffeU; paint_fill(x, y, 53, 25, BACK); }
+            continue;
+        }
+        unsigned t = list[i & 7U], on = i < 8 ? v[t].muted : v[t].solo;
+        uint32_t sig = on | ((t == track) << 1) | (t << 2);
         if (sig == cache->tile_cache[i])
             continue;
         cache->tile_cache[i] = sig;
-        unsigned x = 8 + (i % 4) * 57, y = 72 + (i / 4) * 29;
         uint16_t bg = on ? colors[t] : PANEL;
         paint_fill(x, y, 53, 25, bg);
         if (t == track)
@@ -1201,11 +1230,12 @@ static void leds(const struct groove_view *v, unsigned visible)
     } else if (visible == PRESET_BROWSER) {
         bits = 1U << white_keys[preset_slot];
     } else if (visible == MIX) {
-        for (unsigned t = 0; t < 8; ++t) {
-            if (frame_views[t].muted)
-                bits |= 1U << white_keys[t];
-            if (frame_views[t].solo)
-                bits |= 1U << white_keys[t + 8];
+        unsigned list[8], count = tracks_on(list);
+        for (unsigned r = 0; r < count; ++r) {
+            if (frame_views[list[r]].muted)
+                bits |= 1U << white_keys[r];
+            if (frame_views[list[r]].solo)
+                bits |= 1U << white_keys[r + 8];
         }
     } else
         for (unsigned key = 0; key < 27; ++key)
@@ -1593,12 +1623,15 @@ static void draw_page_body(const struct fm1_ble_status *ble)
             else if (parameter == 7) strcpy(value,sources[setting]);
             else strcpy(value,setting ? "ON" : "OFF");
         } else if (visible == MIX) {
-            unsigned t = (track & ~3U) + col;
+            unsigned list[8], count = tracks_on(list), r = track_row(list, count, track) / 4 * 4 + col;
             static const char *const labels[8] = {"TRACK 1", "TRACK 2", "TRACK 3", "TRACK 4",
                                                   "TRACK 5", "TRACK 6", "TRACK 7", "TRACK 8"};
-            label = labels[t];
-            color = colors[t];
-            decimal(value, views[t].volume, 1);
+            if (r < count) {
+                unsigned t = list[r];
+                label = labels[t];
+                color = colors[t];
+                decimal(value, views[t].volume, 1);
+            } else { label = ""; value[0] = 0; }
         } else if (visible == TONE_EDIT || (visible == FM_ENV && v->type != GROOVE_DX7)) {
             unsigned parameter = tone_parameter(col);
             const fm1_param_t *p = groove_tone_parameter(track, tone_part(), parameter);
@@ -1932,7 +1965,8 @@ void groove_screen_init(void)
 static void select_track(int delta)
 {
     unsigned before = track;
-    track = (unsigned)clamp((int)track + delta, 0, 7);
+    unsigned list[8], count = tracks_on(list);
+    if (count) track = list[clamp((int)track_row(list, count, track) + delta, 0, (int)count - 1)];
     if (page == FM_QUICK && groove_source_type(track) != GROOVE_DX7) page = TONE_EDIT;
     if (page == TONE_EDIT && !advanced_edit && groove_source_type(track) == GROOVE_DX7) page = FM_QUICK;
     if ((groove_source_type(track) != GROOVE_DX7 && page == FM_EDIT) ||
@@ -2194,12 +2228,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (glo_down && (now - glo_ms >= 600U || key_down || encoder_active(controls->encoders)))
             glo_used = 1;
         select_track(controls->encoders[0]);
+        unsigned list[8], count = tracks_on(list), base = track_row(list, count, track) / 4 * 4;
         for (unsigned i = 0; i < 4; ++i)
-            if (controls->encoders[2 + i])
-                groove_control_edit((track & ~3U) + i, 0, controls->encoders[2 + i], 0);
+            if (controls->encoders[2 + i] && base + i < count)
+                groove_control_edit(list[base + i], 0, controls->encoders[2 + i], 0);
         for (unsigned i = 0; i < 16; ++i)
-            if ((key_down & ~blocked_keys) & (1U << white_keys[i]))
-                groove_mix_toggle(i & 7U, i >= 8);
+            if ((key_down & ~blocked_keys) & (1U << white_keys[i]) && (i & 7U) < count)
+                groove_mix_toggle(list[i & 7U], i >= 8);
         goto controls_done;
     }
     if (page == OVERVIEW && !glo_down && controls->encoders[6]) {
@@ -2442,6 +2477,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     } else if (seq_page == 7) {
                         if (controls->encoders[2] || controls->encoders[3]) { blocked_keys |= controls->keys; if (!release_keys()) return 0; }
                         for (unsigned i=0;i<2;++i) if (controls->encoders[2+i]) {
+                            /* Groove Keystone: the bass and drum tracks stay on; the
+                             * others are off and hidden, so nothing could bring them back. */
+                            if (!i && (int)groove_track_role(track)+controls->encoders[2] >= (int)GROOVE_TRACK_OFF) {
+                                notice="GK NEEDS THIS TRACK"; notice_until=now+1500U; continue;
+                            }
                             int r=groove_settings_track(track,i,controls->encoders[2+i]);
                             notice=r ? "TRACK SETTING FAILED" : "TRACK SETTING - NOTES RELEASED";
                             notice_until=now+1500U;
@@ -2942,10 +2982,12 @@ const void *groove_screen_web_targets(void)
     if (page != BLE && page != PROJECT && page != PRESET_BROWSER && !v.clock_mode)
         web_target(6, 4, 65, 23, 1, 0, track, "BPM", v.tempo, NULL);
     if (page == OVERVIEW) {
-        for (unsigned t = 0; t < 8; ++t) {
+        unsigned list[8], count = tracks_on(list);
+        for (unsigned r = 0; r < count; ++r) {
+            unsigned t = list[r];
             struct groove_view row; groove_get_view(t, cursor, &row);
             char label[16] = "T1 LEVEL"; label[1] += t;
-            web_target(210, 48 + t * 18, 27, 16, 2, 0, t, label, row.volume, NULL);
+            web_target(210, 48 + r * 18, 27, 16, 2, 0, t, label, row.volume, NULL);
         }
     } else if (page == STEPS) {
         web_target(172, 31, 60, 17, 8, 0, track, "LOOP LENGTH", v.next_length, NULL);
@@ -2977,12 +3019,15 @@ const void *groove_screen_web_targets(void)
         for (unsigned col = 0; col < 4; ++col) web_alias(6, 86 + col * 22, 204, 20, col);
         web_target(6, 59, 228, 18, 6, 6, track, "FX PAGE", effects_page, effects_page == 2 ? "DELAY" : effects_page ? "SHARED" : "TRACK");
     } else if (page == MIX) {
+        unsigned list[8], count = tracks_on(list);
         for (unsigned i = 0; i < 16; ++i) {
-            struct groove_view row; groove_get_view(i & 7U, cursor, &row);
+            if ((i & 7U) >= count) continue;
+            unsigned t = list[i & 7U];
+            struct groove_view row; groove_get_view(t, cursor, &row);
             unsigned on = i < 8 ? row.muted : row.solo;
-            char label[16] = "T1 MUTE"; label[1] += i & 7U;
+            char label[16] = "T1 MUTE"; label[1] += t;
             if (i >= 8) memcpy(label + 3, "SOLO", 4);
-            web_target(8 + i % 4 * 57, 72 + i / 4 * 29, 53, 25, 7, i >= 8, i & 7U, label, on, on ? "ON" : "OFF");
+            web_target(8 + i % 4 * 57, 72 + i / 4 * 29, 53, 25, 7, i >= 8, t, label, on, on ? "ON" : "OFF");
         }
     }
     return web_targets;

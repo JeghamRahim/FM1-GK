@@ -438,10 +438,13 @@ void gk_enter(void)
     if (!groove_pad_count(GK_DRUM_TRACK)) (void)groove_source_set(GK_DRUM_TRACK, GROOVE_808);
     /* GK only uses 2 tracks. Tracks 2-7 are switched Off (as on the official
      * track settings page), which releases their engines, voices and DSP time.
-     * The setting is saved with the session, so they stay off after restart;
-     * their project rows are kept and come back if a track is set to Normal. */
+     * The setting is saved with the session. The official pages hide Off tracks,
+     * and GK keeps the bass and drum tracks on. */
     for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
-        if (t == GK_BASS_TRACK || t == GK_DRUM_TRACK) continue;
+        if (t == GK_BASS_TRACK || t == GK_DRUM_TRACK) {
+            if (groove_track_role(t) == GROOVE_TRACK_OFF) (void)groove_settings_track(t, 0, -(int)GROOVE_TRACK_OFF);
+            continue;
+        }
         if (groove_track_role(t) != GROOVE_TRACK_OFF) (void)groove_settings_track(t, 0, GROOVE_TRACK_OFF);
     }
     map_lanes();
