@@ -110,6 +110,11 @@ unsigned gk_mod_targets(unsigned page);
 const char *gk_mod_target_name(unsigned page, unsigned target);
 void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
 void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);
+/* SYNTH pages (EDIT): the bass engine's settings, 4 knobs a page (MOOG 6 pages, ACID 2, FM 2, GUITAR 1). */
+unsigned gk_osc_pages(void);
+const char *gk_osc_engine(void);
+const char *gk_osc_view(unsigned page, struct gk_fx_view *view);   /* returns the page name */
+void gk_osc_knob(unsigned page, unsigned knob, int delta);
 /* SENDS pages (ARP): fx 0 reverb, 1 delay, 2 chorus, 3 dist; row 0-7 a drum lane, 8 the bass. Percent. */
 int gk_send_value(unsigned fx, unsigned row);
 void gk_send_edit(unsigned fx, unsigned row, int delta);
