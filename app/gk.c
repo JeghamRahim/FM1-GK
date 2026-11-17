@@ -297,6 +297,33 @@ void gk_seq_bass_edit(unsigned sc, unsigned sl, unsigned step, int length_delta,
     p->bflag[step] = (uint8_t)((p->bflag[step] & 3U) | (unsigned)(n - 1) << 2);
     edited(sc, sl);
 }
+/* Nudge one drum hit (one lane) or one bass note by a step. Returns the new
+ * step, or -1 if there is nothing to move, the pattern ends or the step is taken. */
+int gk_seq_drum_move(unsigned sc, unsigned sl, unsigned lane, unsigned step, int dir)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || lane >= GK_LANES || step >= steps_of(p) || !(p->drum[step] >> lane & 1U)) return -1;
+    int to = (int)step + (dir < 0 ? -1 : 1);
+    if (to < 0 || to >= (int)steps_of(p) || (p->drum[to] >> lane & 1U)) return -1;
+    unsigned v = p->dvel[step] ? p->dvel[step] : 100U;
+    p->drum[step] &= (uint8_t)~(1U << lane);
+    if (!p->drum[step]) p->dvel[step] = 0;
+    if (!p->drum[to]) p->dvel[to] = (uint8_t)v;
+    p->drum[to] |= (uint8_t)(1U << lane);
+    edited(sc, sl);
+    return to;
+}
+int gk_seq_bass_move(unsigned sc, unsigned sl, unsigned step, int dir)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || step >= steps_of(p) || !p->note[step]) return -1;
+    int to = (int)step + (dir < 0 ? -1 : 1);
+    if (to < 0 || to >= (int)steps_of(p) || p->note[to]) return -1;
+    p->note[to] = p->note[step]; p->bvel[to] = p->bvel[step]; p->bflag[to] = p->bflag[step];
+    p->note[step] = 0; p->bvel[step] = 0; p->bflag[step] = 0;
+    edited(sc, sl);
+    return to;
+}
 /* A new length or grid: the engine reloads this pattern (and its loop length, tempo). */
 static void relayout(unsigned sc, unsigned sl)
 {
