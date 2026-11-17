@@ -102,19 +102,16 @@ function kit808(k) {
   }
   return p;
 }
-const allKits = KITS.map(k => ({name: k.name, sampled: k.engine ? 0 : 1, parts: kit808(k)}));
-// The FM-1 keeps four sampled kits (its sample bank holds one at a time) and
-// the two engine kits. SysEx and saved songs use the web app's kit numbers:
-// gk_kit_web[] maps FM-1 -> web, gk_kit_from_web[] maps web -> FM-1, and a kit
-// the FM-1 dropped plays as the closest kept one.
-const KEEP = ['POP', 'EDM', 'FUNK', 'LO-FI', '808 ENGINE', '909 ENGINE'];
-const NEAREST = {ROCK: 'POP', DISCO: 'FUNK', 'USER KIT': 'POP', TECHNO: 'EDM'};
-const kits = allKits.filter(k => KEEP.includes(k.name));
-if (kits.length !== KEEP.length) throw new Error('a kept kit is missing from the web app');
-const kitWeb = kits.map(k => allKits.indexOf(k));
-const kitFromWeb = allKits.map(k => {
-  const n = kits.findIndex(x => x.name === (KEEP.includes(k.name) ? k.name : NEAREST[k.name]));
-  if (n < 0) throw new Error('no FM-1 kit for ' + k.name);
+const kits = KITS.map(k => ({name: k.name, wire: k.wire, sampled: k.engine ? 0 : 1, parts: kit808(k)}));
+// SysEx and saved songs use each kit's fixed `wire` number from the web app.
+// Kits the web app dropped (by wire number) play as the closest kept kit.
+// gk_kit_web[] maps FM-1 -> wire, gk_kit_from_web[] maps wire -> FM-1.
+const GONE = {1: 'POP', 3: 'FUNK', 4: 'EDM', 7: 'POP'};   // ROCK, DISCO, TECHNO, USER KIT
+const webKits = Math.max(...kits.map(k => k.wire), ...Object.keys(GONE).map(Number)) + 1;
+const kitWeb = kits.map(k => k.wire);
+const kitFromWeb = [...Array(webKits)].map((_, w) => {
+  const n = kits.findIndex(k => GONE[w] ? k.name === GONE[w] : k.wire === w);
+  if (n < 0) throw new Error('no FM-1 kit for wire ' + w);
   return n;
 });
 
@@ -127,7 +124,7 @@ out += `};\nstatic const uint8_t gk_fm_patches[GK_FM_PATCHES][156] = {\n`;
 for (const v of patches) out += `    {${v.join(',')}},\n`;
 out += `};\nstatic const struct gk_kit gk_kits[GK_KITS] = {\n`;
 for (const k of kits) out += `    {${cstr(k.name)}, ${k.sampled}, {${k.parts.map(a => '{' + a.join(',') + '}').join(', ')}}},\n`;
-out += `};\nenum { GK_WEB_KITS = ${allKits.length} };\n`;
+out += `};\nenum { GK_WEB_KITS = ${webKits} };\n`;
 out += `static const uint8_t gk_kit_web[GK_KITS] = {${kitWeb.join(', ')}};\n`;
 out += `static const uint8_t gk_kit_from_web[GK_WEB_KITS] = {${kitFromWeb.join(', ')}};\n`;
 // FX: the FM1 has one reverb and one delay (shared return level) and drive
