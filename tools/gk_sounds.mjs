@@ -118,11 +118,14 @@ out += `};\n`;
 // inside the 303 and 808 engines. The web app's chorus has no FM1 equivalent.
 // Web delay divisions -> FM1 synced delay values (128..136, longest 1/4).
 const SYNC = [129, 131, 133, 132, 134, 135, 136, 136, 136];
-out += `enum { GK_REVERBS = ${FX[0].length}, GK_DELAYS = ${FX[1].length}, GK_DRIVES = ${FX[3].length} };\n`;
+out += `enum { GK_REVERBS = ${FX[0].length}, GK_DELAYS = ${FX[1].length}, GK_DRIVES = ${FX[3].length}, GK_CHORUSES = ${FX[2].length + 1} };\n`;
 out += `static const struct gk_fx_preset gk_reverbs[GK_REVERBS] = {\n`;
 for (const r of FX[0]) out += `    {${cstr(r.n)}, {${clamp(15 + r.p[0] * 112, 0, 127)}, ${k127(r.p[2])}, 0}},\n`;
 out += `};\nstatic const struct gk_fx_preset gk_delays[GK_DELAYS] = {\n`;
 for (const d of FX[1]) out += `    {${cstr(d.n)}, {${SYNC[d.p[0]]}, ${k127(d.p[1])}, 0}},\n`;
+// Chorus [rate Hz, depth, return] -> GK master chorus {rate 0.05 Hz, depth %, mix %}; 0 = OFF.
+out += `};\nstatic const struct gk_fx_preset gk_choruses[GK_CHORUSES] = {\n    {"OFF", {12, 45, 0}},\n`;
+for (const c of FX[2]) out += `    {${cstr(c.n)}, {${clamp(c.p[0] * 20, 1, 100)}, ${clamp(c.p[1] * 100, 0, 100)}, ${clamp(c.p[2] * 100, 0, 100)}}},\n`;
 out += `};\nstatic const struct gk_fx_preset gk_drives[GK_DRIVES] = {\n`;
 for (const d of FX[3]) out += `    {${cstr(d.n)}, {${k127(d.p[0])}, ${d.p[0] > .8 ? 2 : 1}, ${clamp(d.p[0] * 90, 0, 127)}}},\n`;
 out += `};\n`;

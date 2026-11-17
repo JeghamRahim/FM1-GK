@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * Groove Keystone master bus: a 4-band EQ with high cut and a compressor on
+ * Groove Keystone master bus: a stereo chorus, a 4-band EQ with high cut and a compressor on
  * the FM1's final stereo mix (the engine gives the APP no per-track audio).
  * The control task edits settings; the audio interrupt only reads a
  * published coefficient set, so no locks are needed. */
@@ -16,7 +16,18 @@ struct gk_master {
     uint8_t ratio;                 /* 0 = OFF, 1..7 = 1.5:1 .. 20:1 */
     uint8_t attack, release;       /* 0..11 time steps */
 };
+/* Stereo chorus (as the web app's): two delay taps around `delay` ms, swept
+ * in opposite directions by a sine LFO, added to the dry mix. Runs first. */
+struct gk_chorus {
+    uint8_t rate;                  /* 1..100: LFO rate in 0.05 Hz steps */
+    uint8_t depth;                 /* 0..100: sweep, % of +-6 ms */
+    uint8_t mix;                   /* 0..100: wet level, 0 = off */
+    uint8_t delay;                 /* 5..25 ms centre delay */
+};
 void gk_master_defaults(struct gk_master *m);
+void gk_chorus_defaults(struct gk_chorus *c);
+void gk_chorus_set(const struct gk_chorus *c);
+void gk_chorus_get(struct gk_chorus *c);
 /* Control task: clamp, compute coefficients and publish them to the audio. */
 void gk_master_set(const struct gk_master *m);
 void gk_master_get(struct gk_master *m);

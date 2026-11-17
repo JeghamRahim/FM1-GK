@@ -162,6 +162,13 @@ static unsigned music_page, subpage_return, project_return, rec_before_press, ef
 static unsigned seq_page, arp_page;
 /* Groove Keystone: FX on the GK page steps through its FX pages (0 = pads). */
 static unsigned gk_fx_page;
+/* FX pages in screen order (the web app's: REVERB DELAY CHORUS DIST, then the master bus). */
+static const uint8_t gk_fx_order[GK_FX_PAGES] = {GK_FX_REVERB, GK_FX_DELAY, GK_FX_CHORUS, GK_FX_DRIVE,
+                                                 GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_COMP};
+/* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
+static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
+static uint32_t gk_song_confirm_ms, gk_song_msg_ms;
+static const char *gk_song_msg;
 /* Groove Keystone: HOME held alone for 0.8 s returns to the GK page. */
 static unsigned gk_home_down, gk_home_used;
 static uint32_t gk_home_ms;
@@ -1265,6 +1272,7 @@ static void leds(const struct groove_view *v, unsigned visible)
     bits = ((step_pages ? first > 0 : octave < 0) << OCT_DOWN)
         | ((step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
         | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS || (visible == GK_PERF && gk_fx_page)) << FX)
+        | ((visible == GK_PERF && gk_song_page) << SAVE)
         | ((groove_arp_enabled(track) != 0) << ARP)
         | ((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) << SCL)
         | ((visible == STEPS || visible == ACTIONS || visible == STEP_EDIT || visible == RHYTHM) << SEQ)
@@ -1394,16 +1402,23 @@ static __attribute__((noinline)) void gk_draw(void)
     gk_status_read(&s);
     unsigned blink = (frame_time / 250U) & 1U;
     unsigned receiving = s.rx_slot != GK_NONE && frame_time - s.rx_ms < 1500U;
+    unsigned song_rx = s.song_event && frame_time - s.song_ms < 1500U && s.song_slot < GK_SONGS;
+    if (song_rx && !receiving) receiving = 2;
     unsigned tempo = frame_views[GK_DRUM_TRACK].tempo;
     /* Header: GK, scene, tempo, storage. */
     uint32_t sig = tempo | (uint32_t)s.scene << 10 | (uint32_t)(s.q_scene != GK_NONE) << 11 |
                    (uint32_t)(s.q_scene != GK_NONE && blink) << 12 | (uint32_t)receiving << 13 |
-                   (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 |
+                   (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 | (uint32_t)(receiving == 2) << 27 |
                    (uint32_t)(uint8_t)s.storage << 19;
     if (!(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
         cache->header_cache = sig;
         paint_fill(0, 0, 240, 29, BACK);
-        if (receiving) {
+        if (receiving == 2) {
+            char line[24] = "SONG 1 SAVED";
+            line[5] = (char)('1' + s.song_slot);
+            if (s.song_event == 2) memcpy(line + 7, "LOADED", 7);
+            text(8, 11, line, 1, GREEN, BACK);
+        } else if (receiving) {
             char line[24] = "RECEIVED SC1 ";
             line[11] = (char)('1' + (s.rx_scene & 1U));
             memcpy(line + 13, gk_slot_name(s.rx_slot), strlen(gk_slot_name(s.rx_slot)) + 1);
@@ -1460,10 +1475,44 @@ static __attribute__((noinline)) void gk_draw(void)
             for (unsigned b = 16; b < len; b += 16) paint_fill(8 + b * 224U / len, 72, 1, 8, BACK);
         }
     }
+    if (gk_song_page) {
+        /* SONG page: the working song's name and the 8 song slots. */
+        unsigned confirm = gk_song_confirm && frame_time - gk_song_confirm_ms < 3000U ? gk_song_confirm : 0;
+        unsigned showing = gk_song_msg && frame_time - gk_song_msg_ms < 2000U;
+        uint32_t sig = 0x5a17U + gk_song_sel * 7U + confirm * 131U + showing * 1031U + gk_song_slot() * 17U;
+        sig = signature(sig, gk_song_name(), GK_NAME);
+        for (unsigned i = 0; i < GK_SONGS; ++i) { const char *n = gk_song_slot_name(i); sig = n ? signature(sig, n, GK_NAME) : sig * 3U + i; }
+        if (showing) sig = signature(sig, gk_song_msg, 8);
+        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (sig == cache->hint_cache) return;
+        cache->hint_cache = sig;
+        paint_fill(0, 82, 240, 158, BACK);
+        text(8, 88, "SONG", 2, TEXT, BACK);
+        text(64, 88, gk_song_name()[0] ? gk_song_name() : "UNNAMED", 2, gk_song_name()[0] ? ACCENT : DIM, BACK);
+        for (unsigned i = 0; i < GK_SONGS; ++i) {
+            unsigned x = 4 + (i / 4U) * 118U, y = 110 + (i % 4U) * 24U, sel = i == gk_song_sel;
+            const char *n = gk_song_slot_name(i);
+            uint16_t fill = sel ? PANEL : BACK;
+            paint_fill(x, y, 114, 21, fill);
+            if (sel) { paint_fill(x, y, 3, 21, AMBER); }
+            char label[24] = "1 "; label[0] = (char)('1' + i);
+            strncat(label, n ? n : "EMPTY", 15);
+            text(x + 8, y + 7, label, 1, n ? (i == gk_song_slot() ? ACCENT : TEXT) : DIM, fill);
+        }
+        const char *line1 = "SAVE: SAVE HERE   EDIT: LOAD", *line2 = "PRESETS: CHOOSE SLOT   HOME: PADS";
+        uint16_t ink = DIM;
+        if (showing) { line1 = gk_song_msg; line2 = ""; ink = GREEN; }
+        else if (confirm == 1) { line1 = "REPLACE THIS SONG?"; line2 = "PRESS SAVE AGAIN"; ink = AMBER; }
+        else if (confirm == 2) { line1 = gk_song_slot_name(gk_song_sel) ? "LOAD? UNSAVED CHANGES ARE LOST" : "START A NEW EMPTY SONG?";
+                                 line2 = "PRESS EDIT AGAIN"; ink = AMBER; }
+        text(8, 212, line1, 1, ink, BACK);
+        text(8, 226, line2, 1, ink == GREEN ? DIM : ink, BACK);
+        return;
+    }
     if (gk_fx_page) {
         /* FX page: name, preset, four knobs. */
-        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "MASTER EQ", "EQ FREQ", "MASTER COMP"};
-        unsigned fx = gk_fx_page - 1U, preset = gk_fx_preset(fx);
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "MASTER EQ", "EQ FREQ", "MASTER COMP"};
+        unsigned fx = gk_fx_order[gk_fx_page - 1U], preset = gk_fx_preset(fx);
         unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
         if (reduction > 20U) reduction = 20U;
         struct gk_fx_view view; gk_fx_view(fx, &view);
@@ -1472,7 +1521,7 @@ static __attribute__((noinline)) void gk_draw(void)
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
-        char title[20] = "FX 1/6 "; title[3] = (char)('1' + fx);
+        char title[20] = "FX 1/7 "; title[3] = (char)('0' + gk_fx_page);
         strcat(title, names[fx]);
         text(8, 88, title, 2, TEXT, BACK);
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
@@ -1952,7 +2001,7 @@ static void toggle_step(unsigned step)
 void groove_screen_init(void)
 {
     track = cursor = drum = writing = page = fm_group = op = 0;
-    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0; gk_fx_page = 0;
+    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0; gk_fx_page = gk_song_page = 0;
     music_page = subpage_return = project_return = rec_before_press = OVERVIEW;
     rec_down = rec_used = 0;
     selected_note = 60;
@@ -2118,9 +2167,43 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
     }
     if (page == GK_PERF) {
         play_handled = 1;
-        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && gk_fx_page)) {
-            /* FX: REVERB > DELAY > DRIVE > pads. HOME on an FX page: pads. */
-            gk_fx_page = (pressed & BUTTON(FX)) ? (gk_fx_page + 1U) % (GK_FX_PAGES + 1U) : 0;
+        if ((pressed & BUTTON(SAVE)) && !(controls->buttons & BUTTON(HOME))) {
+            /* SAVE: open the SONG page; on it, save to the chosen slot. */
+            if (!gk_song_page) {
+                gk_song_page = 1; gk_fx_page = 0; gk_song_confirm = 0;
+                gk_song_sel = gk_song_slot() < GK_SONGS ? gk_song_slot() : 0;
+            } else if (gk_song_slot_name(gk_song_sel) && gk_song_sel != gk_song_slot() &&
+                       !(gk_song_confirm == 1 && now - gk_song_confirm_ms < 3000U)) {
+                gk_song_confirm = 1; gk_song_confirm_ms = now;
+            } else {
+                int r = gk_song_save(gk_song_sel);
+                static char msg[24];
+                memcpy(msg, "SAVED TO SLOT 1", 16); msg[14] = (char)('1' + gk_song_sel);
+                gk_song_msg = r == 0 ? msg : r == 1 ? "STOP FIRST" : "FLASH FULL / ERROR";
+                gk_song_msg_ms = now; gk_song_confirm = 0;
+            }
+            cache->hint_cache = ~0U;
+            goto controls_done;
+        }
+        if (gk_song_page && (pressed & BUTTON(EDIT))) {
+            if (!(gk_song_confirm == 2 && now - gk_song_confirm_ms < 3000U)) { gk_song_confirm = 2; gk_song_confirm_ms = now; }
+            else {
+                unsigned had = gk_song_slot_name(gk_song_sel) != NULL;
+                int r = gk_song_load(gk_song_sel);
+                static char msg[24];
+                memcpy(msg, had ? "LOADED SLOT 1" : "NEW SONG IN SLOT 1", had ? 14 : 19);
+                msg[had ? 12 : 17] = (char)('1' + gk_song_sel);
+                gk_song_msg = r == 0 ? msg : r == 1 ? "STOP FIRST" : "COULD NOT READ SLOT";
+                gk_song_msg_ms = now; gk_song_confirm = 0;
+                memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->middle_cache = ~0U;
+            }
+            cache->hint_cache = ~0U;
+            goto controls_done;
+        }
+        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page))) {
+            /* FX: REVERB > DELAY > CHORUS > DRIVE > EQ > EQ FREQ > COMP > pads. HOME on an FX or SONG page: pads. */
+            gk_fx_page = (pressed & BUTTON(FX)) ? (gk_song_page ? 1U : (gk_fx_page + 1U) % (GK_FX_PAGES + 1U)) : 0;
+            gk_song_page = 0;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
             gk_home_used = 1;
             goto controls_done;
@@ -2137,10 +2220,20 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         const int16_t *e = controls->encoders;
         if (e[0]) groove_tempo_edit(e[0]);                                  /* SELECT: tempo */
         if (e[1]) gk_sound_step(1, e[1]);                                   /* ALGORITHM: drum kit */
+        if (gk_song_page) {
+            /* SONG page: PRESETS chooses the slot. */
+            if (e[6]) {
+                int v = (int)gk_song_sel + e[6];
+                gk_song_sel = (unsigned)(v < 0 ? 0 : v >= GK_SONGS ? GK_SONGS - 1 : v);
+                gk_song_confirm = 0; cache->hint_cache = ~0U;
+            }
+            goto controls_done;
+        }
         if (gk_fx_page) {
             /* FX page: PRESETS = FX preset, K1-K4 = that page's settings. */
-            if (e[6]) gk_fx_preset_step(gk_fx_page - 1U, e[6]);
-            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(gk_fx_page - 1U, k, e[2 + k]);
+            unsigned fx = gk_fx_order[gk_fx_page - 1U];
+            if (e[6]) gk_fx_preset_step(fx, e[6]);
+            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
             goto controls_done;
         }
         if (e[6]) gk_sound_step(0, e[6]);                                   /* PRESETS: bass preset */

@@ -69,7 +69,10 @@ unsigned gk_master_release_ms(unsigned s) { return s < GK_TIMES ? release_ms[s] 
  * picked up the previous flip. */
 /* Defaults (also FLAT / OFF presets) from boot, before any record is loaded. */
 #define GK_MASTER_DEFAULTS {{0, 0, 0, 0}, {6, 12, 8, GK_FREQ_STEPS - 1}, -12, 0, 4, 6}
-static struct gk_master settings = GK_MASTER_DEFAULTS, shared[2] = {GK_MASTER_DEFAULTS, GK_MASTER_DEFAULTS};
+#define GK_CHORUS_DEFAULTS {12, 45, 0, 18}
+struct bus { struct gk_master m; struct gk_chorus c; };
+#define GK_BUS_DEFAULTS {GK_MASTER_DEFAULTS, GK_CHORUS_DEFAULTS}
+static struct bus settings = GK_BUS_DEFAULTS, shared[2] = {GK_BUS_DEFAULTS, GK_BUS_DEFAULTS};
 static volatile unsigned live, seen;
 static unsigned pending;
 static volatile int reduction;
@@ -78,6 +81,11 @@ void gk_master_defaults(struct gk_master *m)
 {
     static const struct gk_master defaults = GK_MASTER_DEFAULTS;
     *m = defaults;
+}
+void gk_chorus_defaults(struct gk_chorus *c)
+{
+    static const struct gk_chorus defaults = GK_CHORUS_DEFAULTS;
+    *c = defaults;
 }
 void gk_master_poll(void)
 {
@@ -90,21 +98,36 @@ void gk_master_poll(void)
 }
 void gk_master_set(const struct gk_master *m)
 {
-    settings = *m;
+    struct gk_master *t = &settings.m;
+    *t = *m;
     for (unsigned b = 0; b < GK_EQ_BANDS; ++b) {
-        if (settings.eq_db[b] > GK_EQ_DB) settings.eq_db[b] = GK_EQ_DB;
-        if (settings.eq_db[b] < -GK_EQ_DB) settings.eq_db[b] = -GK_EQ_DB;
-        if (settings.eq_f[b] >= GK_FREQ_STEPS) settings.eq_f[b] = GK_FREQ_STEPS - 1;
+        if (t->eq_db[b] > GK_EQ_DB) t->eq_db[b] = GK_EQ_DB;
+        if (t->eq_db[b] < -GK_EQ_DB) t->eq_db[b] = -GK_EQ_DB;
+        if (t->eq_f[b] >= GK_FREQ_STEPS) t->eq_f[b] = GK_FREQ_STEPS - 1;
     }
-    if (settings.threshold > 0) settings.threshold = 0;
-    if (settings.threshold < -40) settings.threshold = -40;
-    if (settings.ratio >= GK_RATIOS) settings.ratio = GK_RATIOS - 1;
-    if (settings.attack >= GK_TIMES) settings.attack = GK_TIMES - 1;
-    if (settings.release >= GK_TIMES) settings.release = GK_TIMES - 1;
+    if (t->threshold > 0) t->threshold = 0;
+    if (t->threshold < -40) t->threshold = -40;
+    if (t->ratio >= GK_RATIOS) t->ratio = GK_RATIOS - 1;
+    if (t->attack >= GK_TIMES) t->attack = GK_TIMES - 1;
+    if (t->release >= GK_TIMES) t->release = GK_TIMES - 1;
     pending = 1;
     gk_master_poll();
 }
-void gk_master_get(struct gk_master *m) { *m = settings; }
+void gk_master_get(struct gk_master *m) { *m = settings.m; }
+void gk_chorus_set(const struct gk_chorus *c)
+{
+    struct gk_chorus *t = &settings.c;
+    *t = *c;
+    if (t->rate < 1) t->rate = 1;
+    if (t->rate > 100) t->rate = 100;
+    if (t->depth > 100) t->depth = 100;
+    if (t->mix > 100) t->mix = 100;
+    if (t->delay < 5) t->delay = 5;
+    if (t->delay > 25) t->delay = 25;
+    pending = 1;
+    gk_master_poll();
+}
+void gk_chorus_get(struct gk_chorus *c) { *c = settings.c; }
 unsigned gk_master_reduction_db(void) { int r = reduction; return r > 0 ? (unsigned)r : 0; }
 
 /* -------------------------------------------------------------- audio */
@@ -115,6 +138,12 @@ static float threshold, slope, makeup, attack, release;
 static unsigned designed = ~0U;
 static float z[GK_EQ_BANDS + 1][2][2];       /* TDF2 state per band and channel */
 static float envelope = -120.0f, gain = 1.0f;
+/* Chorus: one mono delay line (int16 is plenty for the wet signal), two taps. */
+enum { CHORUS_LINE = 2048 };                 /* 46 ms: 25 ms + 6 ms sweep fits */
+static int16_t line[CHORUS_LINE];
+static unsigned line_at;
+static uint8_t chorus;
+static float chorus_mix, chorus_centre, chorus_sweep, chorus_step, lfo_phase;
 
 static FM1_AUDIO_CODE void design(struct biquad *q, unsigned kind, float hz, float db)
 {
@@ -139,6 +168,20 @@ static FM1_AUDIO_CODE void design(struct biquad *q, unsigned kind, float hz, flo
     }
     q->b0 = b0 / a0; q->b1 = b1 / a0; q->b2 = b2 / a0; q->a1 = a1 / a0; q->a2 = a2 / a0;
 }
+static FM1_AUDIO_CODE float lfo_sin(float phase)   /* phase 0..1 */
+{
+    return phase < 0.5f ? gk_sin(phase * 2.0f * GK_PI) : -gk_sin((phase - 0.5f) * 2.0f * GK_PI);
+}
+static FM1_AUDIO_CODE void redesign_chorus(const struct gk_chorus *c)
+{
+    unsigned now = c->mix > 0;
+    if (now && !chorus) { for (unsigned i = 0; i < CHORUS_LINE; ++i) line[i] = 0; }   /* no memset in audio */
+    chorus = (uint8_t)now;
+    chorus_mix = (float)c->mix / 100.0f;
+    chorus_centre = (float)c->delay * (GK_FS / 1000.0f);
+    chorus_sweep = (float)c->depth / 100.0f * 0.006f * GK_FS;
+    chorus_step = (float)c->rate * 0.05f / GK_FS;
+}
 static FM1_AUDIO_CODE void redesign(const struct gk_master *m)
 {
     static const FM1_AUDIO_DATA uint8_t kinds[GK_EQ_BANDS] = {0, 1, 1, 2};
@@ -161,7 +204,31 @@ static FM1_AUDIO_CODE void redesign(const struct gk_master *m)
 FM1_AUDIO_CODE void gk_master_process(int32_t *pcm)
 {
     unsigned use = live;
-    if (use != designed || seen != use) { redesign(&shared[use]); designed = use; seen = use; }
+    if (use != designed || seen != use) {
+        redesign(&shared[use].m); redesign_chorus(&shared[use].c); designed = use; seen = use;
+    }
+    if (chorus) {
+        /* LFO sine at the block's start and end, interpolated across it. */
+        float p0 = lfo_phase, p1 = p0 + chorus_step * (float)FM1_BLOCK_FRAMES;
+        if (p1 >= 1.0f) p1 -= 1.0f;
+        float s0 = lfo_sin(p0), ds = (lfo_sin(p1) - s0) / (float)FM1_BLOCK_FRAMES;
+        lfo_phase = p1;
+        for (unsigned i = 0; i < FM1_BLOCK_WORDS; i += 2) {
+            int32_t mono = (pcm[i] + pcm[i + 1]) >> 9;        /* Q23 x2 -> Q15 */
+            line[line_at] = (int16_t)(mono > 32767 ? 32767 : mono < -32768 ? -32768 : mono);
+            float sweep = chorus_sweep * s0;
+            s0 += ds;
+            for (unsigned c = 0; c < 2; ++c) {
+                float d = chorus_centre + (c ? -sweep : sweep);
+                int whole = (int)d; float frac = d - (float)whole;
+                unsigned a = (line_at - (unsigned)whole) & (CHORUS_LINE - 1U), b = (a - 1U) & (CHORUS_LINE - 1U);
+                float wet = (float)line[a] + ((float)line[b] - (float)line[a]) * frac;
+                float y = (float)pcm[i + c] + wet * 256.0f * chorus_mix;
+                pcm[i + c] = y > 8388607.0f ? 8388607 : y < -8388608.0f ? -8388608 : (int32_t)y;
+            }
+            line_at = (line_at + 1U) & (CHORUS_LINE - 1U);
+        }
+    }
     unsigned any = comp;
     for (unsigned b = 0; b <= GK_EQ_BANDS; ++b) any |= on[b];
     if (!any && gain == 1.0f) { reduction = 0; return; }

@@ -302,8 +302,10 @@ static const struct gk_eq_preset gk_eqs[GK_EQ_PRESETS] = {
 static const struct gk_comp_preset gk_comps[GK_COMP_PRESETS] = {
     {"OFF", -12, 0, 4, 6}, {"GLUE", -10, 2, 7, 6}, {"PUNCH", -14, 4, 6, 3},
     {"SMASH", -28, 6, 1, 2}, {"LIMIT", -3, 7, 0, 5}};
-static uint8_t fx_preset[GK_FX_PAGES] = {GK_NONE, GK_NONE, GK_NONE, 0, 0, 0};
-static const unsigned fx_count[GK_FX_PAGES] = {GK_REVERBS, GK_DELAYS, GK_DRIVES, GK_EQ_PRESETS, GK_EQ_PRESETS, GK_COMP_PRESETS};
+static uint8_t fx_preset[GK_FX_PAGES] = {GK_NONE, GK_NONE, GK_NONE, 0, 0, 0, 0};
+static const unsigned fx_count[GK_FX_PAGES] = {GK_REVERBS, GK_DELAYS, GK_DRIVES, GK_CHORUSES,
+                                               GK_EQ_PRESETS, GK_EQ_PRESETS, GK_COMP_PRESETS};
+static uint8_t chorus_mix_next = 255;   /* web app: mix scaled by its chorus sends, set after the preset */
 static const struct gk_fx_preset *const fx_table[GK_FX_ENGINE] = {gk_reverbs, gk_delays, gk_drives};
 /* 808 parts that have Drive / Dist, and where those parameters are. */
 static const uint8_t drum_drive[3][3] = {{0, 5, 6}, {1, 5, 6}, {6, 5, 6}};
@@ -343,6 +345,15 @@ static void drive_set(unsigned bass, unsigned type, unsigned drum)
 static void fx_apply(unsigned fx)
 {
     if (fx_preset[fx] >= fx_count[fx]) return;
+    if (fx == GK_FX_CHORUS) {
+        const uint8_t *v = gk_choruses[fx_preset[fx]].v;
+        struct gk_chorus c; gk_chorus_get(&c);
+        c.rate = v[0]; c.depth = v[1]; c.mix = v[2]; c.delay = 18;
+        if (chorus_mix_next <= 100) c.mix = chorus_mix_next;
+        chorus_mix_next = 255;
+        gk_chorus_set(&c);
+        return;
+    }
     if (fx >= GK_FX_ENGINE) {
         struct gk_master m; gk_master_get(&m);
         if (fx == GK_FX_COMP) {
@@ -363,7 +374,8 @@ static void fx_apply(unsigned fx)
 const char *gk_fx_preset_name(unsigned fx, unsigned i)
 {
     if (fx >= GK_FX_PAGES || i >= fx_count[fx]) return "CUSTOM";
-    return fx == GK_FX_COMP ? gk_comps[i].name : fx >= GK_FX_ENGINE ? gk_eqs[i].name : fx_table[fx][i].name;
+    return fx == GK_FX_COMP ? gk_comps[i].name : fx == GK_FX_CHORUS ? gk_choruses[i].name
+         : fx >= GK_FX_ENGINE ? gk_eqs[i].name : fx_table[fx][i].name;
 }
 unsigned gk_fx_preset(unsigned fx) { return fx < GK_FX_PAGES ? fx_preset[fx] : GK_NONE; }
 static void fx_choose(unsigned fx, unsigned preset, uint32_t now)
@@ -399,8 +411,20 @@ static void put_hz(char out[8], unsigned hz)
     if (hz < 1000) { put_number(out, (int)hz); strcat(out, "Hz"); }
     else put_tenths(out, (hz + 50U) / 100U, "k");
 }
+static void put_unit(char out[8], unsigned v, const char *unit) { put_number(out, (int)v); strcat(out, unit); }
 static void master_view(unsigned fx, struct gk_fx_view *view)
 {
+    if (fx == GK_FX_CHORUS) {
+        struct gk_chorus c; gk_chorus_get(&c);
+        unsigned hz100 = c.rate * 5U; char *o = view->value[0];
+        put_number(o, (int)(hz100 / 100U)); size_t n = strlen(o);
+        o[n] = '.'; o[n + 1] = (char)('0' + hz100 / 10U % 10U); o[n + 2] = (char)('0' + hz100 % 10U); o[n + 3] = 0;
+        strcat(o, "Hz");
+        put_unit(view->value[1], c.depth, "%");
+        if (c.mix) put_unit(view->value[2], c.mix, "%"); else strcpy(view->value[2], "OFF");
+        put_unit(view->value[3], c.delay, "ms");
+        return;
+    }
     struct gk_master m; gk_master_get(&m);
     for (unsigned k = 0; k < 4; ++k) {
         char *o = view->value[k];
@@ -426,7 +450,7 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {
         {"SIZE", "RETURN", "DRUM SEND", "BASS SEND"}, {"TIME", "FEEDBACK", "DRUM SEND", "BASS SEND"},
-        {"BASS DRIVE", "BASS TYPE", "DRUM DRIVE", "DRUM DIST"}, {"LOW", "LO MID", "HI MID", "HIGH"},
+        {"BASS DRIVE", "BASS TYPE", "DRUM DRIVE", "DRUM DIST"}, {"RATE", "DEPTH", "MIX", "DELAY"}, {"LOW", "LO MID", "HI MID", "HIGH"},
         {"LOW FREQ", "LO MID FREQ", "HI MID FREQ", "HI CUT"}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
     if (fx >= GK_FX_PAGES) return;
@@ -457,6 +481,15 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 void gk_fx_knob(unsigned fx, unsigned knob, int delta)
 {
     if (!delta || fx >= GK_FX_PAGES || knob > 3) return;
+    if (fx == GK_FX_CHORUS) {
+        struct gk_chorus c; gk_chorus_get(&c);
+        uint8_t *v = knob == 0 ? &c.rate : knob == 1 ? &c.depth : knob == 2 ? &c.mix : &c.delay;
+        int x = *v + delta; *v = (uint8_t)(x < 0 ? 0 : x > 255 ? 255 : x);
+        gk_chorus_set(&c);            /* clamps */
+        fx_preset[GK_FX_CHORUS] = GK_NONE;
+        mark_dirty(fm1_millis());
+        return;
+    }
     if (fx >= GK_FX_ENGINE) {
         struct gk_master m; gk_master_get(&m);
         if (fx == GK_FX_EQ) m.eq_db[knob] = (int8_t)(m.eq_db[knob] + delta);
@@ -485,30 +518,132 @@ void gk_fx_knob(unsigned fx, unsigned knob, int delta)
 }
 
 /* ------------------------------------------------------------- storage */
+/* A song image: header, the 24 patterns, then these parts in order. Older
+ * images stop after any part; the missing parts get their defaults. The
+ * working song lives in two banks (written in turn); each song slot holds
+ * one image. */
 enum { GK_MAGIC = 0x31534b47U /* "GKS1" */, GK_BANK_BYTES = 2 * 4096 };
 struct gk_record { uint32_t magic, sequence, bytes, crc; };
-/* Saved after the patterns; older records (bytes == sizeof store) have none. */
 struct gk_sound_record {
     uint8_t bass, kit, fx[GK_FX_ENGINE], valid;           /* valid = 1: the snapshot below is set */
     uint8_t effects[4], drum_send[2], bass_send[2];
     uint8_t bass_drive, bass_type, drum_drive, drum_dist;
 };
-/* Then the master bus (records without it get FLAT / OFF). */
-struct gk_master_record { struct gk_master m; uint8_t eq, comp, spare[2]; };
-_Static_assert(sizeof(struct gk_record) + sizeof store + sizeof(struct gk_sound_record) + sizeof(struct gk_master_record) <= GK_BANK_BYTES,
-               "GK bank fits two sectors");
+struct gk_master_record { struct gk_master m; uint8_t eq, comp, chorus, song_slot; };
+struct gk_chorus_record { struct gk_chorus c; };
+struct gk_name_record { char name[GK_NAME]; };
+struct gk_extras {
+    struct gk_sound_record snd;      /* without: the project's sounds */
+    struct gk_master_record mr;      /* without: EQ FLAT, comp OFF */
+    struct gk_chorus_record cr;      /* without: chorus OFF */
+    struct gk_name_record nm;        /* without: no name */
+};
+enum { GK_EXTRA_PARTS = 5 };
+static const uint16_t extra_sizes[GK_EXTRA_PARTS] = {
+    0, sizeof(struct gk_sound_record), sizeof(struct gk_sound_record) + sizeof(struct gk_master_record),
+    sizeof(struct gk_sound_record) + sizeof(struct gk_master_record) + sizeof(struct gk_chorus_record),
+    sizeof(struct gk_extras)};
+_Static_assert(sizeof(struct gk_extras) == sizeof(struct gk_sound_record) + sizeof(struct gk_master_record) +
+               sizeof(struct gk_chorus_record) + sizeof(struct gk_name_record), "GK extras are packed");
+_Static_assert(sizeof(struct gk_record) + sizeof store + sizeof(struct gk_extras) <= GK_BANK_BYTES,
+               "GK song image fits two sectors");
 static uint32_t saved_sequence, dirty_ms;
 static struct gk_sound_record fx_saved;
 static uint8_t dirty, storage_bank;
 static int8_t storage_state;
+static struct gk_pattern scratch[GK_SCENES][GK_SLOTS];
+static char song_name[GK_NAME];
+static char song_names[GK_SONGS][GK_NAME];
+static uint8_t slot_used, song_slot = GK_NONE, song_event;   /* song_event: 1 saved, 2 loaded (over SysEx) */
+static uint32_t song_ms;
 uint32_t gk_flash_offset(void) { return GROOVE_GK_OFFSET; }
 static void mark_dirty(uint32_t now) { dirty = 1; dirty_ms = now; }
 static int storage_free(void)
 {
     if (fm1_flash_size() < GROOVE_FLASH_BYTES) return FM1_FLASH_UNAVAILABLE;
-    /* An older sample bank may extend into GK's sectors: never overwrite it. */
-    if (GROOVE_SAMPLE_OFFSET + groove_samples_size() > GROOVE_GK_OFFSET) return -10;
+    /* An older sample bank may extend into GK's sectors (songs or working song): never overwrite it. */
+    if (GROOVE_SAMPLE_OFFSET + groove_samples_size() > GROOVE_GK_SONGS_OFFSET) return -10;
     return 0;
+}
+static void extras_defaults(struct gk_extras *x)
+{
+    memset(x, 0, sizeof *x);
+    x->snd.bass = x->snd.kit = GK_NONE; memset(x->snd.fx, GK_NONE, sizeof x->snd.fx);
+    gk_master_defaults(&x->mr.m); gk_chorus_defaults(&x->cr.c);
+}
+/* Reads and checks an image into scratch and *x. 0 = valid. */
+static int image_read(uint32_t at, uint32_t *sequence, struct gk_extras *x)
+{
+    struct gk_record r;
+    extras_defaults(x);
+    if (fm1_flash_read(at, &r, sizeof r) || r.magic != GK_MAGIC || r.bytes < sizeof store) return -1;
+    uint32_t extra = r.bytes - sizeof store; unsigned known = 0;
+    for (unsigned i = 0; i < GK_EXTRA_PARTS; ++i) known |= extra == extra_sizes[i];
+    if (!known) return -1;
+    if (fm1_flash_read(at + sizeof r, scratch, sizeof scratch)) return -1;
+    if (extra && fm1_flash_read(at + sizeof r + sizeof scratch, x, extra)) return -1;
+    uint32_t crc = groove_crc32(~0U, scratch, sizeof scratch);
+    if (extra) crc = groove_crc32(crc, x, extra);
+    if (~crc != r.crc) return -1;
+    x->nm.name[GK_NAME - 1] = 0;
+    if (sequence) *sequence = r.sequence;
+    return 0;
+}
+static int image_write(uint32_t at, uint32_t sequence, const struct gk_extras *x)
+{
+    struct gk_record rec = {GK_MAGIC, sequence, sizeof store + sizeof *x,
+                            ~groove_crc32(groove_crc32(~0U, store, sizeof store), x, sizeof *x)};
+    int r = fm1_flash_erase(at);
+    if (!r) r = fm1_flash_erase(at + 4096);
+    if (!r) r = fm1_flash_write(at + sizeof rec, store, sizeof store);
+    if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store, x, sizeof *x);
+    if (!r) r = fm1_flash_write(at, &rec, sizeof rec); /* header last = commit */
+    return r;
+}
+/* scratch and *x become the working song (RAM only). */
+static void image_apply(const struct gk_extras *x)
+{
+    memcpy(store, scratch, sizeof store);
+    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+        for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
+            if (store[sc][sl].bars < 1 || store[sc][sl].bars > 4) pattern_clear(&store[sc][sl]);
+    const struct gk_sound_record *snd = &x->snd;
+    sound_bass = snd->bass < GK_BASS_PRESETS ? snd->bass : GK_NONE;
+    sound_kit = snd->kit < GK_KITS ? snd->kit : GK_NONE;
+    for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_preset[f] = snd->fx[f] < fx_count[f] ? snd->fx[f] : GK_NONE;
+    fx_preset[GK_FX_EQ] = fx_preset[GK_FX_EQ_FREQ] = x->mr.eq < GK_EQ_PRESETS ? x->mr.eq : GK_NONE;
+    fx_preset[GK_FX_COMP] = x->mr.comp < GK_COMP_PRESETS ? x->mr.comp : GK_NONE;
+    fx_preset[GK_FX_CHORUS] = x->mr.chorus < GK_CHORUSES ? x->mr.chorus : GK_NONE;
+    gk_master_set(&x->mr.m);          /* the master bus runs on every page, from boot */
+    gk_chorus_set(&x->cr.c);
+    memcpy(song_name, x->nm.name, sizeof song_name);
+    song_slot = x->mr.song_slot < GK_SONGS ? x->mr.song_slot : GK_NONE;
+    fx_saved = *snd;
+}
+/* The current song as image parts (engine FX read live while GK runs). */
+static void current_extras(struct gk_extras *x)
+{
+    memset(x, 0, sizeof *x);
+    struct gk_sound_record *snd = &x->snd;
+    if (active) {
+        snd->valid = 1;
+        groove_effects_get(snd->effects);
+        groove_sends_get(GK_DRUM_TRACK, snd->drum_send); groove_sends_get(GK_BASS_TRACK, snd->bass_send);
+        int v = bass_has_drive() ? tone_get(GK_BASS_TRACK, 0, 8) : -1;
+        snd->bass_drive = v < 0 ? 255 : (uint8_t)v;
+        v = bass_has_drive() ? tone_get(GK_BASS_TRACK, 0, 9) : -1; snd->bass_type = v < 0 ? 255 : (uint8_t)v;
+        v = groove_source_type(GK_DRUM_TRACK) == GROOVE_808 ? tone_get(GK_DRUM_TRACK, 0, 5) : -1;
+        snd->drum_drive = v < 0 ? 255 : (uint8_t)v;
+        v = groove_source_type(GK_DRUM_TRACK) == GROOVE_808 ? tone_get(GK_DRUM_TRACK, 0, 6) : -1;
+        snd->drum_dist = v < 0 ? 255 : (uint8_t)v;
+    } else *snd = fx_saved;
+    snd->bass = sound_bass; snd->kit = sound_kit; memcpy(snd->fx, fx_preset, sizeof snd->fx);
+    fx_saved = *snd;
+    gk_master_get(&x->mr.m);
+    x->mr.eq = fx_preset[GK_FX_EQ]; x->mr.comp = fx_preset[GK_FX_COMP]; x->mr.chorus = fx_preset[GK_FX_CHORUS];
+    x->mr.song_slot = song_slot;
+    gk_chorus_get(&x->cr.c);
+    memcpy(x->nm.name, song_name, sizeof x->nm.name);
 }
 static void storage_load(void)
 {
@@ -516,38 +651,12 @@ static void storage_load(void)
     if (storage_state) return;
     int best = -1;
     for (unsigned b = 0; b < 2; ++b) {
-        struct gk_record r;
-        uint32_t at = GROOVE_GK_OFFSET + b * GK_BANK_BYTES;
-        unsigned with_sound, with_master;
-        if (fm1_flash_read(at, &r, sizeof r) || r.magic != GK_MAGIC) continue;
-        with_master = r.bytes == sizeof store + sizeof(struct gk_sound_record) + sizeof(struct gk_master_record);
-        with_sound = with_master || r.bytes == sizeof store + sizeof(struct gk_sound_record);
-        if (r.bytes != sizeof store && !with_sound) continue;
-        struct gk_master_record mr; memset(&mr, 0, sizeof mr); gk_master_defaults(&mr.m);
-        static struct gk_pattern scratch[GK_SCENES][GK_SLOTS];
-        struct gk_sound_record snd; memset(&snd, 0, sizeof snd); snd.bass = snd.kit = GK_NONE;
-        memset(snd.fx, GK_NONE, sizeof snd.fx);
-        if (fm1_flash_read(at + sizeof r, scratch, sizeof scratch)) continue;
-        if (with_sound && fm1_flash_read(at + sizeof r + sizeof scratch, &snd, sizeof snd)) continue;
-        if (with_master && fm1_flash_read(at + sizeof r + sizeof scratch + sizeof snd, &mr, sizeof mr)) continue;
-        uint32_t crc = groove_crc32(~0U, scratch, sizeof scratch);
-        if (with_sound) crc = groove_crc32(crc, &snd, sizeof snd);
-        if (with_master) crc = groove_crc32(crc, &mr, sizeof mr);
-        if (~crc != r.crc) continue;
-        if (best >= 0 && r.sequence <= saved_sequence) continue;
-        memcpy(store, scratch, sizeof store);
-        sound_bass = snd.bass < GK_BASS_PRESETS ? snd.bass : GK_NONE;
-        sound_kit = snd.kit < GK_KITS ? snd.kit : GK_NONE;
-        for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_preset[f] = snd.fx[f] < fx_count[f] ? snd.fx[f] : GK_NONE;
-        fx_preset[GK_FX_EQ] = fx_preset[GK_FX_EQ_FREQ] = mr.eq < GK_EQ_PRESETS ? mr.eq : GK_NONE;
-        fx_preset[GK_FX_COMP] = mr.comp < GK_COMP_PRESETS ? mr.comp : GK_NONE;
-        gk_master_set(&mr.m);       /* the master bus runs on every page, from boot */
-        fx_saved = snd;
-        saved_sequence = r.sequence; storage_bank = (uint8_t)b; best = (int)b;
+        static struct gk_extras x; uint32_t sequence;
+        if (image_read(GROOVE_GK_OFFSET + b * GK_BANK_BYTES, &sequence, &x)) continue;
+        if (best >= 0 && sequence <= saved_sequence) continue;
+        image_apply(&x);
+        saved_sequence = sequence; storage_bank = (uint8_t)b; best = (int)b;
     }
-    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
-        for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
-            if (store[sc][sl].bars < 1 || store[sc][sl].bars > 4) pattern_clear(&store[sc][sl]);
 }
 static void storage_save(void)
 {
@@ -555,34 +664,69 @@ static void storage_save(void)
     storage_state = (int8_t)r;
     if (r) return;
     unsigned bank = storage_bank ^ 1U;
-    uint32_t at = GROOVE_GK_OFFSET + bank * GK_BANK_BYTES;
-    struct gk_sound_record snd; memset(&snd, 0, sizeof snd);
-    snd.bass = sound_bass; snd.kit = sound_kit; memcpy(snd.fx, fx_preset, sizeof snd.fx);
-    struct gk_master_record mr; memset(&mr, 0, sizeof mr);
-    gk_master_get(&mr.m); mr.eq = fx_preset[GK_FX_EQ]; mr.comp = fx_preset[GK_FX_COMP];
-    if (active) {
-        snd.valid = 1;
-        groove_effects_get(snd.effects);
-        groove_sends_get(GK_DRUM_TRACK, snd.drum_send); groove_sends_get(GK_BASS_TRACK, snd.bass_send);
-        int v = bass_has_drive() ? tone_get(GK_BASS_TRACK, 0, 8) : -1;
-        snd.bass_drive = v < 0 ? 255 : (uint8_t)v;
-        v = bass_has_drive() ? tone_get(GK_BASS_TRACK, 0, 9) : -1; snd.bass_type = v < 0 ? 255 : (uint8_t)v;
-        v = groove_source_type(GK_DRUM_TRACK) == GROOVE_808 ? tone_get(GK_DRUM_TRACK, 0, 5) : -1;
-        snd.drum_drive = v < 0 ? 255 : (uint8_t)v;
-        v = groove_source_type(GK_DRUM_TRACK) == GROOVE_808 ? tone_get(GK_DRUM_TRACK, 0, 6) : -1;
-        snd.drum_dist = v < 0 ? 255 : (uint8_t)v;
-    } else snd = fx_saved, snd.bass = sound_bass, snd.kit = sound_kit, memcpy(snd.fx, fx_preset, sizeof snd.fx);
-    fx_saved = snd;
-    struct gk_record rec = {GK_MAGIC, saved_sequence + 1U, sizeof store + sizeof snd + sizeof mr,
-                            ~groove_crc32(groove_crc32(groove_crc32(~0U, store, sizeof store), &snd, sizeof snd), &mr, sizeof mr)};
-    r = fm1_flash_erase(at);
-    if (!r) r = fm1_flash_erase(at + 4096);
-    if (!r) r = fm1_flash_write(at + sizeof rec, store, sizeof store);
-    if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store, &snd, sizeof snd);
-    if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store + sizeof snd, &mr, sizeof mr);
-    if (!r) r = fm1_flash_write(at, &rec, sizeof rec); /* header last = commit */
+    static struct gk_extras x; current_extras(&x);
+    r = image_write(GROOVE_GK_OFFSET + bank * GK_BANK_BYTES, saved_sequence + 1U, &x);
     if (r) { storage_state = (int8_t)r; return; }
-    saved_sequence = rec.sequence; storage_bank = (uint8_t)bank; dirty = 0;
+    saved_sequence = saved_sequence + 1U; storage_bank = (uint8_t)bank; dirty = 0;
+}
+
+/* --------------------------------------------------------- song slots */
+static uint32_t slot_at(unsigned n) { return GROOVE_GK_SONGS_OFFSET + n * GK_BANK_BYTES; }
+static void slots_scan(void)
+{
+    slot_used = 0;
+    if (storage_free()) return;
+    for (unsigned i = 0; i < GK_SONGS; ++i) {
+        static struct gk_extras x;
+        memset(song_names[i], 0, GK_NAME);
+        if (image_read(slot_at(i), NULL, &x)) continue;
+        slot_used |= (uint8_t)(1U << i);
+        memcpy(song_names[i], x.nm.name, GK_NAME);
+        if (!song_names[i][0]) { memcpy(song_names[i], "SONG 1", 7); song_names[i][5] = (char)('1' + i); }
+    }
+}
+const char *gk_song_name(void) { return song_name; }
+const char *gk_song_slot_name(unsigned n) { return n < GK_SONGS && (slot_used >> n & 1U) ? song_names[n] : NULL; }
+unsigned gk_song_slot(void) { return song_slot; }
+static void sound_restore(void);
+int gk_song_save(unsigned n)
+{
+    if (n >= GK_SONGS) return -2;
+    struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
+    if (v.playing || start_pending) return 1;          /* Flash writes wait for a stop, as for the working song */
+    int r = storage_free();
+    if (r) return r;
+    if (!song_name[0]) { memcpy(song_name, "SONG 1", 7); song_name[5] = (char)('1' + n); }
+    unsigned before = song_slot; song_slot = (uint8_t)n;
+    static struct gk_extras x; current_extras(&x);
+    r = image_write(slot_at(n), 0, &x);
+    slots_scan();
+    if (r) { song_slot = (uint8_t)before; return r; }
+    mark_dirty(fm1_millis());        /* the working song keeps the name */
+    return 0;
+}
+int gk_song_load(unsigned n)
+{
+    if (n >= GK_SONGS) return -2;
+    struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
+    if (v.playing || start_pending) return 1;
+    static struct gk_extras x;
+    if (slot_used >> n & 1U) {
+        if (image_read(slot_at(n), NULL, &x)) { slots_scan(); return -1; }
+    } else {
+        /* Empty slot: a new, empty song that keeps the current sounds and FX. */
+        current_extras(&x);
+        for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+            for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_clear(&scratch[sc][sl]);
+        memset(x.nm.name, 0, sizeof x.nm.name);
+    }
+    image_apply(&x);
+    scene = 0; slot = active_var = GK_V1; q_var = q_fill = q_outro = q_scene = GK_NONE;
+    if (active) sound_restore();
+    memset(engine_id, 255, sizeof engine_id);
+    song_slot = (uint8_t)n;
+    mark_dirty(fm1_millis());
+    return 0;
 }
 
 /* ------------------------------------------------------------- SysEx */
@@ -597,7 +741,7 @@ static void barrier(void)
 }
 int gk_sysex_receive(const uint8_t *m, size_t n)
 {
-    if (!m || n < 9 || m[0] != 0xf0 || m[1] != 0x7d || m[2] != 0x44 || m[3] != 0x41) return 0;
+    if (!m || n < 8 || m[0] != 0xf0 || m[1] != 0x7d || m[2] != 0x44 || m[3] != 0x41) return 0;   /* 8: a command with no body (09, 0A) */
     if (n > sizeof incoming.bytes || incoming.length) return 1; /* ours, but busy: dropped */
     incoming.source = (uint8_t)fm1_midi_input_source();
     memcpy(incoming.bytes, m, n);
@@ -745,8 +889,52 @@ static void sysex_poll(void)
             /* Optional: drum reverb, drum delay, bass reverb, bass delay sends (0..15). */
             for (unsigned i = 0; i < 4 && 6 + i < count; ++i)
                 if (body[6 + i] <= 15) send_set(i < 2 ? GK_DRUM_TRACK : GK_BASS_TRACK, i & 1U, body[6 + i]);
+            /* Optional: chorus preset (0 OFF, 1.. the web app's list + 1) and mix 0..100. */
+            if (11 < count && body[11] <= 100) chorus_mix_next = body[11];
+            if (10 < count && body[10] < GK_CHORUSES) fx_choose(GK_FX_CHORUS, body[10], fm1_millis());
+            else if (11 < count && body[11] <= 100) {
+                struct gk_chorus c; gk_chorus_get(&c); c.mix = body[11]; chorus_mix_next = 255;
+                gk_chorus_set(&c); mark_dirty(fm1_millis());
+            }
         }
         ack(127, 127, bad ? 2 : 0);
+    } else if (cmd == 6) {
+        /* Song name: 06 chars (printable ASCII, up to 15). ACK 03 127 124 0. */
+        memset(song_name, 0, sizeof song_name);
+        for (unsigned i = 1, k = 0; i < count && k < GK_NAME - 1; ++i)
+            if (body[i] >= 32 && body[i] < 127) song_name[k++] = (char)(body[i] >= 'a' && body[i] <= 'z' ? body[i] - 32 : body[i]);
+        mark_dirty(fm1_millis());
+        ack(127, 124, 0);
+    } else if (cmd == 7 && count >= 2) {
+        /* Save the working song to a slot: 07 slot. ACK 03 127 126 status (0 saved, 2 bad, 3 playing, 4 Flash). */
+        int r = body[1] < GK_SONGS ? gk_song_save(body[1]) : -2;
+        ack(127, 126, r == 0 ? 0 : r == 1 ? 3 : r == -2 ? 2 : 4);
+        song_ms = fm1_millis(); song_event = r ? 0 : 1;
+    } else if (cmd == 8 && count >= 2) {
+        /* Load a slot into the working song: 08 slot. ACK 03 127 125 status (0 loaded, 2 bad, 3 playing, 4 Flash). */
+        int r = body[1] < GK_SONGS ? gk_song_load(body[1]) : -2;
+        ack(127, 125, r == 0 ? 0 : r == 1 ? 3 : r == -2 ? 2 : 4);
+        song_ms = fm1_millis(); song_event = r ? 0 : 2;
+    } else if (cmd == 9) {
+        /* Song list: 09 slot used name... for each slot, then 09 127 slot name for the working song. */
+        for (unsigned i = 0; i <= GK_SONGS; ++i) {
+            uint8_t m[3 + GK_NAME] = {9, (uint8_t)(i < GK_SONGS ? i : 127), 0};
+            const char *name = i < GK_SONGS ? gk_song_slot_name(i) : song_name;
+            m[2] = i < GK_SONGS ? (name != NULL) : (song_slot < GK_SONGS ? song_slot : 127);
+            unsigned k = 3;
+            for (const char *c = name ? name : ""; *c && k < sizeof m; ++c) m[k++] = (uint8_t)(*c & 127);
+            reply(m, k);
+        }
+    } else if (cmd == 10) {
+        /* Sound request: answered with the same message the app sends (cmd 05). */
+        uint8_t ds[2], bs[2], m[12];
+        groove_sends_get(GK_DRUM_TRACK, ds); groove_sends_get(GK_BASS_TRACK, bs);
+        struct gk_chorus c; gk_chorus_get(&c);
+        m[0] = 5; m[1] = sound_bass < 127 ? sound_bass : 127; m[2] = sound_kit < 127 ? sound_kit : 127;
+        for (unsigned f = 0; f < GK_FX_ENGINE; ++f) m[3 + f] = fx_preset[f] < 127 ? fx_preset[f] : 127;
+        m[6] = ds[0]; m[7] = ds[1]; m[8] = bs[0]; m[9] = bs[1];
+        m[10] = fx_preset[GK_FX_CHORUS] < 127 ? fx_preset[GK_FX_CHORUS] : 127; m[11] = c.mix;
+        reply(m, 12);
     } else if (cmd == 2 && count >= 3 && body[1] < GK_SCENES && body[2] < GK_SLOTS) {
         send_slot(body[1], body[2]);
     } else if (cmd == 4 && count >= 5) {
@@ -781,7 +969,25 @@ void gk_init(void)
     memset(engine_id, 255, sizeof engine_id);
     cur_len = 16; last_step = 0; dirty = 0; storage_bank = 1; saved_sequence = 0;
     incoming.length = 0; part_next = 0;
+    slots_scan();
     storage_load();
+}
+/* The working song's sounds and FX onto the engines (GK page active). */
+static void sound_restore(void)
+{
+    bass_apply(); kit_apply();
+    if (fx_saved.valid) {
+        const struct gk_sound_record *f = &fx_saved;
+        effect_set(0, f->effects[0]); delay_set(f->effects[1]); effect_set(2, f->effects[2]); effect_set(3, f->effects[3]);
+        for (unsigned i = 0; i < 2; ++i) { send_set(GK_DRUM_TRACK, i, f->drum_send[i]); send_set(GK_BASS_TRACK, i, f->bass_send[i]); }
+        if (f->bass_drive != 255 && bass_has_drive()) { tone_set(GK_BASS_TRACK, 0, 8, f->bass_drive); tone_set(GK_BASS_TRACK, 0, 9, f->bass_type); }
+        if (f->drum_drive != 255 && groove_source_type(GK_DRUM_TRACK) == GROOVE_808)
+            for (unsigned i = 0; i < 3; ++i) {
+                tone_set(GK_DRUM_TRACK, drum_drive[i][0], drum_drive[i][1], f->drum_drive);
+                tone_set(GK_DRUM_TRACK, drum_drive[i][0], drum_drive[i][2], f->drum_dist);
+            }
+    } else for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_apply(f);
+    map_lanes();
 }
 void gk_enter(void)
 {
@@ -800,19 +1006,7 @@ void gk_enter(void)
         }
         if (groove_track_role(t) != GROOVE_TRACK_OFF) (void)groove_settings_track(t, 0, GROOVE_TRACK_OFF);
     }
-    bass_apply(); kit_apply();
-    if (fx_saved.valid) {
-        const struct gk_sound_record *f = &fx_saved;
-        effect_set(0, f->effects[0]); delay_set(f->effects[1]); effect_set(2, f->effects[2]); effect_set(3, f->effects[3]);
-        for (unsigned i = 0; i < 2; ++i) { send_set(GK_DRUM_TRACK, i, f->drum_send[i]); send_set(GK_BASS_TRACK, i, f->bass_send[i]); }
-        if (f->bass_drive != 255 && bass_has_drive()) { tone_set(GK_BASS_TRACK, 0, 8, f->bass_drive); tone_set(GK_BASS_TRACK, 0, 9, f->bass_type); }
-        if (f->drum_drive != 255 && groove_source_type(GK_DRUM_TRACK) == GROOVE_808)
-            for (unsigned i = 0; i < 3; ++i) {
-                tone_set(GK_DRUM_TRACK, drum_drive[i][0], drum_drive[i][1], f->drum_drive);
-                tone_set(GK_DRUM_TRACK, drum_drive[i][0], drum_drive[i][2], f->drum_dist);
-            }
-    } else for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_apply(f);
-    map_lanes();
+    sound_restore();
     memset(engine_id, 255, sizeof engine_id);
     struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
     if (!v.playing) {
@@ -824,6 +1018,12 @@ void gk_enter(void)
 void gk_poll(uint32_t now)
 {
     sysex_poll();
+    /* Master-bus presets (chorus, EQ, comp) work on every page. */
+    unsigned master_bits = ~0U << (2U + GK_FX_ENGINE);
+    if ((sound_pending & master_bits) && now - sound_ms >= 150U) {
+        for (unsigned f = GK_FX_ENGINE; f < GK_FX_PAGES; ++f) if (sound_pending & (4U << f)) fx_apply(f);
+        sound_pending &= ~master_bits;
+    }
     gk_master_poll();
     if (!active) return;
     /* A new sample bank arrived (or was erased): choose sampler or 808 again. */
@@ -929,6 +1129,7 @@ void gk_status_read(struct gk_status *s)
     s->rx_scene = rx_scene; s->rx_slot = rx_slot; s->rx_ms = rx_ms; s->rx_quantized = rx_quantized;
     s->storage = storage_state ? storage_state : dirty ? 1 : 0;
     s->bass = sound_bass; s->kit = sound_kit; s->sound_ms = sound_ms;
+    s->song_event = song_event; s->song_slot = song_slot; s->song_ms = song_ms;
 }
 uint32_t gk_pad_leds(unsigned blink)
 {
@@ -1024,6 +1225,13 @@ __attribute__((export_name("sim_gk_fx"))) const char *sim_gk_fx(unsigned fx)
     size_t k = put_s(0, gk_fx_preset_name(fx, gk_fx_preset(fx)));
     for (unsigned i = 0; i < 4; ++i) k = put_s(put_s(k, "|"), view.value[i]);
     k = put_u(put_s(k, "|"), gk_comp_reduction());
+    return sim_text;
+}
+/* "name|slot|n0|n1|...|n7" (empty slots: -). */
+__attribute__((export_name("sim_gk_songs"))) const char *sim_gk_songs(void)
+{
+    size_t k = put_s(0, song_name); k = put_u(put_s(k, "|"), song_slot);
+    for (unsigned i = 0; i < GK_SONGS; ++i) { const char *n = gk_song_slot_name(i); k = put_s(put_s(k, "|"), n ? n : "-"); }
     return sim_text;
 }
 #endif
