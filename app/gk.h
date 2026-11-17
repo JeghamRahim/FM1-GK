@@ -39,7 +39,7 @@ struct gk_status {
 };
 
 void gk_init(void);
-/* Take over the bass and drum tracks (sources, other tracks muted). */
+/* Take over the bass and drum tracks (sources); tracks 2-7 are set Off. */
 void gk_enter(void);
 void gk_poll(uint32_t now);
 void gk_status_read(struct gk_status *s);

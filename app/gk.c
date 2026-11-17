@@ -37,7 +37,7 @@ static const uint8_t lane_notes[GK_LANES][4] = {
 static int8_t lane_pad[GK_LANES];
 static uint8_t active, scene, slot, active_var, q_var, q_fill, q_outro, q_scene;
 static uint8_t cur_scene, cur_slot, plan_scene, plan_slot, was_playing, start_pending;
-static uint8_t last_step, cur_len, other_muted;
+static uint8_t last_step, cur_len;
 static uint8_t engine_id[GK_STEPS]; /* scene*16+slot held by each engine cell, 255 unknown */
 static uint8_t rx_scene = GK_NONE, rx_slot = GK_NONE, rx_quantized;
 static uint32_t rx_ms;
@@ -422,7 +422,7 @@ void gk_init(void)
 {
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_clear(&store[sc][sl]);
-    active = scene = was_playing = start_pending = other_muted = 0;
+    active = scene = was_playing = start_pending = 0;
     slot = active_var = GK_V1; cur_scene = 0; cur_slot = GK_V1;
     q_var = q_fill = q_outro = q_scene = GK_NONE;
     memset(engine_id, 255, sizeof engine_id);
@@ -436,10 +436,13 @@ void gk_enter(void)
     unsigned bass = groove_source_type(GK_BASS_TRACK);
     if (bass == GROOVE_808 || bass == GROOVE_SAMPLE) (void)groove_source_set(GK_BASS_TRACK, GROOVE_303);
     if (!groove_pad_count(GK_DRUM_TRACK)) (void)groove_source_set(GK_DRUM_TRACK, GROOVE_808);
+    /* GK only uses 2 tracks. Tracks 2-7 are switched Off (as on the official
+     * track settings page), which releases their engines, voices and DSP time.
+     * The setting is saved with the session, so they stay off after restart;
+     * their project rows are kept and come back if a track is set to Normal. */
     for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
         if (t == GK_BASS_TRACK || t == GK_DRUM_TRACK) continue;
-        struct groove_view v; groove_get_view(t, 0, &v);
-        if (!v.muted) { groove_mix_toggle(t, 0); other_muted |= (uint8_t)(1U << t); }
+        if (groove_track_role(t) != GROOVE_TRACK_OFF) (void)groove_settings_track(t, 0, GROOVE_TRACK_OFF);
     }
     map_lanes();
     memset(engine_id, 255, sizeof engine_id);
@@ -587,6 +590,13 @@ __attribute__((export_name("sim_gk_lanes"))) uint32_t sim_gk_lanes(void)
 {
     uint32_t r = 0;
     for (unsigned l = 0; l < GK_LANES; ++l) r |= (uint32_t)(lane_pad[l] & 15) << (l * 4);
+    return r;
+}
+/* Track roles, 2 bits per track (0 normal, 1 play, 2 off). */
+__attribute__((export_name("sim_gk_roles"))) uint32_t sim_gk_roles(void)
+{
+    uint32_t r = 0;
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) r |= (uint32_t)groove_track_role(t) << (t * 2);
     return r;
 }
 #endif
