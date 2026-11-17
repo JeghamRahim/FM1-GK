@@ -169,7 +169,8 @@ static const uint8_t gk_fx_order[GK_FX_PAGES] = {GK_FX_REVERB, GK_FX_DELAY, GK_F
  * the 8 drum lanes as rows, or the bass as a piano roll (row 8). */
 static unsigned gk_seq_page, gk_seq_sel, gk_seq_row, gk_seq_pitch = 36, gk_seq_keys, gk_seq_vel = 100, gk_seq_len = 2;
 static int gk_seq_cursor = -1;
-static unsigned gk_seq_curmode;   /* SEL: a cursor on the grid (K1 steps, K2 rows, EDIT add/delete, K3 length, K4 nudge) */
+static unsigned gk_seq_curmode;
+static int gk_seq_cursor_last = -1;   /* where the cursor was when cursor mode was left */   /* SEL: a cursor on the grid (K1 steps, K2 rows, EDIT add/delete, K3 length, K4 nudge) */
 static uint32_t gk_seq_msg_ms;
 static const char *gk_seq_msg;
 static unsigned gk_seq_window(const struct gk_pattern *p)   /* steps under the 16 white keys */
@@ -2337,7 +2338,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(SAVE)) && !(controls->buttons & BUTTON(HOME))) {
             /* SAVE: open the SONG page; on it, save to the chosen slot. */
             if (!gk_song_page) {
-                gk_song_page = 1; gk_fx_page = gk_seq_page = 0; gk_song_confirm = 0;
+                if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
+                gk_song_page = 1; gk_fx_page = gk_seq_page = gk_seq_curmode = 0; gk_song_confirm = 0;
                 gk_song_sel = gk_song_slot() < GK_SONGS ? gk_song_slot() : 0;
             } else if (gk_song_slot_name(gk_song_sel) && gk_song_sel != gk_song_slot() &&
                        !(gk_song_confirm == 1 && now - gk_song_confirm_ms < 3000U)) {
@@ -2369,6 +2371,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         }
         if ((pressed & BUTTON(SEQ)) && !(controls->buttons & BUTTON(HOME))) {
             /* SEQ: the step grid of a slot (the one playing, at first). */
+            if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
             gk_seq_page ^= 1U; gk_fx_page = gk_song_page = 0;
             if (gk_seq_page) {
                 struct gk_status st; gk_status_read(&st);
@@ -2383,6 +2386,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page || gk_seq_page))) {
             /* FX: REVERB > DELAY > CHORUS > DRIVE > EQ > EQ FREQ > COMP > pads. HOME on an FX or SONG page: pads. */
             gk_fx_page = (pressed & BUTTON(FX)) ? (gk_song_page ? 1U : (gk_fx_page + 1U) % (GK_FX_PAGES + 1U)) : 0;
+            if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
             gk_song_page = gk_seq_page = gk_seq_curmode = 0;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
             gk_home_used = 1;
@@ -2406,8 +2410,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             unsigned bass = gk_seq_row >= GK_LANES;
             if (pressed & BUTTON(SCL)) {
                 /* SEL: cursor mode on (on the first note: earliest step, top row) or off. */
+                if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
                 gk_seq_curmode ^= 1U; gk_seq_cursor = -1;
-                if (gk_seq_curmode) {
+                if (gk_seq_curmode && gk_seq_cursor_last >= 0) {
+                    /* Back where it was (same row or pitch); clamped if the pattern got shorter. */
+                    gk_seq_cursor = gk_seq_cursor_last < (int)len ? gk_seq_cursor_last : (int)len - 1;
+                    gk_seq_keys = (unsigned)gk_seq_cursor / w;
+                } else if (gk_seq_curmode) {
                     gk_seq_cursor = 0;
                     if (!bass) gk_seq_row = 0;
                     for (unsigned st = 0; st < len; ++st) {
