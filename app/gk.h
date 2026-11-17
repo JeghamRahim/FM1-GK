@@ -103,7 +103,13 @@ unsigned gk_fx_preset(unsigned fx);                 /* GK_NONE = edited / none *
 const char *gk_fx_preset_name(unsigned fx, unsigned preset);
 void gk_fx_knob(unsigned fx, unsigned knob, int delta);
 void gk_fx_view(unsigned fx, struct gk_fx_view *view);
-unsigned gk_comp_reduction(void);                  /* compressor gain reduction (drum or bass track), dB */
+unsigned gk_comp_reduction(void);
+/* ENV page (target 0-7 a drum lane, 8 the bass) and LFO page (0 drums, 1 bass). */
+enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
+unsigned gk_mod_targets(unsigned page);
+const char *gk_mod_target_name(unsigned page, unsigned target);
+void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
+void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);                  /* compressor gain reduction (drum or bass track), dB */
 /* EQ / EQ FREQ / COMP pages work on a target: drum track, bass track, or (COMP) a drum lane. */
 void gk_fx_target_step(unsigned fx, int delta);
 const char *gk_fx_target_name(unsigned fx);

@@ -417,6 +417,98 @@ static void put_ms(char out[8], float s)
     else if (s >= 0.01f) { put_number(out, (int)(s * 1000.0f + 0.5f)); strcat(out, "ms"); }
     else put_tenths(out, (int)(s * 10000.0f + 0.5f), "ms");
 }
+/* ------------------------------------------------------- ENV / LFO pages
+ * The web app's ENV page (a drum lane's attack, decay, pitch and tone, or the
+ * bass envelope) and LFO page (the drum or bass track's LFO). */
+static float lin_step(float v, int d, float step, float lo, float hi) { v += (float)d * step; return v < lo ? lo : v > hi ? hi : v; }
+static float log_step(float v, int d, float lo, float hi)
+{
+    if (v < lo) v = lo;
+    for (int i = d; i > 0; --i) v *= 1.08f;
+    for (int i = d; i < 0; ++i) v /= 1.08f;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+static float exp2_ctl(float x)   /* 2^x for display, no libm */
+{
+    int n = (int)x; if ((float)n > x) --n;
+    float f = x - (float)n, r = 1.0f + f * (0.6565f + f * 0.3435f);
+    for (; n > 0; --n) r *= 2.0f;
+    for (; n < 0; ++n) r *= 0.5f;
+    return r;
+}
+static void put_hundredths(char out[8], float v, const char *unit)
+{
+    int x = (int)(v * 100.0f + 0.5f);
+    put_number(out, x / 100);
+    size_t n = strlen(out); out[n] = '.'; out[n + 1] = (char)('0' + x / 10 % 10); out[n + 2] = (char)('0' + x % 10); out[n + 3] = 0;
+    strcat(out, unit);
+}
+static const uint8_t lfo_dests[2][4] = {{GKE_LFO_CUTOFF, GKE_LFO_VOLUME, GKE_LFO_PAN, 255},
+                                        {GKE_LFO_CUTOFF, GKE_LFO_PITCH, GKE_LFO_VOLUME, GKE_LFO_PAN}};
+unsigned gk_mod_targets(unsigned page) { return page == GK_MOD_ENV ? GK_LANES + 1U : 2U; }
+const char *gk_mod_target_name(unsigned page, unsigned target)
+{
+    if (page == GK_MOD_LFO) return target ? "BASS" : "DRUMS";
+    if (target >= GK_LANES) return "BASS";
+    const struct gke_kit *k = gke_kit(snd.kit);
+    unsigned i = snd.lane[target].snd;
+    return k && i < k->sounds ? k->sound[i] : "--";
+}
+void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *v)
+{
+    static const char *const shapes[4] = {"SINE", "TRI", "SAW", "SQUARE"};
+    static const char *const dests[4] = {"CUTOFF", "PITCH", "VOLUME", "PAN"};
+    memset(v, 0, sizeof *v);
+    if (page == GK_MOD_LFO) {
+        const struct gke_lfo *l = target ? &snd.bass.lfo : &snd.drums.lfo;
+        v->label[0] = "RATE"; v->label[1] = "DEPTH"; v->label[2] = "SHAPE"; v->label[3] = "DEST";
+        put_hundredths(v->value[0], l->rate, "Hz"); put_pct(v->value[1], l->depth);
+        strcpy(v->value[2], shapes[l->shape & 3U]); strcpy(v->value[3], dests[l->dest & 3U]);
+    } else if (target < GK_LANES) {
+        const struct gke_lane *L = &snd.lane[target];
+        v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "PITCH"; v->label[3] = "TONE";
+        put_number(v->value[0], (int)(L->a * 100.0f + 0.5f)); strcat(v->value[0], "ms");
+        if (L->d >= 0.995f) strcpy(v->value[1], "NATURAL"); else put_pct(v->value[1], L->d);
+        int p = (int)(L->p + (L->p < 0 ? -0.5f : 0.5f));
+        if (p > 0) { v->value[2][0] = '+'; put_number(v->value[2] + 1, p); } else put_number(v->value[2], p);
+        strcat(v->value[2], "st");
+        if (L->t >= 0.99f) strcpy(v->value[3], "OPEN"); else put_hz(v->value[3], 150.0f * exp2_ctl(L->t * 7.0f));
+    } else {
+        v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "SUSTAIN"; v->label[3] = "RELEASE";
+        put_ms(v->value[0], snd.benv.a); put_ms(v->value[1], snd.benv.d);
+        put_pct(v->value[2], snd.benv.s); put_ms(v->value[3], snd.benv.r);
+    }
+}
+void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
+{
+    if (!d || k > 3) return;
+    if (page == GK_MOD_LFO) {
+        struct gke_lfo *l = target ? &snd.bass.lfo : &snd.drums.lfo;
+        if (k == 0) l->rate = log_step(l->rate, d, 0.05f, 20);
+        else if (k == 1) l->depth = lin_step(l->depth, d, 0.01f, 0, 1);
+        else if (k == 2) { int x = (int)l->shape + d; l->shape = (uint8_t)(x < 0 ? 0 : x > 3 ? 3 : x); }
+        else {
+            const uint8_t *list = lfo_dests[target ? 1 : 0];
+            unsigned n = target ? 4U : 3U, at = 0;
+            while (at < n && list[at] != l->dest) ++at;
+            int x = (at < n ? (int)at : 0) + d;
+            l->dest = list[x < 0 ? 0 : x >= (int)n ? n - 1 : (unsigned)x];
+        }
+    } else if (target < GK_LANES) {
+        struct gke_lane *L = &snd.lane[target];
+        if (k == 0) L->a = lin_step(L->a, d, 0.01f, 0, 1);
+        else if (k == 1) L->d = lin_step(L->d, d, 0.01f, 0.02f, 1);
+        else if (k == 2) L->p = lin_step((float)(int)(L->p + (L->p < 0 ? -0.5f : 0.5f)), d, 1, -12, 12);
+        else L->t = lin_step(L->t, d, 0.01f, 0, 1);
+    } else {
+        struct gke_benv *e = &snd.benv;
+        if (k == 0) e->a = log_step(e->a, d, 0.001f, 2);
+        else if (k == 1) e->d = log_step(e->d, d, 0.01f, 3);
+        else if (k == 2) e->s = lin_step(e->s, d, 0.01f, 0, 1);
+        else e->r = log_step(e->r, d, 0.005f, 3);
+    }
+    sound_publish(); mark_dirty(fm1_millis());
+}
 unsigned gk_comp_reduction(void) { return fx_target < 2 ? gke_reduction_db(fx_target) : 0U; }
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
