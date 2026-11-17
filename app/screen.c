@@ -581,6 +581,16 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
                         ((uint32_t)v[t].solo << 17) | ((uint32_t)v[t].ready << 18) |
                         ((uint32_t)v[t].type << 19) | ((uint32_t)midi_active[t] << 22) |
                         ((uint32_t)groove_track_role(t) << 23);
+        /* GK tracks show the GK kit / bass name instead of the engine. */
+        const char *gk_name = NULL;
+        {
+            struct gk_status gs; gk_status_read(&gs);
+            unsigned choice = t == GK_DRUM_TRACK ? gs.kit : t == GK_BASS_TRACK ? gs.bass : GK_NONE;
+            if (gs.active && choice != GK_NONE) {
+                gk_name = t == GK_DRUM_TRACK ? gk_kit_name(choice) : gk_bass_name(choice);
+                meta ^= (choice + 1U) * 2654435761U;
+            }
+        }
         if (meta != cache->row_cache[r]) {
             cache->row_cache[r] = meta;
             paint_fill(5, y, 71, 16, BACK);
@@ -590,8 +600,11 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
             paint_fill(7, y + 12, 3, 3, midi_active[t] ? GREEN : bg);
             char fm_name[8]={0}; uint8_t patch[156];
             if (v[t].type==GROOVE_DX7 && !groove_fm_copy(t,patch,NULL)) memcpy(fm_name,patch+145,7);
+            char short_name[8] = {0};
+            if (gk_name) strncpy(short_name, gk_name, 7);   /* 7 characters fit before the steps */
             text(29, y + 1,
                  !v[t].ready                  ? "ERROR"
+                 : gk_name                    ? short_name
                  : v[t].type == GROOVE_DX7    ? fm_name
                  : v[t].type == GROOVE_303    ? (v[t].program ? "303 SQR" : "303 SAW")
                  : v[t].type == GROOVE_PSG    ? chip_names[v[t].program & 3U]
@@ -604,6 +617,7 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
                  : groove_track_role(t) == GROOVE_TRACK_PLAY ? (v[t].muted ? "P MUT" : v[t].solo ? "P SOLO" : "PLAY")
                  : v[t].muted      ? "MUTE"
                  : v[t].solo     ? "SOLO"
+                 : gk_name       ? (t == GK_DRUM_TRACK ? "GK KIT" : "GK BASS")
                  : v[t].modified ? "EDITED"
                                  : "",
                  1, DIM, BACK);
@@ -1929,6 +1943,12 @@ static void draw_page_body(const struct fm1_ble_status *ble)
             else if (col == 1 && visible == OVERVIEW) {
                 label = "SOURCE";
                 strcpy(value, source_names[v->type]);
+                struct gk_status gs; gk_status_read(&gs);
+                unsigned choice = track == GK_DRUM_TRACK ? gs.kit : track == GK_BASS_TRACK ? gs.bass : GK_NONE;
+                if (gs.active && choice != GK_NONE) {   /* GK tracks: the kit / bass name */
+                    label = track == GK_DRUM_TRACK ? "GK KIT" : "GK BASS";
+                    value[0] = 0; strncat(value, track == GK_DRUM_TRACK ? gk_kit_name(choice) : gk_bass_name(choice), 9);
+                }
             } else if (col == (visible == OVERVIEW ? 2U : 1U)) {
                 label = visible != OVERVIEW && step_follow && v->playing ? "PLAY" : "STEP";
                 decimal(value, step_follow && v->playing ? v->play_step + 1U : cursor + 1U, 2);
