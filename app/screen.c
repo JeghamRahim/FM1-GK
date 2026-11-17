@@ -1599,7 +1599,7 @@ static __attribute__((noinline)) void gk_tracks_draw(const struct gk_status *s)
     if (cache->hint_cache != 0x7a11U) {
         cache->hint_cache = 0x7a11U;
         paint_fill(0, 229, 240, 11, BACK);
-        text(4, 231, "HOME PADS K1 LVL K2 PAN K3 SND K4 REV", 1, DIM, BACK);
+        text(4, 231, "OCT ROW K1 LVL K2 PAN K3 SND K4 REV", 1, DIM, BACK);
     }
 }
 static __attribute__((noinline)) void gk_draw(void)
@@ -1745,7 +1745,7 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
             paint_fill(64, 133, 168, 6, PANEL);
             if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
-        } else text(8, 132, fx >= GK_FX_EQ ? "SELECT: TRACK   PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
+        } else text(8, 132, fx >= GK_FX_EQ ? "OCT: TRACK   PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
         for (unsigned k = 0; k < 4; ++k) {
             unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
             paint_fill(x, y, 114, 38, PANEL);
@@ -2492,7 +2492,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         const int16_t *e = controls->encoders;
         if (gk_seq_page) {
             /* SEQ page: white keys = steps of the key window, OCT = window,
-             * SELECT = slot, ALGORITHM = lane (or BASS), PRESETS = bass pitch,
+             * ENV / LFO = previous / next slot, ALGORITHM = lane (or BASS), PRESETS = bass pitch,
              * K1 velocity, K2 grid, K3 bars, K4 bass length. */
             unsigned sc = gk_seq_sel / GK_SLOTS, sl = gk_seq_sel % GK_SLOTS;
             const struct gk_pattern *p = gk_seq_pattern(sc, sl);
@@ -2579,8 +2579,10 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     else gk_seq_bass_toggle(sc, sl, st, gk_seq_pitch, gk_seq_len, gk_seq_vel);
                     gk_seq_cursor = (int)st;
                 }
-            if (e[0]) {
-                int v = (int)gk_seq_sel + e[0], n = GK_SCENES * GK_SLOTS;
+            if (e[0]) gk_tempo_edit(e[0]);                                  /* SELECT: tempo, everywhere */
+            int slot_step = !!(pressed & BUTTON(LFO)) - !!(pressed & BUTTON(ENV));
+            if (slot_step) {
+                int v = (int)gk_seq_sel + slot_step, n = GK_SCENES * GK_SLOTS;
                 gk_seq_sel = (unsigned)(v < 0 ? 0 : v >= n ? n - 1 : v);
                 gk_seq_keys = 0; gk_seq_cursor = -1;
             }
@@ -2626,7 +2628,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         for (unsigned i = 0; i < 16; ++i)
             if (key_down & (1U << white_keys[i]) & ~blocked_keys)
                 if (gk_pad(i) < 0) { retry_reset = 1; return 0; }
-        if (e[0] && !gk_fx_page && !gk_track_page) gk_tempo_edit(e[0]);     /* SELECT: tempo */
+        if (e[0]) gk_tempo_edit(e[0]);                                      /* SELECT: tempo, on every GK page */
+        int oct_step = !!(pressed & BUTTON(OCT_DOWN)) - !!(pressed & BUTTON(OCT_UP));   /* OCT: down / up a row */
         unsigned gk_tracks_here = gk_track_page && !gk_fx_page && !gk_song_page;
         if (e[1]) gk_sound_step(gk_tracks_here ? 0 : 1, e[1]);              /* ALGORITHM: drum kit (TRACKS: bass preset) */
         if (gk_song_page) {
@@ -2641,17 +2644,17 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (gk_fx_page) {
             /* FX page: PRESETS = FX preset, K1-K4 = that page's settings. */
             unsigned fx = gk_fx_order[gk_fx_page - 1U];
-            if (e[0]) gk_fx_target_step(fx, e[0]);                          /* SELECT: drums, bass or a lane */
+            if (oct_step) gk_fx_target_step(fx, oct_step);                  /* OCT: drums, bass or a lane */
             if (e[6]) gk_fx_preset_step(fx, e[6]);
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
             goto controls_done;
         }
         if (gk_track_page) {
-            /* TRACKS: SELECT a row (lanes 1-8, bass), K1 level, K2 pan, K3 sound, K4 reverb send;
+            /* TRACKS: OCT moves the row (lanes 1-8, bass), K1 level, K2 pan, K3 sound, K4 reverb send;
              * PRESETS the drum kit (ALGORITHM the bass preset, above). */
             if (e[6]) gk_sound_step(1, e[6]);
-            if (e[0]) {
-                int v = (int)gk_track_sel + e[0];
+            if (oct_step) {
+                int v = (int)gk_track_sel + oct_step;
                 gk_track_sel = (unsigned)(v < 0 ? 0 : v > GK_LANES ? GK_LANES : v);
             }
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_track_edit(gk_track_sel, k, e[2 + k]);
