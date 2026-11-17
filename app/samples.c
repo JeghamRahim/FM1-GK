@@ -13,13 +13,19 @@ struct sample_entry {
     uint32_t offset, frames, bytes;
     char name[16];
 };
+/* Version 1 (M-VAVE): a 512-byte header with 16 entries, pads 1-8 used.
+ * Version 2 (Groove Keystone): a 1024-byte header with 32 entries, four
+ * groups of 8 pads (one drum kit each); one group is bound at a time. */
 static struct sample_header {
     uint32_t magic, version, bytes, crc, commit, rate, reserved[2];
-    struct sample_entry entry[16];
-    uint8_t padding[32];
+    struct sample_entry entry[32];
+    uint8_t padding[96];
 } header;
-_Static_assert(sizeof header == 512, "sample bank header");
-static unsigned state, total, position;
+_Static_assert(sizeof header == 1024, "sample bank header");
+enum { V1_HEADER = 512, V1_ENTRIES = 16, GROUPS = 4 };
+static unsigned header_bytes(void) { return header.version == 2 ? sizeof header : V1_HEADER; }
+static unsigned entries(void) { return header.version == 2 ? 32U : V1_ENTRIES; }
+static unsigned state, total, position, group;
 static uint32_t checksum, changed_at;
 static uint32_t crc32(uint32_t crc, unsigned offset, const uint8_t *p, unsigned bytes)
 {
@@ -47,18 +53,21 @@ static void unbind(void)
 }
 static int valid(void)
 {
-    if (header.magic != 0x53314d46U || header.version != 1 || header.commit ||
-        header.rate != 32000 || header.bytes < sizeof header ||
+    if (header.magic != 0x53314d46U || (header.version != 1 && header.version != 2) || header.commit ||
+        header.rate != 32000 || header.bytes < header_bytes() ||
         header.bytes > GROOVE_SAMPLE_BYTES || header.reserved[0] || header.reserved[1])
         return 0;
-    for (unsigned i = 0; i < sizeof header.padding; ++i)
-        if (header.padding[i])
+    /* Padding: v1 bytes 480-511 (after 16 entries), v2 the last 96 bytes. */
+    const uint8_t *raw = (const uint8_t *)&header;
+    unsigned pad_from = 32U + entries() * (unsigned)sizeof(struct sample_entry);
+    for (unsigned i = pad_from; i < header_bytes(); ++i)
+        if (raw[i])
             return 0;
-    unsigned next = sizeof header;
-    for (unsigned i = 0; i < 16; ++i) {
+    unsigned next = header_bytes();
+    for (unsigned i = 0; i < entries(); ++i) {
         const struct sample_entry *s = &header.entry[i];
         if (s->offset != next || s->frames > SAMPLE_DRUM_MAX_FRAMES ||
-            (i >= SAMPLE_DRUM_PADS && (s->frames || s->name[0])) ||
+            (header.version == 1 && i >= SAMPLE_DRUM_PADS && (s->frames || s->name[0])) ||
             s->bytes != ((s->frames + 319U) / 320U) * 228U || s->bytes > header.bytes - next ||
             s->name[15])
             return 0;
@@ -74,7 +83,7 @@ static const uint8_t *mapped_data(void)
     const uint8_t *mapped = fm1_flash_map(GROOVE_SAMPLE_OFFSET, total);
     if (!mapped)
         return NULL;
-    for (unsigned p = sizeof header; p < total; p += 228U)
+    for (unsigned p = header_bytes(); p < total; p += 228U)
         if (mapped[p] != 1 || mapped[p + 1] != 0x45 || mapped[p + 2] != 20 || mapped[p + 3] != 0x5a)
             return NULL;
     return mapped;
@@ -84,9 +93,10 @@ static int bind(void)
     const uint8_t *mapped = mapped_data();
     if (!mapped)
         return GROOVE_PROJECT_INVALID;
+    if (group * SAMPLE_DRUM_PADS >= entries()) group = 0;
     fm1_engine_pause();
     for (unsigned i = 0; i < SAMPLE_DRUM_PADS; ++i) {
-        const struct sample_entry *s = &header.entry[i];
+        const struct sample_entry *s = &header.entry[group * SAMPLE_DRUM_PADS + i];
         (void)sampledrum_bind(i, s->frames ? mapped + s->offset : NULL, s->bytes, s->frames,
                               s->name);
     }
@@ -152,11 +162,31 @@ unsigned groove_samples_size(void)
 }
 const char *groove_samples_name(unsigned pad)
 {
-    return state == 2 && pad < SAMPLE_DRUM_PADS && header.entry[pad].frames ? header.entry[pad].name : NULL;
+    const struct sample_entry *s = &header.entry[group * SAMPLE_DRUM_PADS + (pad & 7U)];
+    return state == 2 && pad < SAMPLE_DRUM_PADS && s->frames ? s->name : NULL;
+}
+unsigned groove_samples_groups(void)
+{
+    return state == 2 ? (header.version == 2 ? GROUPS : 1U) : 0U;
+}
+const char *groove_samples_group_name(unsigned g)
+{
+    if (g >= groove_samples_groups()) return NULL;
+    const struct sample_entry *s = &header.entry[g * SAMPLE_DRUM_PADS];
+    return s->frames ? s->name : NULL;
+}
+int groove_samples_group(unsigned g)
+{
+    if (g >= groove_samples_groups()) return GROOVE_PROJECT_INVALID;
+    if (g == group) return 0;
+    group = g;   /* voices still sounding keep playing their (still mapped) samples */
+    int r = bind();
+    if (r) state = 4;
+    return r;
 }
 int groove_samples_begin(unsigned bytes)
 {
-    if (bytes < sizeof header || bytes > GROOVE_GK_SAMPLE_LIMIT ||
+    if (bytes < V1_HEADER || bytes > GROOVE_GK_SAMPLE_LIMIT ||
         fm1_flash_size() != GROOVE_FLASH_BYTES)
         return GROOVE_PROJECT_INVALID;
     unbind();
@@ -173,6 +203,7 @@ int groove_samples_begin(unsigned bytes)
     state = 3;
     total = bytes;
     position = 0;
+    group = 0;
     checksum = ~0U;
     changed_at = fm1_millis();
     memset(&header, 0, sizeof header);
