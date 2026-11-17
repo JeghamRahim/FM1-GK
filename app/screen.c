@@ -2128,6 +2128,21 @@ static void toggle_step(unsigned step)
     step_follow = 0;
     if (page != TONE_EDIT && groove_pad_count(track)) drum_parts[track] = (uint8_t)drum;
 }
+/* Groove Keystone owns tracks 1 (bass) and 8 (drums): their step editor is
+ * the GK SEQ page (drum grid / bass piano roll), not the official pad tiles. */
+static void gk_steps_redirect(void)
+{
+    if (page != STEPS || seq_page != 0 || (track != GK_DRUM_TRACK && track != GK_BASS_TRACK)) return;
+    struct gk_status st; gk_status_read(&st);
+    if (!st.active) { gk_enter(); gk_status_read(&st); }
+    page = GK_PERF; gk_seq_page = 1; gk_fx_page = gk_song_page = 0;
+    if (st.slot < GK_SLOTS && st.scene < GK_SCENES) gk_seq_sel = st.scene * GK_SLOTS + st.slot;
+    if (track == GK_BASS_TRACK) gk_seq_row = GK_LANES;
+    else if (gk_seq_row >= GK_LANES) gk_seq_row = 0;
+    gk_seq_keys = 0; gk_seq_cursor = -1;
+    memset(cache->tile_cache, 0xff, sizeof cache->tile_cache);
+    cache->hint_cache = ~0U; cache->middle_cache = ~0U; cache->shown_page = ~0U;
+}
 void groove_screen_init(void)
 {
     track = cursor = drum = writing = page = fm_group = op = 0;
@@ -3038,6 +3053,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         }
     }
 controls_done:
+    gk_steps_redirect();
     if (page != old_page) {
         glo_down = glo_used = action_confirm = ble_forget = project_reload = 0;
         if (!(pressed & BUTTON(EDIT))) edit_down = 0;
@@ -3281,6 +3297,7 @@ int groove_screen_open(unsigned target)
     if (page == PRESET_BROWSER) { project_result = 0; preset_refresh(); }
     if (page == BLE) { ble_view = ble_forget = ble_action = 0; ble_result = 0; }
     cache->shown_page = ~0U;
+    gk_steps_redirect();
     return 0;
 }
 /* Browser hit targets use the same cursor, record and step-edit handlers. */
