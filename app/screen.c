@@ -165,6 +165,21 @@ static unsigned gk_fx_page;
 /* FX pages in screen order (the web app's: REVERB DELAY CHORUS DIST, then the master bus). */
 static const uint8_t gk_fx_order[GK_FX_PAGES] = {GK_FX_REVERB, GK_FX_DELAY, GK_FX_CHORUS, GK_FX_DRIVE,
                                                  GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_COMP};
+/* Groove Keystone: SEQ on the GK page opens the step grid of one slot:
+ * the 8 drum lanes as rows, or the bass as a piano roll (row 8). */
+static unsigned gk_seq_page, gk_seq_sel, gk_seq_row, gk_seq_pitch = 36, gk_seq_keys, gk_seq_vel = 100, gk_seq_len = 2;
+static int gk_seq_cursor = -1;
+static uint32_t gk_seq_msg_ms;
+static const char *gk_seq_msg;
+static unsigned gk_seq_window(const struct gk_pattern *p)   /* steps under the 16 white keys */
+{
+    return p && p->grid ? 12U : 16U;
+}
+static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the pattern */
+{
+    unsigned w = gk_seq_window(p), len = p ? p->bars * gk_grid_steps(p->grid) : 16U;
+    return (len + w - 1U) / w;
+}
 /* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
 static uint32_t gk_song_confirm_ms, gk_song_msg_ms;
@@ -1232,6 +1247,19 @@ static void leds(const struct groove_view *v, unsigned visible)
                 bits |= 1U << white_keys[i];
         if (v->playing && (v->play_step & ~15U) == first)
             bits ^= 1U << white_keys[v->play_step & 15U];
+    } else if (visible == GK_PERF && gk_seq_page) {
+        /* SEQ page: keys show the steps of the selected lane (or pitch) in the key window. */
+        unsigned sc = gk_seq_sel / GK_SLOTS, sl = gk_seq_sel % GK_SLOTS;
+        const struct gk_pattern *p = gk_seq_pattern(sc, sl);
+        if (p) {
+            unsigned w = gk_seq_window(p), first = gk_seq_keys * w, len = p->bars * gk_grid_steps(p->grid);
+            int play = gk_seq_play_step(sc, sl);
+            for (unsigned i = 0; i < w && first + i < len; ++i) {
+                unsigned st = first + i, on = gk_seq_row < GK_LANES ? (p->drum[st] >> gk_seq_row) & 1U : p->note[st] == gk_seq_pitch;
+                if ((int)st == play) on ^= 1U;
+                if (on) bits |= 1U << white_keys[i];
+            }
+        }
     } else if (visible == GK_PERF) {
         uint32_t pads = gk_pad_leds(blink);
         for (unsigned i = 0; i < 16; ++i)
@@ -1269,13 +1297,15 @@ static void leds(const struct groove_view *v, unsigned visible)
             fm1_led_set(key + 14, (bits >> key) & 1U);
     led_cache = bits;
     unsigned step_pages = visible == STEPS || visible == ACTIONS;
-    bits = ((step_pages ? first > 0 : octave < 0) << OCT_DOWN)
-        | ((step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
+    unsigned gk_seq_lit = visible == GK_PERF && gk_seq_page;
+    const struct gk_pattern *gk_seq_p = gk_seq_lit ? gk_seq_pattern(gk_seq_sel / GK_SLOTS, gk_seq_sel % GK_SLOTS) : NULL;
+    bits = ((gk_seq_lit ? gk_seq_keys > 0 : step_pages ? first > 0 : octave < 0) << OCT_DOWN)
+        | ((gk_seq_lit ? gk_seq_keys + 1U < gk_seq_windows(gk_seq_p) : step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
         | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS || (visible == GK_PERF && gk_fx_page)) << FX)
         | ((visible == GK_PERF && gk_song_page) << SAVE)
         | ((groove_arp_enabled(track) != 0) << ARP)
         | ((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) << SCL)
-        | ((visible == STEPS || visible == ACTIONS || visible == STEP_EDIT || visible == RHYTHM) << SEQ)
+        | ((visible == STEPS || visible == ACTIONS || visible == STEP_EDIT || visible == RHYTHM || (visible == GK_PERF && gk_seq_page)) << SEQ)
         | ((writing != 0) << REC)
         | ((v->playing != 0) << PLAY) | ((visible == MIX) << GLO)
         | ((visible == FM_EDIT || visible == TONE_EDIT || visible == FM_QUICK || visible == STEP_EDIT) << EDIT)
@@ -1396,6 +1426,102 @@ static void gk_center(unsigned x, unsigned y, unsigned w, const char *t, uint16_
     unsigned n = (unsigned)strlen(t) * 6U;
     text(x + (w > n ? (w - n) / 2U : 0U), y, t, 1, color, bg);
 }
+static const char *const gk_lane_names[GK_LANES] = {"KK", "SN", "CH", "OH", "CP", "LT", "HT", "CR"};
+static const char *const gk_note_names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+static void gk_note_name(char out[6], unsigned note)
+{
+    strcpy(out, gk_note_names[note % 12U]);
+    size_t n = strlen(out); int oct = (int)(note / 12U) - 1;
+    if (oct < 0) { out[n++] = '-'; oct = 1; }
+    out[n] = (char)('0' + oct); out[n + 1] = 0;
+}
+/* SEQ page, y 82..239: one bar of the slot's grid. Drums: 8 lanes as rows.
+ * Bass: a piano roll, one octave around the chosen pitch. */
+static __attribute__((noinline)) void gk_seq_draw(void)
+{
+    unsigned sc = gk_seq_sel / GK_SLOTS, sl = gk_seq_sel % GK_SLOTS;
+    const struct gk_pattern *p = gk_seq_pattern(sc, sl);
+    if (!p) return;
+    unsigned spb = gk_grid_steps(p->grid), len = p->bars * spb, w = gk_seq_window(p);
+    unsigned first = gk_seq_keys * w, bar = first / spb, bar_first = bar * spb;
+    int play = gk_seq_play_step(sc, sl);
+    unsigned showing = gk_seq_msg && frame_time - gk_seq_msg_ms < 1500U;
+    uint32_t sig = signature(0x5e9U + gk_seq_sel * 131U + gk_seq_row * 7U + gk_seq_pitch * 977U + gk_seq_keys * 31U +
+                             (uint32_t)(play + 1) * 7919U + showing * 3U + gk_seq_vel * 13U + gk_seq_len * 17U +
+                             (uint32_t)(gk_seq_cursor + 1) * 101U, p, sizeof *p);
+    if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+    if (sig == cache->hint_cache) return;
+    cache->hint_cache = sig;
+    paint_fill(0, 82, 240, 158, BACK);
+    static const char *const grids[3] = {"1/16", "1/16T", "1/8T"};
+    char line[40] = "SEQ SC1 ";
+    line[6] = (char)('1' + sc);
+    strcat(line, gk_slot_name(sl));
+    text(4, 84, line, 1, TEXT, BACK);
+    char right[24]; strcpy(right, grids[p->grid < 3 ? p->grid : 0]);
+    strcat(right, "  BAR 1/1"); size_t rn = strlen(right);
+    right[rn - 3] = (char)('1' + bar); right[rn - 1] = (char)('0' + p->bars);
+    text(236 - 6U * (unsigned)strlen(right), 84, right, 1, ACCENT, BACK);
+    /* Grid geometry: columns for one bar. */
+    unsigned bass = gk_seq_row >= GK_LANES, x0 = bass ? 26U : 20U, cw = (238U - x0) / spb;
+    unsigned rows = bass ? 12U : GK_LANES, rh = bass ? 9U : 14U, y0 = 96;
+    unsigned low = bass ? (gk_seq_pitch / 12U) * 12U : 0;   /* bass window: one octave */
+    for (unsigned r = 0; r < rows; ++r) {
+        unsigned y = y0 + r * rh, value = bass ? low + 11U - r : r;   /* bass: high notes on top */
+        unsigned sel = bass ? value == gk_seq_pitch : value == gk_seq_row;
+        char label[6];
+        if (bass) gk_note_name(label, value); else strcpy(label, gk_lane_names[r]);
+        text(2, y + (rh - 7U) / 2U, label, 1, sel ? AMBER : DIM, BACK);
+        unsigned black = bass && (value % 12U == 1 || value % 12U == 3 || value % 12U == 6 || value % 12U == 8 || value % 12U == 10);
+        for (unsigned c = 0; c < spb; ++c) {
+            unsigned st = bar_first + c, x = x0 + c * cw;
+            uint16_t ink = black ? 0x0861 : PANEL;
+            if (sel) ink = 0x3186;
+            if (!bass) {
+                if ((p->drum[st] >> r) & 1U) {
+                    unsigned v = p->dvel[st] ? p->dvel[st] : 100U;
+                    ink = sel ? ACCENT : v >= 110U ? AMBER : v < 70U ? DIM : TEXT;
+                }
+            } else {
+                /* A note covers its start step and its length. */
+                for (unsigned b = 0; b <= c + bar_first && b < len; ++b) {
+                    unsigned at = c + bar_first - b;
+                    if (p->note[at]) {
+                        unsigned n = (p->bflag[at] >> 2) + 1U;
+                        if (p->note[at] == value && b < n) ink = b ? (sel ? 0x0410 : DIM) : (sel ? ACCENT : TEXT);
+                        break;
+                    }
+                }
+            }
+            paint_fill(x, y, cw - 1U, rh - 1U, ink);
+        }
+    }
+    unsigned bottom = y0 + rows * rh;
+    /* Beat marks, the key window and the playhead under the grid. */
+    for (unsigned c = 0; c < spb; c += spb / 4U) paint_fill(x0 + c * cw, bottom + 1U, 1, 3, DIM);
+    unsigned kf = first - bar_first, kn = w < len - first ? w : len - first;
+    paint_fill(x0 + kf * cw, bottom + 5U, kn * cw - 1U, 2, ACCENT);
+    if (play >= (int)bar_first && play < (int)(bar_first + spb)) paint_fill(x0 + (unsigned)(play - (int)bar_first) * cw, bottom + 1U, cw - 1U, 3, GREEN);
+    if (gk_seq_cursor >= (int)bar_first && gk_seq_cursor < (int)(bar_first + spb))
+        paint_fill(x0 + (unsigned)(gk_seq_cursor - (int)bar_first) * cw, bottom + 1U, cw - 1U, 1, AMBER);
+    /* Knob line. */
+    char k[48];
+    if (showing) { text(4, 218, gk_seq_msg, 1, AMBER, BACK); }
+    else {
+        if (bass) {
+            char nn[6]; gk_note_name(nn, gk_seq_pitch);
+            strcpy(k, "PITCH "); strcat(k, nn); strcat(k, "  K1 VEL  K4 LEN ");
+            char d[4] = {(char)('0' + gk_seq_len / 10U), (char)('0' + gk_seq_len % 10U), 0, 0};
+            strcat(k, gk_seq_len < 10 ? d + 1 : d);
+        } else {
+            strcpy(k, gk_lane_names[gk_seq_row]); strcat(k, "  K1 VEL ");
+            char d[4] = {(char)('0' + gk_seq_vel / 100U), (char)('0' + gk_seq_vel / 10U % 10U), (char)('0' + gk_seq_vel % 10U), 0};
+            strcat(k, gk_seq_vel < 100 ? d + 1 : d);
+        }
+        text(4, 218, k, 1, TEXT, BACK);
+    }
+    text(4, 230, bass ? "PRESETS PITCH K2 GRID K3 BARS OCT KEYS" : "ALGO LANE K2 GRID K3 BARS OCT KEYS", 1, DIM, BACK);
+}
 static __attribute__((noinline)) void gk_draw(void)
 {
     struct gk_status s;
@@ -1404,7 +1530,7 @@ static __attribute__((noinline)) void gk_draw(void)
     unsigned receiving = s.rx_slot != GK_NONE && frame_time - s.rx_ms < 1500U;
     unsigned song_rx = s.song_event && frame_time - s.song_ms < 1500U && s.song_slot < GK_SONGS;
     if (song_rx && !receiving) receiving = 2;
-    unsigned tempo = frame_views[GK_DRUM_TRACK].tempo;
+    unsigned tempo = gk_tempo();      /* the musical tempo (triplet patterns run the engine faster) */
     /* Header: GK, scene, tempo, storage. */
     uint32_t sig = tempo | (uint32_t)s.scene << 10 | (uint32_t)(s.q_scene != GK_NONE) << 11 |
                    (uint32_t)(s.q_scene != GK_NONE && blink) << 12 | (uint32_t)receiving << 13 |
@@ -1474,6 +1600,10 @@ static __attribute__((noinline)) void gk_draw(void)
             if (s.playing) paint_fill(8, 74, (s.step + 1U) * 224U / len, 4, AMBER);
             for (unsigned b = 16; b < len; b += 16) paint_fill(8 + b * 224U / len, 72, 1, 8, BACK);
         }
+    }
+    if (gk_seq_page) {
+        gk_seq_draw();
+        return;
     }
     if (gk_song_page) {
         /* SONG page: the working song's name and the 8 song slots. */
@@ -2001,7 +2131,7 @@ static void toggle_step(unsigned step)
 void groove_screen_init(void)
 {
     track = cursor = drum = writing = page = fm_group = op = 0;
-    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0; gk_fx_page = gk_song_page = 0;
+    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0; gk_fx_page = gk_song_page = gk_seq_page = 0;
     music_page = subpage_return = project_return = rec_before_press = OVERVIEW;
     rec_down = rec_used = 0;
     selected_note = 60;
@@ -2170,7 +2300,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(SAVE)) && !(controls->buttons & BUTTON(HOME))) {
             /* SAVE: open the SONG page; on it, save to the chosen slot. */
             if (!gk_song_page) {
-                gk_song_page = 1; gk_fx_page = 0; gk_song_confirm = 0;
+                gk_song_page = 1; gk_fx_page = gk_seq_page = 0; gk_song_confirm = 0;
                 gk_song_sel = gk_song_slot() < GK_SONGS ? gk_song_slot() : 0;
             } else if (gk_song_slot_name(gk_song_sel) && gk_song_sel != gk_song_slot() &&
                        !(gk_song_confirm == 1 && now - gk_song_confirm_ms < 3000U)) {
@@ -2200,11 +2330,23 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             cache->hint_cache = ~0U;
             goto controls_done;
         }
-        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page))) {
+        if ((pressed & BUTTON(SEQ)) && !(controls->buttons & BUTTON(HOME))) {
+            /* SEQ: the step grid of a slot (the one playing, at first). */
+            gk_seq_page ^= 1U; gk_fx_page = gk_song_page = 0;
+            if (gk_seq_page) {
+                struct gk_status st; gk_status_read(&st);
+                if (st.slot < GK_SLOTS && st.scene < GK_SCENES) gk_seq_sel = st.scene * GK_SLOTS + st.slot;
+                gk_seq_keys = 0; gk_seq_cursor = -1;
+            }
+            memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
+            seq_down = 0;
+            goto controls_done;
+        }
+        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page || gk_seq_page))) {
             /* FX: REVERB > DELAY > CHORUS > DRIVE > EQ > EQ FREQ > COMP > pads. HOME on an FX or SONG page: pads. */
             gk_fx_page = (pressed & BUTTON(FX)) ? (gk_song_page ? 1U : (gk_fx_page + 1U) % (GK_FX_PAGES + 1U)) : 0;
-            gk_song_page = 0;
-            memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
+            gk_song_page = gk_seq_page = 0;
+            memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
             gk_home_used = 1;
             goto controls_done;
         }
@@ -2213,12 +2355,77 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             gk_home_used = 1;
             goto controls_done;
         }
+        if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
+        const int16_t *e = controls->encoders;
+        if (gk_seq_page) {
+            /* SEQ page: white keys = steps of the key window, OCT = window,
+             * SELECT = slot, ALGORITHM = lane (or BASS), PRESETS = bass pitch,
+             * K1 velocity, K2 grid, K3 bars, K4 bass length. */
+            unsigned sc = gk_seq_sel / GK_SLOTS, sl = gk_seq_sel % GK_SLOTS;
+            const struct gk_pattern *p = gk_seq_pattern(sc, sl);
+            if (!p) goto controls_done;
+            unsigned w = gk_seq_window(p), len = p->bars * gk_grid_steps(p->grid);
+            int paging = !!(pressed & BUTTON(OCT_UP)) - !!(pressed & BUTTON(OCT_DOWN));
+            if (paging) {
+                int k = (int)gk_seq_keys + paging, last = (int)gk_seq_windows(p) - 1;
+                gk_seq_keys = (unsigned)(k < 0 ? 0 : k > last ? last : k);
+            }
+            for (unsigned i = 0; i < w; ++i)
+                if (key_down & (1U << white_keys[i]) & ~blocked_keys) {
+                    unsigned st = gk_seq_keys * w + i;
+                    if (st >= len) continue;
+                    if (gk_seq_row < GK_LANES) gk_seq_drum_toggle(sc, sl, gk_seq_row, st, gk_seq_vel);
+                    else gk_seq_bass_toggle(sc, sl, st, gk_seq_pitch, gk_seq_len, gk_seq_vel);
+                    gk_seq_cursor = (int)st;
+                }
+            if (e[0]) {
+                int v = (int)gk_seq_sel + e[0], n = GK_SCENES * GK_SLOTS;
+                gk_seq_sel = (unsigned)(v < 0 ? 0 : v >= n ? n - 1 : v);
+                gk_seq_keys = 0; gk_seq_cursor = -1;
+            }
+            if (e[1]) {
+                int v = (int)gk_seq_row + e[1];
+                gk_seq_row = (unsigned)(v < 0 ? 0 : v > GK_LANES ? GK_LANES : v);
+            }
+            if (e[6]) {
+                int v = (int)gk_seq_pitch + e[6];
+                gk_seq_pitch = (unsigned)(v < 24 ? 24 : v > 72 ? 72 : v);
+                gk_seq_row = GK_LANES;
+            }
+            if (e[2]) {
+                int v = (int)gk_seq_vel + e[2] * 4;
+                gk_seq_vel = (unsigned)(v < 8 ? 8 : v > 127 ? 127 : v);
+                if (gk_seq_cursor >= 0) {   /* also the last step pressed */
+                    if (gk_seq_row < GK_LANES) gk_seq_drum_velocity(sc, sl, (unsigned)gk_seq_cursor, e[2] * 4);
+                    else gk_seq_bass_edit(sc, sl, (unsigned)gk_seq_cursor, 0, e[2] * 4);
+                }
+            }
+            if (e[3]) {
+                int g = (int)p->grid + (e[3] > 0 ? 1 : -1);
+                if (g >= 0 && g <= 2 && gk_seq_grid(sc, sl, (unsigned)g) < 0) {
+                    gk_seq_msg = g == 1 ? "1/16T NEEDS 1 OR 2 BARS" : "1/8T NEEDS 1, 2 OR 4 BARS"; gk_seq_msg_ms = now;
+                }
+                gk_seq_keys = 0; gk_seq_cursor = -1;
+            }
+            if (e[4]) {
+                int b = (int)p->bars + (e[4] > 0 ? 1 : -1);
+                while (b >= 1 && b <= 4 && !gk_grid_valid(p->grid, (unsigned)b)) b += e[4] > 0 ? 1 : -1;
+                if (b >= 1 && b <= 4) gk_seq_bars(sc, sl, (unsigned)b);
+                p = gk_seq_pattern(sc, sl);
+                if (gk_seq_keys >= gk_seq_windows(p)) gk_seq_keys = gk_seq_windows(p) - 1U;
+                gk_seq_cursor = -1;
+            }
+            if (e[5]) {
+                int v = (int)gk_seq_len + e[5];
+                gk_seq_len = (unsigned)(v < 1 ? 1 : v > 16 ? 16 : v);
+                if (gk_seq_cursor >= 0 && gk_seq_row >= GK_LANES) gk_seq_bass_edit(sc, sl, (unsigned)gk_seq_cursor, e[5], 0);
+            }
+            goto controls_done;
+        }
         for (unsigned i = 0; i < 16; ++i)
             if (key_down & (1U << white_keys[i]) & ~blocked_keys)
                 if (gk_pad(i) < 0) { retry_reset = 1; return 0; }
-        if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
-        const int16_t *e = controls->encoders;
-        if (e[0]) groove_tempo_edit(e[0]);                                  /* SELECT: tempo */
+        if (e[0]) gk_tempo_edit(e[0]);                                      /* SELECT: tempo */
         if (e[1]) gk_sound_step(1, e[1]);                                   /* ALGORITHM: drum kit */
         if (gk_song_page) {
             /* SONG page: PRESETS chooses the slot. */
@@ -2240,7 +2447,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (e[2]) groove_control_edit(GK_DRUM_TRACK, 0, e[2], 0);           /* K1: drum level */
         if (e[3]) groove_control_edit(GK_BASS_TRACK, 0, e[3], 0);           /* K2: bass level */
         if (e[4]) groove_control_edit(GK_BASS_TRACK, 0, 0, e[4]);           /* K3: bass cutoff */
-        if (e[5]) groove_sequence_setting_edit(0, e[5]);                    /* K4: swing */
+        if (e[5]) gk_swing_edit(e[5]);                                      /* K4: swing */
         goto controls_done;
     }
     /* A project received over MIDI can replace the current instrument while

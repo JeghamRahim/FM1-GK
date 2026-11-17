@@ -27,6 +27,32 @@ enum { GK_I1, GK_I2, GK_V1, GK_V2, GK_V3, GK_V4, GK_F1, GK_F2, GK_F3, GK_F4, GK_
 /* The 16 pads, in white-key order (4 rows of 4), as in the web app. */
 enum { GK_PAD_MUTE_BASS = 12, GK_PAD_MUTE_DRUMS = 13, GK_PAD_SCENE1 = 14, GK_PAD_SCENE2 = 15 };
 
+/* One slot's pattern. Steps run at the pattern's grid (16, 24 or 12 per bar).
+ * drum: lane bits; dvel: one velocity per step (0 = 100).
+ * bflag: bit0 accent, bit1 slide, bits 2..7 length-1 in steps. */
+struct gk_pattern {
+    uint8_t bars, grid;                 /* grid 0 1/16, 1 1/16T, 2 1/8T */
+    uint8_t drum[GK_STEPS], dvel[GK_STEPS];
+    uint8_t note[GK_STEPS], bvel[GK_STEPS], bflag[GK_STEPS];
+};
+unsigned gk_grid_steps(unsigned grid);               /* steps per bar */
+unsigned gk_grid_valid(unsigned grid, unsigned bars); /* the FM1 can play it */
+/* SEQ page: read and edit any slot (scene, slot). Edits are saved and heard at once. */
+const struct gk_pattern *gk_seq_pattern(unsigned scene, unsigned slot);
+int gk_seq_play_step(unsigned scene, unsigned slot);  /* step playing in it, or -1 */
+void gk_seq_drum_toggle(unsigned scene, unsigned slot, unsigned lane, unsigned step, unsigned velocity);
+void gk_seq_drum_velocity(unsigned scene, unsigned slot, unsigned step, int delta);
+/* Bass: toggle a note (same pitch removes it, else it replaces the step's note). */
+void gk_seq_bass_toggle(unsigned scene, unsigned slot, unsigned step, unsigned note, unsigned length, unsigned velocity);
+void gk_seq_bass_edit(unsigned scene, unsigned slot, unsigned step, int length_delta, int velocity_delta);
+int gk_seq_grid(unsigned scene, unsigned slot, unsigned grid);  /* 0, or -1 if those bars can't use it */
+int gk_seq_bars(unsigned scene, unsigned slot, unsigned bars);  /* 0, or -1 */
+/* Musical tempo and swing (triplet patterns run the engine faster, swing off). */
+unsigned gk_tempo(void);
+void gk_tempo_edit(int delta);
+unsigned gk_swing(void);
+void gk_swing_edit(int delta);
+
 struct gk_status {
     uint8_t active, playing, scene, slot, active_var;
     uint8_t q_var, q_fill, q_outro, q_scene, planned_scene, planned_slot;

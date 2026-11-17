@@ -13,12 +13,6 @@
 #endif
 
 /* ------------------------------------------------------------------ data */
-/* bflag: bit0 accent, bit1 slide, bits 2..7 length-1 (1..64 steps). */
-struct gk_pattern {
-    uint8_t bars, grid;
-    uint8_t drum[GK_STEPS], dvel[GK_STEPS];
-    uint8_t note[GK_STEPS], bvel[GK_STEPS], bflag[GK_STEPS];
-};
 enum { GK_PATTERN_BYTES = 2 + 5 * GK_STEPS };
 _Static_assert(sizeof(struct gk_pattern) == GK_PATTERN_BYTES, "gk pattern layout");
 static struct gk_pattern store[GK_SCENES][GK_SLOTS];
@@ -46,7 +40,35 @@ static uint32_t rx_ms;
 static unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
 static unsigned is_intro(unsigned s) { return s <= GK_I2; }
 static unsigned is_outro(unsigned s) { return s == GK_O1 || s == GK_O2; }
-static unsigned steps_of(const struct gk_pattern *p) { return (p->bars ? p->bars : 1U) * 16U; }
+/* Steps per bar of each grid: 1/16, 1/16T, 1/8T. */
+static const uint8_t grid_steps[3] = {16, 24, 12};
+unsigned gk_grid_steps(unsigned grid) { return grid < 3 ? grid_steps[grid] : 16U; }
+/* The FM1 sequencer steps in 16ths and loops 16/32/48/64 steps, so a triplet
+ * pattern runs the engine clock faster (or slower) with whole cells:
+ *   1/16T, 1-2 bars: tempo x1.5, 24 cells per bar (one per step)
+ *   1/8T, 1-2 bars:  tempo x1.5, 24 cells per bar (two per step)
+ *   1/8T, 4 bars:    tempo x0.75, 12 cells per bar (one per step)
+ * A 1-bar triplet pattern fills 48 cells by playing twice per loop. */
+unsigned gk_grid_valid(unsigned grid, unsigned bars)
+{
+    if (bars < 1 || bars > 4) return 0;
+    return grid == 0 || (grid == 1 && bars <= 2) || (grid == 2 && bars != 3);
+}
+struct layout { uint8_t cells, copy, length, num, den; }; /* cells per step, one copy, engine loop, tempo num/den */
+static struct layout layout_of(const struct gk_pattern *p)
+{
+    struct layout l = {1, 16, 16, 1, 1};
+    unsigned bars = p && p->bars ? p->bars : 1U, grid = p && gk_grid_valid(p->grid, bars) ? p->grid : 0U;
+    if (grid == 0) { l.copy = (uint8_t)(bars * 16U); l.length = l.copy; return l; }
+    if (grid == 2 && bars == 4) { l.copy = 48; l.length = 48; l.num = 3; l.den = 4; return l; }
+    l.cells = grid == 2 ? 2 : 1; l.copy = (uint8_t)(bars * 24U); l.length = 48; l.num = 3; l.den = 2;
+    return l;
+}
+static unsigned steps_of(const struct gk_pattern *p)
+{
+    unsigned bars = p->bars ? p->bars : 1U;
+    return bars * (gk_grid_valid(p->grid, bars) ? grid_steps[p->grid] : 16U);
+}
 const char *gk_slot_name(unsigned s) { return s <= GK_SILENT ? slot_names[s] : ""; }
 static unsigned pattern_empty(const struct gk_pattern *p)
 {
@@ -86,11 +108,13 @@ static void build(const struct gk_pattern *p, struct groove_step drums[GK_STEPS]
     memset(bass, 0, sizeof(struct groove_step) * GK_STEPS);
     if (!p) return;
     unsigned len = steps_of(p);
+    struct layout lay = layout_of(p);
+    unsigned k = lay.cells;
     for (unsigned i = 0; i < len; ++i) {
         uint16_t mask = 0;
         for (unsigned l = 0; l < GK_LANES; ++l)
             if ((p->drum[i] >> l) & 1U && lane_pad[l] >= 0) mask |= (uint16_t)(1U << lane_pad[l]);
-        if (mask) { drums[i].drums = mask; drums[i].velocity = p->dvel[i] ? p->dvel[i] : 100; }
+        if (mask) { drums[i * k].drums = mask; drums[i * k].velocity = p->dvel[i] ? p->dvel[i] : 100; }
     }
     for (unsigned i = 0; i < len; ++i) {
         if (!p->note[i]) continue;
@@ -100,27 +124,79 @@ static void build(const struct gk_pattern *p, struct groove_step drums[GK_STEPS]
         if (end > len) end = len;
         for (unsigned j = i + 1; j < end; ++j)
             if (p->note[j]) { end = j; break; }
-        for (unsigned j = i; j < end; ++j) {
-            unsigned last = j + 1 == end;
+        for (unsigned j = i * k; j < end * k; ++j) {
+            unsigned last = j + 1 == end * k;
             bass[j].note = p->note[i];
             bass[j].velocity = (uint8_t)vel;
             /* Gate 15 = full step, 10 = about 60 %. Tie keeps a long note
              * (or slides into the next one) without a new attack. */
-            unsigned gate = end - i == 1 && !slide ? 10U : 15U;
+            unsigned gate = (end - i) * k == 1 && !slide ? 10U : 15U;
             unsigned tie = !last || slide;
             bass[j].drums = (uint16_t)((gate << 5) | (tie ? 1U << 12 : 0U));
         }
     }
+    /* A 1-bar triplet pattern plays twice to fill the 48-cell loop. */
+    for (unsigned c = lay.copy; c < lay.length && c < GK_STEPS; ++c) { drums[c] = drums[c - lay.copy]; bass[c] = bass[c - lay.copy]; }
 }
 static unsigned id_of(unsigned sc, unsigned sl) { return sc * 16U + sl; }
 static const struct gk_pattern *pattern_of(unsigned sc, unsigned sl)
 {
     return sl < GK_SLOTS && sc < GK_SCENES ? &store[sc][sl] : NULL;
 }
+/* Engine loop length of a pattern (16/32/48/64). */
 static unsigned length_of(unsigned sc, unsigned sl)
 {
     const struct gk_pattern *p = pattern_of(sc, sl);
-    return p ? steps_of(p) : 16U;
+    return p ? layout_of(p).length : 16U;
+}
+
+/* ---------------------------------------------------------------- tempo
+ * GK's tempo is the musical one. While a triplet pattern plays, the engine
+ * runs at tempo x num/den, and swing is off (it would bend the triplets). */
+static uint16_t base_tempo;
+static uint8_t tempo_num = 1, tempo_den = 1, swing_saved;
+static unsigned engine_tempo(void) { struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v); return v.tempo; }
+static unsigned scaled(unsigned bpm)
+{
+    unsigned t = (bpm * tempo_num + tempo_den / 2U) / tempo_den;
+    return t < 30 ? 30 : t > 300 ? 300 : t;
+}
+static void tempo_for(unsigned num, unsigned den)
+{
+    if (num == tempo_num && den == tempo_den) return;
+    unsigned straight = tempo_num == tempo_den;
+    if (straight) base_tempo = (uint16_t)engine_tempo();
+    if (straight && num != den) {
+        swing_saved = (uint8_t)groove_sequence_setting(0);
+        if (swing_saved) groove_sequence_setting_edit(0, -(int)swing_saved);
+    } else if (!straight && num == den && swing_saved) {
+        groove_sequence_setting_edit(0, (int)swing_saved); swing_saved = 0;
+    }
+    tempo_num = (uint8_t)num; tempo_den = (uint8_t)den;
+    int delta = (int)scaled(base_tempo) - (int)engine_tempo();
+    if (delta) groove_tempo_edit(delta);
+}
+static void tempo_of(unsigned sc, unsigned sl)
+{
+    const struct gk_pattern *p = pattern_of(sc, sl);
+    struct layout l = layout_of(p);
+    tempo_for(l.num, l.den);
+}
+unsigned gk_tempo(void) { return tempo_num == tempo_den ? engine_tempo() : base_tempo; }
+void gk_tempo_edit(int delta)
+{
+    if (tempo_num == tempo_den) { groove_tempo_edit(delta); return; }
+    int t = (int)base_tempo + delta;
+    base_tempo = (uint16_t)(t < 30 ? 30 : t > 300 ? 300 : t);
+    int d = (int)scaled(base_tempo) - (int)engine_tempo();
+    if (d) groove_tempo_edit(d);
+}
+unsigned gk_swing(void) { return tempo_num == tempo_den ? groove_sequence_setting(0) : swing_saved; }
+void gk_swing_edit(int delta)
+{
+    if (tempo_num == tempo_den) { groove_sequence_setting_edit(0, delta); return; }
+    int v = (int)swing_saved + delta;
+    swing_saved = (uint8_t)(v < 0 ? 0 : v > 50 ? 50 : v);
 }
 /* Write the cells of (sc, sl) into every engine step that is safe to change:
  * already played in this loop, or beyond the playing pattern's end. */
@@ -154,6 +230,120 @@ static void request_length(unsigned steps)
     if (groove_sequence_length(GK_BASS_TRACK) != steps) groove_sequence_length_set(GK_BASS_TRACK, steps);
 }
 
+/* ------------------------------------------------------------ SEQ edits */
+static void mark_dirty(uint32_t now);
+const struct gk_pattern *gk_seq_pattern(unsigned sc, unsigned sl) { return pattern_of(sc, sl); }
+int gk_seq_play_step(unsigned sc, unsigned sl)
+{
+    struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
+    const struct gk_pattern *p = pattern_of(sc, sl);
+    if (!p || !v.playing || cur_scene != sc || cur_slot != sl) return -1;
+    struct layout l = layout_of(p);
+    return (int)((v.play_step % l.copy) / l.cells);
+}
+/* After an edit: rewrite the engine cells that hold this pattern, now. */
+static void edited(unsigned sc, unsigned sl)
+{
+    static struct groove_step drums[GK_STEPS], bass[GK_STEPS];
+    unsigned id = id_of(sc, sl);
+    build(pattern_of(sc, sl), drums, bass);
+    for (unsigned i = 0; i < GK_STEPS;) {
+        if (engine_id[i] != id) { ++i; continue; }
+        unsigned j = i; while (j < GK_STEPS && engine_id[j] == id) ++j;
+        groove_sequence_replace(GK_DRUM_TRACK, i, drums + i, j - i);
+        groove_sequence_replace(GK_BASS_TRACK, i, bass + i, j - i);
+        i = j;
+    }
+    mark_dirty(fm1_millis());
+}
+void gk_seq_drum_toggle(unsigned sc, unsigned sl, unsigned lane, unsigned step, unsigned velocity)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || lane >= GK_LANES || step >= steps_of(p)) return;
+    p->drum[step] ^= (uint8_t)(1U << lane);
+    if (p->drum[step] >> lane & 1U) p->dvel[step] = (uint8_t)(velocity < 1 ? 1 : velocity > 127 ? 127 : velocity);
+    else if (!p->drum[step]) p->dvel[step] = 0;
+    edited(sc, sl);
+}
+void gk_seq_drum_velocity(unsigned sc, unsigned sl, unsigned step, int delta)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || step >= steps_of(p) || !p->drum[step]) return;
+    int v = (p->dvel[step] ? p->dvel[step] : 100) + delta;
+    p->dvel[step] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
+    edited(sc, sl);
+}
+void gk_seq_bass_toggle(unsigned sc, unsigned sl, unsigned step, unsigned note, unsigned length, unsigned velocity)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || step >= steps_of(p) || note < 1 || note > 127) return;
+    if (p->note[step] == note) { p->note[step] = 0; p->bvel[step] = 0; p->bflag[step] = 0; }
+    else {
+        if (length < 1) length = 1;
+        if (length > 64) length = 64;
+        p->note[step] = (uint8_t)note; p->bvel[step] = (uint8_t)(velocity > 127 ? 127 : velocity);
+        p->bflag[step] = (uint8_t)((length - 1U) << 2);
+    }
+    edited(sc, sl);
+}
+void gk_seq_bass_edit(unsigned sc, unsigned sl, unsigned step, int length_delta, int velocity_delta)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || step >= steps_of(p) || !p->note[step]) return;
+    int n = (int)(p->bflag[step] >> 2) + 1 + length_delta;
+    n = n < 1 ? 1 : n > 64 ? 64 : n;
+    int v = (p->bvel[step] ? p->bvel[step] : 95) + velocity_delta;
+    p->bvel[step] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
+    p->bflag[step] = (uint8_t)((p->bflag[step] & 3U) | (unsigned)(n - 1) << 2);
+    edited(sc, sl);
+}
+/* A new length or grid: the engine reloads this pattern (and its loop length, tempo). */
+static void relayout(unsigned sc, unsigned sl)
+{
+    for (unsigned i = 0; i < GK_STEPS; ++i) if (engine_id[i] == id_of(sc, sl)) engine_id[i] = 255;
+}
+/* Re-place every step on a new grid (nearest step) or a new bar count. */
+static void regrid(struct gk_pattern *p, unsigned grid, unsigned bars)
+{
+    static struct gk_pattern old;
+    old = *p;
+    unsigned from = gk_grid_steps(old.grid), to = gk_grid_steps(grid), len = bars * to, old_len = steps_of(&old);
+    memset(p->drum, 0, sizeof p->drum); memset(p->dvel, 0, sizeof p->dvel);
+    memset(p->note, 0, sizeof p->note); memset(p->bvel, 0, sizeof p->bvel); memset(p->bflag, 0, sizeof p->bflag);
+    p->grid = (uint8_t)grid; p->bars = (uint8_t)bars;
+    for (unsigned i = 0; i < old_len; ++i) {
+        unsigned at = (i * to + from / 2U) / from;
+        if (at >= len) continue;
+        if (old.drum[i]) { p->drum[at] |= old.drum[i]; if (old.dvel[i] > p->dvel[at]) p->dvel[at] = old.dvel[i]; }
+        if (old.note[i] && !p->note[at]) {
+            unsigned n = ((old.bflag[i] >> 2) + 1U) * to + from / 2U; n /= from;
+            if (n < 1) n = 1;
+            p->note[at] = old.note[i]; p->bvel[at] = old.bvel[i];
+            p->bflag[at] = (uint8_t)((old.bflag[i] & 3U) | (n - 1U) << 2);
+        }
+    }
+}
+int gk_seq_grid(unsigned sc, unsigned sl, unsigned grid)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || grid > 2 || !gk_grid_valid(grid, p->bars)) return -1;
+    if (grid != p->grid) { regrid(p, grid, p->bars); edited(sc, sl); relayout(sc, sl); }
+    return 0;
+}
+int gk_seq_bars(unsigned sc, unsigned sl, unsigned bars)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || !gk_grid_valid(p->grid, bars)) return -1;
+    if (bars != p->bars) {
+        /* Steps past the new end are cleared; new bars start empty. */
+        unsigned len = bars * gk_grid_steps(p->grid);
+        for (unsigned i = len; i < GK_STEPS; ++i) { p->drum[i] = p->dvel[i] = p->note[i] = p->bvel[i] = p->bflag[i] = 0; }
+        p->bars = (uint8_t)bars;
+        edited(sc, sl); relayout(sc, sl);
+    }
+    return 0;
+}
+
 /* -------------------------------------------------------- arrangement */
 static void plan(void)
 {
@@ -183,6 +373,7 @@ static void arrive(void)
     }
     (void)prev;
     cur_len = (uint8_t)length_of(cur_scene, cur_slot);
+    tempo_of(cur_scene, cur_slot);
 }
 static void stop_state(void)
 {
@@ -199,6 +390,7 @@ static int start(unsigned sl)
     last_step = 0;
     load(scene, sl, 1);
     request_length(cur_len);
+    tempo_of(scene, sl);
     if (transport(0xfa)) return -2;
     start_pending = 1;
     return 0;
@@ -776,16 +968,19 @@ static int decode(const uint8_t *b, unsigned n)
     unsigned hits = (unsigned)b[k] << 7 | b[k + 1]; k += 2;
     if (k + hits * 5U + 2U > n) return 2;
     static struct gk_pattern p;
-    pattern_clear(&p); p.bars = (uint8_t)bars; p.grid = (uint8_t)grid;
-    unsigned quantized = 0;
-#define GK_POS(i) (grid ? ((i) * 16U + spb / 2U) / spb : (i))
+    pattern_clear(&p); p.bars = (uint8_t)bars;
+    /* Triplet grids the FM1 can play are kept; others move to the nearest 1/16. */
+    unsigned native = gk_grid_valid(grid, bars), quantized = 0;
+    p.grid = (uint8_t)(native ? grid : 0U);
+    unsigned room = native ? len : bars * 16U;
+#define GK_POS(i) (native ? (i) : ((i) * 16U + spb / 2U) / spb)
     for (unsigned h = 0; h < hits; ++h, k += 5) {
         unsigned lane = b[k], step = b[k + 1];
         uint32_t v = (uint32_t)b[k + 2] << 14 | (uint32_t)b[k + 3] << 7 | b[k + 4];
         if (lane >= GK_LANES || step >= len || !(v & 1U)) continue;
         unsigned at = GK_POS(step);
-        if (at >= bars * 16U) at = bars * 16U - 1U;
-        quantized |= grid != 0;
+        if (at >= room) at = room - 1U;
+        quantized |= !native;
         unsigned vel = (v >> 12) & 127U, accent = (v >> 1) & 1U;
         if (!vel) vel = accent ? 127U : 92U;
         if (accent) vel = 127U;
@@ -798,8 +993,8 @@ static int decode(const uint8_t *b, unsigned n)
         unsigned step = b[k], note = b[k + 1], flags = b[k + 2], length = b[k + 3], vel = b[k + 4];
         if (step >= len || !note) continue;
         unsigned at = GK_POS(step);
-        if (at >= bars * 16U || p.note[at]) continue;
-        unsigned steps = grid ? (length * 16U + spb / 2U) / spb : length;
+        if (at >= room || p.note[at]) continue;
+        unsigned steps = native ? length : (length * 16U + spb / 2U) / spb;
         if (steps < 1) steps = 1;
         if (steps > 64) steps = 64;
         p.note[at] = (uint8_t)note;
@@ -824,7 +1019,8 @@ static unsigned encode(unsigned sc, unsigned sl, uint8_t *out, unsigned capacity
         notes += p->note[i] != 0;
     }
     if (6U + hits * 5U + 2U + notes * 5U > capacity) return 0;
-    out[k++] = (uint8_t)sc; out[k++] = (uint8_t)sl; out[k++] = 0; out[k++] = p->bars;
+    out[k++] = (uint8_t)sc; out[k++] = (uint8_t)sl;
+    out[k++] = gk_grid_valid(p->grid, p->bars) ? p->grid : 0; out[k++] = p->bars;
     out[k++] = (uint8_t)(hits >> 7); out[k++] = (uint8_t)(hits & 127U);
     for (unsigned i = 0; i < len; ++i)
         for (unsigned l = 0; l < GK_LANES; ++l)
@@ -1050,6 +1246,7 @@ void gk_poll(uint32_t now)
                 cur_scene = scene; cur_slot = active_var; cur_len = (uint8_t)length_of(scene, active_var);
                 last_step = 0; load(scene, active_var, 1); request_length(cur_len);
             }
+            tempo_of(cur_scene, cur_slot);
         }
         if (dirty && now - dirty_ms >= 1500U) storage_save();
         return;
@@ -1119,7 +1316,12 @@ void gk_status_read(struct gk_status *s)
     s->active = active; s->playing = v.playing; s->scene = scene; s->slot = v.playing ? slot : active_var;
     s->active_var = active_var; s->q_var = q_var; s->q_fill = q_fill; s->q_outro = q_outro; s->q_scene = q_scene;
     s->planned_scene = plan_scene; s->planned_slot = v.playing ? plan_slot : GK_NONE;
-    s->step = v.playing ? v.play_step : 0; s->length = v.playing ? cur_len : (uint8_t)length_of(scene, active_var);
+    /* Musical position, in sixteenths: a triplet pattern runs on a faster or
+     * slower engine loop (see layout_of), so scale it back. */
+    const struct gk_pattern *pat = v.playing ? pattern_of(cur_scene, cur_slot) : pattern_of(scene, active_var);
+    unsigned len16 = pat && pat->bars >= 1 && pat->bars <= 4 ? pat->bars * 16U : 16U;
+    s->length = (uint8_t)len16;
+    if (v.playing && pat) { struct layout l = layout_of(pat); s->step = (uint8_t)((v.play_step % l.copy) * len16 / l.copy); }
     s->muted_drums = v.muted;
     groove_get_view(GK_BASS_TRACK, 0, &v);
     s->muted_bass = v.muted;
@@ -1162,6 +1364,14 @@ __attribute__((export_name("sim_gk_status"))) uint32_t sim_gk_status(void)
            (uint32_t)(s.planned_slot == GK_NONE ? n : s.planned_slot & 15U) << 16 |
            (uint32_t)(s.q_var == GK_NONE ? n : s.q_var) << 20 | (uint32_t)(s.q_fill == GK_NONE ? n : s.q_fill) << 24 |
            (uint32_t)(s.active ? 1U : 0U) << 28;
+}
+/* Tempo: engine BPM | musical BPM<<9 | swing<<18 | engine loop length<<25 (length/16 - 1 in 2 bits). */
+__attribute__((export_name("sim_gk_tempo"))) uint32_t sim_gk_tempo(void)
+{
+    struct groove_view v;
+    groove_get_view(GK_DRUM_TRACK, 0, &v);
+    return v.tempo | (uint32_t)gk_tempo() << 9 | (uint32_t)groove_sequence_setting(0) << 18 |
+           (uint32_t)((v.sequence_length / 16U - 1U) & 3U) << 25;
 }
 /* Engine cell: note | velocity<<8 | drums/flags<<16. */
 __attribute__((export_name("sim_gk_cell"))) uint32_t sim_gk_cell(unsigned track, unsigned step)
