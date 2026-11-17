@@ -1957,6 +1957,8 @@ static void draw_page_body(const struct fm1_ble_status *ble)
                                                              : "STEP REC - PLAY KEYS  REC TO FINISH"
                        : visible == OVERVIEW && (previous_buttons & BUTTON(HOME))
                            ? "PRESETS SOURCE  EDIT PARAMETERS"
+                       : visible == OVERVIEW && (track == GK_DRUM_TRACK || track == GK_BASS_TRACK)
+                           ? "PRESETS GK BASS  ALGO GK KIT"
                        : visible == OVERVIEW ? "PRESETS PRESET  ALGO ENGINE"
                        : visible == STEPS    ? "PRESETS STEP  OCT PAGE  HOLD SEQ MORE"
                        : visible == MIX      ? "KEYS MUTE/SOLO  GLO / HOME BACK"
@@ -2716,6 +2718,21 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         for (unsigned i = 0; i < 16; ++i)
             if ((key_down & ~blocked_keys) & (1U << white_keys[i]) && (i & 7U) < count)
                 groove_mix_toggle(list[i & 7U], i >= 8);
+        goto controls_done;
+    }
+    if (page == OVERVIEW && !glo_down && (track == GK_DRUM_TRACK || track == GK_BASS_TRACK) &&
+        (controls->encoders[1] || controls->encoders[6])) {
+        /* GK tracks: ALGORITHM and PRESETS choose the GK drum kit and bass,
+         * as on the GK page, instead of the engine and the factory presets. */
+        struct gk_status st; gk_status_read(&st);
+        if (!st.active) gk_enter();
+        gk_sound_step(1, controls->encoders[1]);
+        gk_sound_step(0, controls->encoders[6]);
+        gk_status_read(&st);
+        static char line[40];
+        strcpy(line, controls->encoders[1] ? "GK KIT: " : "GK BASS: ");
+        strncat(line, controls->encoders[1] ? gk_kit_name(st.kit) : gk_bass_name(st.bass), 24);
+        notice = line; notice_until = now + 1500U;
         goto controls_done;
     }
     if (page == OVERVIEW && !glo_down && controls->encoders[6]) {
