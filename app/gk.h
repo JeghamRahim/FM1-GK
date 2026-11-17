@@ -109,12 +109,12 @@ const char *gk_fx_target_name(unsigned fx);
 /* GK page knobs: 0 drum level, 1 bass level (0..100), 2 bass cutoff (Hz). */
 void gk_track_knob(unsigned which, int delta);
 unsigned gk_track_value(unsigned which);
-/* TRACKS view (HOME): rows 0-7 the drum lanes, row 8 the bass. Edits: 0 level,
- * 1 pan, 2 sound (lane sound of an 808/909 kit, or the bass preset), 3 reverb send. */
+/* TRACKS view (HOME): row 0 the drum track, row 1 the bass track. Edits: 0 level,
+ * 1 pan, 2 sound (drum kit / bass preset), 3 reverb send. */
 struct gk_track_row { const char *name; int level, pan, send; unsigned sound_editable; };
 void gk_track_row(unsigned row, struct gk_track_row *r);
 void gk_track_edit(unsigned row, unsigned what, int delta);
-unsigned gk_hits_take(void);   /* rows played since the last call (bit = row) */
+unsigned gk_hits_take(void);   /* bit 0 drums, bit 1 bass played since the last call */
 /* Song slots: 8 whole songs (patterns, sounds, FX, master bus, name) in Flash.
  * The working song is saved on its own; these are copies, as in the web
  * app's song library. */

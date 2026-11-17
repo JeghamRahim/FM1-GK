@@ -191,7 +191,7 @@ static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the 
 }
 /* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
 static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* HOME: TRACKS view; SEQ: last drum lane */
-static uint32_t gk_hit_ms[GK_LANES + 1];
+static uint32_t gk_hit_ms[2];
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
 static uint32_t gk_song_confirm_ms, gk_song_msg_ms;
 static const char *gk_song_msg;
@@ -1561,45 +1561,47 @@ static __attribute__((noinline)) void gk_seq_draw(void)
     text(4, 230, gk_seq_curmode ? "K1<> K2 UP/DN EDIT +/- K3 LEN K4 NUDGE"
                  : bass ? "PRST PITCH K2 GRID K3 BARS SEL CURSOR" : "ALGO LANE K2 GRID K3 BARS SEL CURSOR", 1, DIM, BACK);
 }
-/* TRACKS view (HOME): the 8 drum lanes and the bass, one row each: sound,
- * level, pan, reverb send, mute. A row lights when it plays. */
+/* TRACKS view (HOME): the drum track and the bass track: sound, level, pan,
+ * reverb send, mute. A track's light flashes when it plays. */
 static void gk_int(char *o, int v) { char t[8]; unsigned n = 0; if (v < 0) { *o++ = '-'; v = -v; } do t[n++] = (char)('0' + v % 10); while (v /= 10); while (n) *o++ = t[--n]; *o = 0; }
 static __attribute__((noinline)) void gk_tracks_draw(const struct gk_status *s)
 {
     if (!paint_rendering) {
         unsigned h = gk_hits_take();
-        for (unsigned r = 0; r <= GK_LANES; ++r) if (h >> r & 1U) gk_hit_ms[r] = frame_time | 1U;
+        for (unsigned r = 0; r < 2; ++r) if (h >> r & 1U) gk_hit_ms[r] = frame_time | 1U;
     }
-    for (unsigned r = 0; r <= GK_LANES; ++r) {
-        unsigned y = 84 + r * 16U;
-        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 16 <= paint_top)) continue;
+    for (unsigned r = 0; r < 2; ++r) {
+        unsigned y = 86 + r * 72U;
+        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 68 <= paint_top)) continue;
         struct gk_track_row t; gk_track_row(r, &t);
         unsigned lit = gk_hit_ms[r] && frame_time - gk_hit_ms[r] < 120U, sel = r == gk_track_sel;
-        unsigned muted = r < GK_LANES ? s->muted_drums : s->muted_bass;
+        unsigned muted = r ? s->muted_bass : s->muted_drums;
         uint32_t sig = ((uint32_t)t.level | (uint32_t)(t.pan + 100) << 7 | (uint32_t)t.send << 15 |
                         (uint32_t)lit << 22 | (uint32_t)sel << 23 | (uint32_t)muted << 24) * 31U + (uint32_t)(uintptr_t)t.name;
         if (sig == cache->tile_cache[r]) continue;
         cache->tile_cache[r] = sig;
         uint16_t bg = sel ? PANEL : BACK;
-        paint_fill(0, y, 240, 16, bg);
-        paint_fill(3, y + 4, 5, 8, lit ? GREEN : sel ? BACK : PANEL);
-        char line[16] = {(char)(r < GK_LANES ? '1' + r : 'B'), ' ', 0};
-        strncat(line, t.name ? t.name : "--", 10);
-        text(12, y + 5, line, 1, sel ? AMBER : muted ? DIM : TEXT, bg);
-        paint_fill(84, y + 5, 64, 6, sel ? BACK : PANEL);
-        paint_fill(84, y + 5, (unsigned)(t.level < 0 ? 0 : t.level > 100 ? 100 : t.level) * 64U / 100U, 6, muted ? DIM : ACCENT);
-        char v[8];
-        if (t.pan > -3 && t.pan < 3) strcpy(v, "C");
-        else { v[0] = t.pan < 0 ? 'L' : 'R'; gk_int(v + 1, t.pan < 0 ? -t.pan : t.pan); }
-        text(154, y + 5, v, 1, TEXT, bg);
-        v[0] = 'R'; v[1] = 'V'; gk_int(v + 2, t.send);
-        text(184, y + 5, v, 1, t.send ? TEXT : DIM, bg);
-        if (muted) text(226, y + 5, "M", 1, AMBER, bg);
+        paint_fill(2, y, 236, 68, bg);
+        if (!sel) frame(2, y, 236, 68, PANEL);
+        paint_fill(8, y + 8, 8, 8, lit ? GREEN : sel ? BACK : PANEL);
+        text(22, y + 5, r ? "BASS" : "DRUMS", 2, sel ? AMBER : muted ? DIM : TEXT, bg);
+        if (muted) text(190, y + 8, "MUTED", 1, AMBER, bg);
+        char name[20] = ""; strncat(name, t.name ? t.name : "--", 19);
+        text(22, y + 23, name, 1, sel ? TEXT : DIM, bg);
+        unsigned lv = (unsigned)(t.level < 0 ? 0 : t.level > 100 ? 100 : t.level);
+        paint_fill(22, y + 36, 208, 8, sel ? BACK : PANEL);
+        paint_fill(22, y + 36, lv * 208U / 100U, 8, muted ? DIM : ACCENT);
+        char line[40] = "LEVEL ", v[8];
+        gk_int(v, t.level); strcat(line, v); strcat(line, "   PAN ");
+        if (t.pan > -3 && t.pan < 3) strcat(line, "C");
+        else { v[0] = t.pan < 0 ? 'L' : 'R'; gk_int(v + 1, t.pan < 0 ? -t.pan : t.pan); strcat(line, v); }
+        strcat(line, "   REVERB "); gk_int(v, t.send); strcat(line, v);
+        text(22, y + 52, line, 1, TEXT, bg);
     }
-    if (cache->hint_cache != 0x7a11U) {
-        cache->hint_cache = 0x7a11U;
+    if (cache->hint_cache != 0x7a12U) {
+        cache->hint_cache = 0x7a12U;
         paint_fill(0, 229, 240, 11, BACK);
-        text(4, 231, "OCT ROW K1 LVL K2 PAN K3 SND K4 REV", 1, DIM, BACK);
+        text(4, 231, "OCT TRACK K1 LVL K2 PAN K3 SND K4 REV", 1, DIM, BACK);
     }
 }
 static __attribute__((noinline)) void gk_draw(void)
@@ -2671,12 +2673,12 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             goto controls_done;
         }
         if (gk_track_page) {
-            /* TRACKS: OCT moves the row (lanes 1-8, bass), K1 level, K2 pan, K3 sound, K4 reverb send;
+            /* TRACKS: OCT picks DRUMS or BASS, K1 level, K2 pan, K3 kit / bass preset, K4 reverb send;
              * PRESETS the drum kit (ALGORITHM the bass preset, above). */
             if (e[6]) gk_sound_step(1, e[6]);
             if (oct_step) {
                 int v = (int)gk_track_sel + oct_step;
-                gk_track_sel = (unsigned)(v < 0 ? 0 : v > GK_LANES ? GK_LANES : v);
+                gk_track_sel = (unsigned)(v < 0 ? 0 : v > 1 ? 1 : v);
             }
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_track_edit(gk_track_sel, k, e[2 + k]);
             goto controls_done;
