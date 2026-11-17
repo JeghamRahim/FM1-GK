@@ -1185,9 +1185,12 @@ static void sound_restore(void)
     } else for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_apply(f);
     map_lanes();
 }
-void gk_enter(void)
+/* GK's hold on the FM1: bass on track 1, drums on track 8, tracks 2-7 Off,
+ * and GK's own kit, bass and FX. Also redone after a project or preset load,
+ * which would otherwise put its own sounds (a chip synth, say) on GK's tracks. */
+static uint32_t project_seen;
+static void takeover(void)
 {
-    if (active) return;
     unsigned bass = groove_source_type(GK_BASS_TRACK);
     if (bass == GROOVE_808 || bass == GROOVE_SAMPLE) (void)groove_source_set(GK_BASS_TRACK, GROOVE_303);
     if (!groove_pad_count(GK_DRUM_TRACK)) (void)groove_source_set(GK_DRUM_TRACK, GROOVE_808);
@@ -1204,6 +1207,12 @@ void gk_enter(void)
     }
     sound_restore();
     memset(engine_id, 255, sizeof engine_id);
+    project_seen = groove_project_revision();
+}
+void gk_enter(void)
+{
+    if (active) return;
+    takeover();
     struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
     if (!v.playing) {
         cur_scene = scene; cur_slot = active_var; cur_len = (uint8_t)length_of(scene, active_var);
@@ -1222,6 +1231,8 @@ void gk_poll(uint32_t now)
     }
     gk_master_poll();
     if (!active) return;
+    /* A project or preset was loaded on the official pages: take tracks 1 and 8 back. */
+    if (groove_project_revision() != project_seen) takeover();
     /* A new sample bank arrived (or was erased): choose sampler or 808 again. */
     static unsigned bank_seen = ~0U;
     unsigned bank = groove_samples_status() == 2 ? groove_samples_size() ^ bank_kit() << 24 : 0U;
@@ -1234,6 +1245,7 @@ void gk_poll(uint32_t now)
         if (sound_pending & 3U) sound_pending |= 4U << GK_FX_DRIVE;
         for (unsigned f = 0; f < GK_FX_PAGES; ++f) if (sound_pending & (4U << f)) fx_apply(f);
         sound_pending = 0;
+        project_seen = groove_project_revision();   /* GK's own sound changes are not a project load */
     }
     struct groove_view v;
     groove_get_view(GK_DRUM_TRACK, 0, &v);
@@ -1400,6 +1412,12 @@ __attribute__((export_name("sim_gk_tone_edit"))) unsigned sim_gk_tone_edit(unsig
     return v[i] | (unsigned)(r & 255) << 8;
 }
 /* Track roles, 2 bits per track (0 normal, 1 play, 2 off). */
+/* Drum source | bass source<<8 | project revision (low 16 bits)<<16. */
+__attribute__((export_name("sim_gk_sources"))) uint32_t sim_gk_sources(void)
+{
+    return groove_source_type(GK_DRUM_TRACK) | (uint32_t)groove_source_type(GK_BASS_TRACK) << 8 |
+           (groove_project_revision() & 0xffffU) << 16;
+}
 __attribute__((export_name("sim_gk_roles"))) uint32_t sim_gk_roles(void)
 {
     uint32_t r = 0;
