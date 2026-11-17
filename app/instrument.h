@@ -351,6 +351,7 @@ const char *groove_samples_name(unsigned pad);
 /* Groove Keystone banks (version 2) hold 4 groups of 8 pads; one is bound. */
 unsigned groove_samples_groups(void);                  /* 0 not ready, 1 (version 1) or 4 */
 const char *groove_samples_group_name(unsigned group); /* its first pad's name, or NULL */
+int groove_samples_entry(unsigned index, const uint8_t **data, uint32_t *bytes, uint32_t *frames);
 int groove_samples_group(unsigned group);              /* bind that group to pads 1-8 */
 int groove_samples_begin(unsigned bytes);
 int groove_samples_write(unsigned offset, const uint8_t *data, unsigned bytes);

@@ -4,6 +4,7 @@
 #include "internal.h"
 #include "sampledrum.h"
 #include "fm1_sea.h"
+#include "gke.h"
 #include "fm1_engine_control.h"
 #include "audio_output.h"
 #include "fm1_audio_io.h"
@@ -358,7 +359,7 @@ EXPORT("sim_render") const float *sim_render(void)
     while (midi_read != midi_write) {
         send(midi[midi_read].data, midi[midi_read].count); midi_read = (midi_read + 1) % MIDI_QUEUE;
     }
-    (void)fm1_engine_render(previous, FM1_BLOCK_FRAMES);
+    gke_render(previous);   /* Groove Keystone engine, as on the FM1 */
     fm1_output_mix(previous);
     frames += FM1_BLOCK_FRAMES; uint32_t next = (uint32_t)(frames * 1000U / 44100U);
     unsigned poll = now_ms / 10U != next / 10U; now_ms = next;

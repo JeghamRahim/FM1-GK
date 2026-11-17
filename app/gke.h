@@ -78,6 +78,17 @@ void gke_bass_load(struct gke_sound *s, unsigned preset);   /* setBassPreset */
 void gke_kit_load(struct gke_sound *s, unsigned kit);       /* setKit: lanes get the kit's sounds */
 void gke_fx_load(struct gke_sound *s, unsigned fx, unsigned preset);
 
+/* Every setting, in one fixed order: the full-settings SysEx (0B/0D) and
+ * song images carry them as int32 = value x scale. The web app builds the
+ * same list (gkFields in groove-keystone.html). Kit and bass preset travel
+ * apart: the kit as its web-app number. */
+enum { GKE_FIELD_FLOAT, GKE_FIELD_U8, GKE_FIELD_I8 };
+struct gke_field { void *p; uint8_t kind; int32_t scale; float lo, hi; };
+typedef void (*gke_field_fn)(void *ctx, const struct gke_field *f);
+unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx);   /* returns the count */
+int32_t gke_field_get(const struct gke_field *f);
+void gke_field_set(const struct gke_field *f, int32_t v);               /* clamped to lo..hi */
+
 /* Control task. */
 void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS]);
 void gke_publish(const struct gke_sound *s);    /* new settings to the audio */

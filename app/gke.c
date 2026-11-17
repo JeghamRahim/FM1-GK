@@ -257,6 +257,74 @@ void gke_defaults(struct gke_sound *s)
     s->fx[0].ir = GKE_IR_HALL; s->fx[0].pd = 0.015f; s->fx[1].tone = 4500;
 }
 
+/* ------------------------------------------------------ settings list */
+unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx)
+{
+    unsigned n = 0;
+    struct gke_field f;
+#define FV(x, k, l, h) (f = (struct gke_field){&(x), GKE_FIELD_FLOAT, (k), (l), (h)}, fn(ctx, &f), ++n)
+#define FB(x, h) (f = (struct gke_field){&(x), GKE_FIELD_U8, 1, 0, (h)}, fn(ctx, &f), ++n)
+#define FI(x, l, h) (f = (struct gke_field){&(x), GKE_FIELD_I8, 1, (l), (h)}, fn(ctx, &f), ++n)
+#define COMP(c) (FB((c).on, 1), FV((c).th, 1000, -60, 0), FV((c).ra, 1000, 1, 20), FV((c).at, 100000, 0.0001f, 1), FV((c).re, 100000, 0.001f, 3))
+    FV(s->bpm, 100, 40, 240); FV(s->swing, 10000, 0, 0.75f); FV(s->master, 10000, 0, 1); FV(s->gate, 10000, 0.05f, 1);
+    for (unsigned t = 0; t < 2; ++t) {
+        struct gke_track *k = t ? &s->bass : &s->drums;
+        FV(k->level, 10000, 0, 1); FV(k->pan, 10000, -1, 1);
+        for (unsigned b = 0; b < GKE_EQ_BANDS; ++b) {
+            FV(k->eq[b].f, 10, 20, 20000); FV(k->eq[b].g, 1000, -15, 15); FV(k->eq[b].q, 1000, 0.1f, 10); FB(k->eq[b].slope24, 1);
+        }
+        COMP(k->comp);
+        FB(k->lfo.shape, 3); FB(k->lfo.dest, 3); FV(k->lfo.rate, 10000, 0.01f, 20); FV(k->lfo.depth, 10000, 0, 1);
+    }
+    for (unsigned i = 0; i < 4; ++i) FV(s->bsend[i], 10000, 0, 1);
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        struct gke_lane *L = &s->lane[l];
+        FB(L->snd, 15); FV(L->level, 10000, 0, 1); FV(L->pan, 10000, -1, 1);
+        for (unsigned i = 0; i < 4; ++i) FV(L->send[i], 10000, 0, 1);
+        FV(L->a, 10000, 0, 1); FV(L->d, 10000, 0.02f, 1); FV(L->p, 1000, -12, 12); FV(L->t, 10000, 0, 1);
+        COMP(L->comp);
+    }
+    struct gke_synth *y = &s->synth;
+    FB(y->type, GKE_GTR); FB(y->w1, GKE_WAVE_NOISE); FB(y->w2, GKE_WAVE_NOISE); FB(y->subw, GKE_WAVE_NOISE); FB(y->wave, GKE_WAVE_NOISE);
+    FI(y->o1oct, -2, 2); FI(y->o2oct, -2, 2); FI(y->o2semi, -12, 12); FI(y->suboct, -2, -1);
+    FV(y->l1, 10000, 0, 1); FV(y->l2, 10000, 0, 1); FV(y->det, 1000, -50, 50); FV(y->sub, 10000, 0, 1); FV(y->noise, 10000, 0, 1);
+    FV(y->cut, 10, 20, 20000); FV(y->res, 10000, 0, 1); FV(y->env, 10, 0, 10000); FV(y->fdec, 10000, 0.005f, 5);
+    FV(y->glide, 10000, 0, 1); FV(y->drive, 10000, 0, 1); FV(y->pw1, 10000, 0.01f, 0.99f); FV(y->pw2, 10000, 0.01f, 0.99f);
+    FV(y->pwmrate, 10000, 0.01f, 20); FV(y->pwmdepth, 10000, 0, 1);
+    FV(y->envmod, 10, 0, 10000); FV(y->decay, 10000, 0.01f, 5); FV(y->accent, 10000, 0, 1);
+    FV(y->ratio, 10000, 0, 16); FV(y->index, 10000, 0, 20); FV(y->mdec, 10000, 0.005f, 5); FV(y->msus, 10000, 0, 1);
+    FV(y->tone, 10, 20, 20000);
+    FV(s->benv.a, 100000, 0, 5); FV(s->benv.d, 100000, 0, 5); FV(s->benv.s, 100000, 0, 1); FV(s->benv.r, 100000, 0, 5);
+    for (unsigned i = 0; i < GKE_FX; ++i) {
+        struct gke_fx *x = &s->fx[i];
+        FB(x->on, 1); FB(x->ir, GKE_IR_GATE); FB(x->preset, 255);
+        /* The web app's knobs: delay TIME is a DIVS index, chorus RATE 0.05..5 Hz, the rest 0..1. */
+        for (unsigned k = 0; k < 3; ++k)
+            FV(x->p[k], 10000, 0, !k && i == GKE_FX_DELAY ? (float)(GKE_DIVS - 1) : !k && i == GKE_FX_CHORUS ? 5 : 1);
+        FV(x->pd, 100000, 0, 1); FV(x->tone, 10, 20, 20000);
+    }
+#undef COMP
+#undef FI
+#undef FB
+#undef FV
+    return n;
+}
+int32_t gke_field_get(const struct gke_field *f)
+{
+    if (f->kind == GKE_FIELD_U8) return *(const uint8_t *)f->p;
+    if (f->kind == GKE_FIELD_I8) return *(const int8_t *)f->p;
+    float x = *(const float *)f->p * (float)f->scale;
+    return (int32_t)(x + (x < 0 ? -0.5f : 0.5f));
+}
+void gke_field_set(const struct gke_field *f, int32_t v)
+{
+    float x = (float)v / (float)f->scale;
+    x = x < f->lo ? f->lo : x > f->hi ? f->hi : x;
+    if (f->kind == GKE_FIELD_U8) *(uint8_t *)f->p = (uint8_t)x;
+    else if (f->kind == GKE_FIELD_I8) *(int8_t *)f->p = (int8_t)x;
+    else *(float *)f->p = x;
+}
+
 /* ------------------------------------------------------- drum synthesis
  * The 808/909 engine kits (renderEngine) are played live: each role is a
  * recipe of the web app's building blocks (sine, metal, noise, clap,

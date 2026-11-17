@@ -175,6 +175,18 @@ const char *groove_samples_group_name(unsigned g)
     const struct sample_entry *s = &header.entry[g * SAMPLE_DRUM_PADS];
     return s->frames ? s->name : NULL;
 }
+/* Groove Keystone engine: one bound entry (group x 8 + pad) as mapped Flash. 0 ok. */
+int groove_samples_entry(unsigned index, const uint8_t **data, uint32_t *bytes, uint32_t *frames)
+{
+    *data = NULL; *bytes = *frames = 0;
+    if (state != 2 || index >= entries()) return -1;
+    const struct sample_entry *s = &header.entry[index];
+    if (!s->frames) return -1;
+    const uint8_t *mapped = fm1_flash_map(GROOVE_SAMPLE_OFFSET, total);
+    if (!mapped) return -1;
+    *data = mapped + s->offset; *bytes = s->bytes; *frames = s->frames;
+    return 0;
+}
 int groove_samples_group(unsigned g)
 {
     if (g >= groove_samples_groups()) return GROOVE_PROJECT_INVALID;

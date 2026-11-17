@@ -1678,18 +1678,20 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_fx_page) {
         /* FX page: name, preset, four knobs. */
-        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "MASTER EQ", "EQ FREQ", "MASTER COMP"};
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ", "EQ FREQ", "COMP"};
         unsigned fx = gk_fx_order[gk_fx_page - 1U], preset = gk_fx_preset(fx);
         unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
         if (reduction > 20U) reduction = 20U;
         struct gk_fx_view view; gk_fx_view(fx, &view);
-        uint32_t sig = signature(fx * 977U + preset + reduction * 31U, view.value, sizeof view.value);
+        const char *target = gk_fx_target_name(fx);
+        uint32_t sig = signature(fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
         if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
-        char title[20] = "FX 1/7 "; title[3] = (char)('0' + gk_fx_page);
+        char title[32] = "FX 1/7 "; title[3] = (char)('0' + gk_fx_page);
         strcat(title, names[fx]);
+        if (target[0]) { strcat(title, " "); strcat(title, target); }
         text(8, 88, title, 2, TEXT, BACK);
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
         if (fx == GK_FX_COMP) {
@@ -1700,7 +1702,7 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
             paint_fill(64, 133, 168, 6, PANEL);
             if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
-        } else text(8, 132, "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
+        } else text(8, 132, fx >= GK_FX_EQ ? "SELECT: TRACK   PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
         for (unsigned k = 0; k < 4; ++k) {
             unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
             paint_fill(x, y, 114, 38, PANEL);
@@ -2173,14 +2175,20 @@ static void toggle_step(unsigned step)
     step_follow = 0;
     if (page != TONE_EDIT && groove_pad_count(track)) drum_parts[track] = (uint8_t)drum;
 }
-/* Groove Keystone owns tracks 1 (bass) and 8 (drums): their step editor is
- * the GK SEQ page (drum grid / bass piano roll), not the official pad tiles,
- * and their effects are the GK FX pages (GK sets the FX engines itself). */
+/* Groove Keystone is the whole instrument: every page the framework would
+ * open (a preset load, emergency stop, the workbench's shortcuts) becomes a
+ * GK page. The step editor is the GK SEQ page, effects the GK FX pages,
+ * everything else the pads. */
 static void gk_steps_redirect(void)
 {
-    if (track != GK_DRUM_TRACK && track != GK_BASS_TRACK) return;
-    unsigned fx = page == EFFECTS;
-    if (!fx && (page != STEPS || seq_page != 0)) return;
+    if (page == GK_PERF || page == STARTUP) return;
+    unsigned fx = page == EFFECTS, seq = page == STEPS || page == STEP_EDIT || page == RHYTHM;
+    if (!fx && !seq) {
+        page = GK_PERF; gk_fx_page = gk_seq_page = gk_song_page = gk_seq_curmode = 0;
+        memset(cache->tile_cache, 0xff, sizeof cache->tile_cache);
+        cache->hint_cache = ~0U; cache->middle_cache = ~0U; cache->shown_page = ~0U; cache->header_cache = ~0U;
+        return;
+    }
     struct gk_status st; gk_status_read(&st);
     if (!st.active) { gk_enter(); gk_status_read(&st); }
     if (fx) {
@@ -2424,8 +2432,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             goto controls_done;
         }
         if ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME)) {
-            page = OVERVIEW;  /* the official FM1 pages: sounds, mixer, effects */
-            gk_home_used = 1;
+            gk_home_used = 1;   /* GK is the whole instrument: no M-VAVE pages behind it */
             goto controls_done;
         }
         if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
@@ -2580,14 +2587,15 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (gk_fx_page) {
             /* FX page: PRESETS = FX preset, K1-K4 = that page's settings. */
             unsigned fx = gk_fx_order[gk_fx_page - 1U];
+            if (e[0]) gk_fx_target_step(fx, e[0]);                          /* SELECT: drums, bass or a lane */
             if (e[6]) gk_fx_preset_step(fx, e[6]);
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
             goto controls_done;
         }
         if (e[6]) gk_sound_step(0, e[6]);                                   /* PRESETS: bass preset */
-        if (e[2]) groove_control_edit(GK_DRUM_TRACK, 0, e[2], 0);           /* K1: drum level */
-        if (e[3]) groove_control_edit(GK_BASS_TRACK, 0, e[3], 0);           /* K2: bass level */
-        if (e[4]) groove_control_edit(GK_BASS_TRACK, 0, 0, e[4]);           /* K3: bass cutoff */
+        if (e[2]) gk_track_knob(0, e[2]);                                   /* K1: drum level */
+        if (e[3]) gk_track_knob(1, e[3]);                                   /* K2: bass level */
+        if (e[4]) gk_track_knob(2, e[4]);                                   /* K3: bass cutoff */
         if (e[5]) gk_swing_edit(e[5]);                                      /* K4: swing */
         goto controls_done;
     }
@@ -3276,7 +3284,7 @@ void groove_screen_control(void)
     struct fm1_controls controls;
     fm1_controls_read(&controls);
     uint32_t now = fm1_millis(), key_down = controls.keys & ~previous_keys;
-    if (page == GK_PERF && !boot_active) gk_enter();
+    if (!boot_active) { gk_steps_redirect(); gk_enter(); }
     gk_poll(now);
     unsigned master_changed = groove_master_update(controls.knob);
     if (master_changed && (!notice || notice == master_notice || (int32_t)(now - notice_until) >= 0)) {

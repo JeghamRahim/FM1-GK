@@ -82,17 +82,17 @@ int gk_play_toggle(void);
 /* LED bits for the 16 white keys (bit = pad index). */
 uint32_t gk_pad_leds(unsigned blink);
 const char *gk_slot_name(unsigned slot);
-/* Sounds rebuilt from the web app on the FM1 engines: 40 bass presets
- * (303, DX7 or pluck) and 10 kits (808 engine). which: 0 bass, 1 kit. */
+/* The web app's sounds, played by the GK engine (gke.h): 40 bass presets
+ * and 6 kits. which: 0 bass, 1 kit. */
 void gk_sound_step(unsigned which, int delta);
 const char *gk_bass_name(unsigned preset);
 const char *gk_kit_name(unsigned kit);
 /* 1 when the chosen kit's samples are in the FM1 sample bank (sampler plays it). */
 unsigned gk_kit_sampled(void);
 unsigned gk_kit_wants_samples(unsigned kit); /* a sampled kit in the web app */
-/* FX: reverb, delay, drive (the FM1's own effects), then the GK master bus:
- * chorus, EQ gains, EQ frequencies, compressor. EQ and EQ FREQ share one
- * preset. (The screen shows CHORUS third, as in the web app.) */
+/* FX pages: the web app's reverb, delay, drive (distortion) and chorus, then
+ * the track EQ (gains, frequencies) and compressors. (The screen shows
+ * CHORUS third, as in the web app.) */
 enum { GK_FX_REVERB, GK_FX_DELAY, GK_FX_DRIVE, GK_FX_ENGINE,
        GK_FX_CHORUS = GK_FX_ENGINE, GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_COMP, GK_FX_PAGES };
 struct gk_fx_view { const char *label[4]; char value[4][8]; };
@@ -101,7 +101,13 @@ unsigned gk_fx_preset(unsigned fx);                 /* GK_NONE = edited / none *
 const char *gk_fx_preset_name(unsigned fx, unsigned preset);
 void gk_fx_knob(unsigned fx, unsigned knob, int delta);
 void gk_fx_view(unsigned fx, struct gk_fx_view *view);
-unsigned gk_comp_reduction(void);                  /* master compressor gain reduction, dB */
+unsigned gk_comp_reduction(void);                  /* compressor gain reduction (drum or bass track), dB */
+/* EQ / EQ FREQ / COMP pages work on a target: drum track, bass track, or (COMP) a drum lane. */
+void gk_fx_target_step(unsigned fx, int delta);
+const char *gk_fx_target_name(unsigned fx);
+/* GK page knobs: 0 drum level, 1 bass level (0..100), 2 bass cutoff (Hz). */
+void gk_track_knob(unsigned which, int delta);
+unsigned gk_track_value(unsigned which);
 /* Song slots: 8 whole songs (patterns, sounds, FX, master bus, name) in Flash.
  * The working song is saved on its own; these are copies, as in the web
  * app's song library. */
