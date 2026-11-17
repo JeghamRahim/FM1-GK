@@ -60,14 +60,18 @@ const char *gk_kit_name(unsigned kit);
 /* 1 when the chosen kit's samples are in the FM1 sample bank (sampler plays it). */
 unsigned gk_kit_sampled(void);
 unsigned gk_kit_wants_samples(unsigned kit); /* a sampled kit in the web app */
-/* FX pages (FX button on the GK page): reverb, delay, drive. */
-enum { GK_FX_REVERB, GK_FX_DELAY, GK_FX_DRIVE, GK_FX_PAGES };
+/* FX pages (FX button on the GK page): reverb, delay, drive (the FM1's own
+ * effects), then the GK master bus: EQ gains, EQ frequencies, compressor.
+ * EQ and EQ FREQ share one preset. */
+enum { GK_FX_REVERB, GK_FX_DELAY, GK_FX_DRIVE, GK_FX_ENGINE,
+       GK_FX_EQ = GK_FX_ENGINE, GK_FX_EQ_FREQ, GK_FX_COMP, GK_FX_PAGES };
 struct gk_fx_view { const char *label[4]; char value[4][8]; };
 void gk_fx_preset_step(unsigned fx, int delta);
 unsigned gk_fx_preset(unsigned fx);                 /* GK_NONE = edited / none */
 const char *gk_fx_preset_name(unsigned fx, unsigned preset);
 void gk_fx_knob(unsigned fx, unsigned knob, int delta);
 void gk_fx_view(unsigned fx, struct gk_fx_view *view);
+unsigned gk_comp_reduction(void);                  /* master compressor gain reduction, dB */
 /* Routing-task hook: copies a GK SysEx frame (F0 7D 44 41 ...). Returns 1 if
  * the frame was GK's (claimed), 0 otherwise. */
 int gk_sysex_receive(const uint8_t *m, size_t n);

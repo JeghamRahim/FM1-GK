@@ -2,6 +2,7 @@
  * Groove Keystone (GK) performance layer. See gk.h. */
 #include "gk.h"
 #include "instrument.h"
+#include "gk_master.h"
 #include <string.h>
 
 #ifdef FM1_HOST_TEST
@@ -285,9 +286,25 @@ void gk_sound_step(unsigned which, int delta)
  * level, per-track sends (0..15), and drive inside the 303 and 808 engines.
  * Presets come from the web app (REVERB, DELAY, DIST); its chorus has no
  * FM1 equivalent. Knob edits go straight to the engine and are saved by GK. */
-static uint8_t fx_preset[GK_FX_PAGES] = {GK_NONE, GK_NONE, GK_NONE};
-static const unsigned fx_count[GK_FX_PAGES] = {GK_REVERBS, GK_DELAYS, GK_DRIVES};
-static const struct gk_fx_preset *const fx_table[GK_FX_PAGES] = {gk_reverbs, gk_delays, gk_drives};
+/* Master bus presets (GK's own: the web app has EQ and compressors per track only). */
+struct gk_eq_preset { const char *name; int8_t db[GK_EQ_BANDS]; uint8_t f[GK_EQ_BANDS]; };
+struct gk_comp_preset { const char *name; int8_t threshold; uint8_t ratio, attack, release; };
+enum { GK_EQ_PRESETS = 9, GK_COMP_PRESETS = 5 };
+/* Frequencies are steps of 1/6 octave: LOW 40 Hz, LO MID 100 Hz, HI MID 1 kHz, HI CUT 2 kHz
+ * at step 0 (step 6 doubles it). HI CUT 20 = off. */
+static const struct gk_eq_preset gk_eqs[GK_EQ_PRESETS] = {
+    {"FLAT", {0, 0, 0, 0}, {6, 12, 8, 20}},        {"WARM", {3, 1, -2, -3}, {6, 9, 8, 20}},
+    {"BRIGHT", {-1, 0, 2, 4}, {6, 12, 12, 20}},    {"LOUD", {4, -2, 1, 3}, {6, 12, 8, 20}},
+    {"MID PUNCH", {0, 2, 3, -1}, {6, 15, 4, 20}},  {"BASS BOOST", {6, -1, 0, 0}, {6, 12, 8, 20}},
+    {"DARK", {1, 0, -2, -5}, {6, 12, 8, 12}},      {"LO-FI", {-6, 2, 3, -6}, {12, 15, 6, 9}},
+    {"TELEPHONE", {-12, 4, 4, -12}, {18, 15, 6, 6}}};
+/* Ratio 0 off, 1..7 = 1.5 2 3 4 6 10 20:1. Attack 0..11 = 0.1 .. 200 ms, release 20 ms .. 1.5 s. */
+static const struct gk_comp_preset gk_comps[GK_COMP_PRESETS] = {
+    {"OFF", -12, 0, 4, 6}, {"GLUE", -10, 2, 7, 6}, {"PUNCH", -14, 4, 6, 3},
+    {"SMASH", -28, 6, 1, 2}, {"LIMIT", -3, 7, 0, 5}};
+static uint8_t fx_preset[GK_FX_PAGES] = {GK_NONE, GK_NONE, GK_NONE, 0, 0, 0};
+static const unsigned fx_count[GK_FX_PAGES] = {GK_REVERBS, GK_DELAYS, GK_DRIVES, GK_EQ_PRESETS, GK_EQ_PRESETS, GK_COMP_PRESETS};
+static const struct gk_fx_preset *const fx_table[GK_FX_ENGINE] = {gk_reverbs, gk_delays, gk_drives};
 /* 808 parts that have Drive / Dist, and where those parameters are. */
 static const uint8_t drum_drive[3][3] = {{0, 5, 6}, {1, 5, 6}, {6, 5, 6}};
 static void effect_set(unsigned parameter, unsigned value)
@@ -326,6 +343,18 @@ static void drive_set(unsigned bass, unsigned type, unsigned drum)
 static void fx_apply(unsigned fx)
 {
     if (fx_preset[fx] >= fx_count[fx]) return;
+    if (fx >= GK_FX_ENGINE) {
+        struct gk_master m; gk_master_get(&m);
+        if (fx == GK_FX_COMP) {
+            const struct gk_comp_preset *c = &gk_comps[fx_preset[fx]];
+            m.threshold = c->threshold; m.ratio = c->ratio; m.attack = c->attack; m.release = c->release;
+        } else {
+            const struct gk_eq_preset *e = &gk_eqs[fx_preset[fx]];
+            memcpy(m.eq_db, e->db, sizeof m.eq_db); memcpy(m.eq_f, e->f, sizeof m.eq_f);
+        }
+        gk_master_set(&m);
+        return;
+    }
     const uint8_t *v = fx_table[fx][fx_preset[fx]].v;
     if (fx == GK_FX_REVERB) { effect_set(0, v[0]); effect_set(3, v[1]); }
     else if (fx == GK_FX_DELAY) { delay_set(v[0]); effect_set(2, v[1]); }
@@ -333,13 +362,16 @@ static void fx_apply(unsigned fx)
 }
 const char *gk_fx_preset_name(unsigned fx, unsigned i)
 {
-    return fx < GK_FX_PAGES && i < fx_count[fx] ? fx_table[fx][i].name : "CUSTOM";
+    if (fx >= GK_FX_PAGES || i >= fx_count[fx]) return "CUSTOM";
+    return fx == GK_FX_COMP ? gk_comps[i].name : fx >= GK_FX_ENGINE ? gk_eqs[i].name : fx_table[fx][i].name;
 }
 unsigned gk_fx_preset(unsigned fx) { return fx < GK_FX_PAGES ? fx_preset[fx] : GK_NONE; }
 static void fx_choose(unsigned fx, unsigned preset, uint32_t now)
 {
     if (fx >= GK_FX_PAGES || preset >= fx_count[fx]) return;
+    if (fx == GK_FX_EQ_FREQ) fx = GK_FX_EQ;             /* one EQ preset for both pages */
     fx_preset[fx] = (uint8_t)preset; sound_pending |= 4U << fx; sound_ms = now; mark_dirty(now);
+    if (fx == GK_FX_EQ) fx_preset[GK_FX_EQ_FREQ] = (uint8_t)preset;
 }
 void gk_fx_preset_step(unsigned fx, int delta)
 {
@@ -348,6 +380,41 @@ void gk_fx_preset_step(unsigned fx, int delta)
     int next = cur >= count ? (delta > 0 ? delta - 1 : count + delta) : cur + delta;
     fx_choose(fx, (unsigned)(next < 0 ? 0 : next >= count ? count - 1 : next), fm1_millis());
 }
+static void put_number(char out[8], int v);
+/* "+3dB", "160Hz", "2.5k", "1.5:1", "0.3ms", "1.5s" */
+static void put_db(char out[8], int v)
+{
+    char *o = out;
+    if (v > 0) *o++ = '+'; else if (v < 0) { *o++ = '-'; v = -v; }
+    put_number(o, v); strcat(out, "dB");
+}
+static void put_tenths(char out[8], unsigned v10, const char *unit)
+{
+    put_number(out, (int)(v10 / 10U));
+    if (v10 % 10U) { size_t n = strlen(out); out[n] = '.'; out[n + 1] = (char)('0' + v10 % 10U); out[n + 2] = 0; }
+    strcat(out, unit);
+}
+static void put_hz(char out[8], unsigned hz)
+{
+    if (hz < 1000) { put_number(out, (int)hz); strcat(out, "Hz"); }
+    else put_tenths(out, (hz + 50U) / 100U, "k");
+}
+static void master_view(unsigned fx, struct gk_fx_view *view)
+{
+    struct gk_master m; gk_master_get(&m);
+    for (unsigned k = 0; k < 4; ++k) {
+        char *o = view->value[k];
+        if (fx == GK_FX_EQ) put_db(o, m.eq_db[k]);
+        else if (fx == GK_FX_EQ_FREQ) {
+            if (k == 3 && m.eq_f[3] >= GK_FREQ_STEPS - 1) strcpy(o, "OFF");
+            else put_hz(o, gk_master_freq_hz(k, m.eq_f[k]));
+        } else if (k == 0) put_db(o, m.threshold);
+        else if (k == 1) { if (!m.ratio) strcpy(o, "OFF"); else { put_tenths(o, gk_master_ratio_x10(m.ratio), ":1"); } }
+        else if (k == 2) put_tenths(o, gk_master_attack_ms10(m.attack), "ms");
+        else { unsigned ms = gk_master_release_ms(m.release); if (ms >= 1000) put_tenths(o, ms / 100U, "s"); else { put_number(o, (int)ms); strcat(o, "ms"); } }
+    }
+}
+unsigned gk_comp_reduction(void) { return gk_master_reduction_db(); }
 static const char *const sync_names[] = {"1/32T", "1/32", "1/16T", "1/16", "1/8T", "1/16D", "1/8", "1/8D", "1/4"};
 static void put_number(char out[8], int v)
 {
@@ -359,12 +426,14 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {
         {"SIZE", "RETURN", "DRUM SEND", "BASS SEND"}, {"TIME", "FEEDBACK", "DRUM SEND", "BASS SEND"},
-        {"BASS DRIVE", "BASS TYPE", "DRUM DRIVE", "DRUM DIST"}};
+        {"BASS DRIVE", "BASS TYPE", "DRUM DRIVE", "DRUM DIST"}, {"LOW", "LO MID", "HI MID", "HIGH"},
+        {"LOW FREQ", "LO MID FREQ", "HI MID FREQ", "HI CUT"}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
     if (fx >= GK_FX_PAGES) return;
+    for (unsigned k = 0; k < 4; ++k) view->label[k] = labels[fx][k];
+    if (fx >= GK_FX_ENGINE) { master_view(fx, view); return; }
     uint8_t e[4]; groove_effects_get(e);
     uint8_t ds[2], bs[2]; groove_sends_get(GK_DRUM_TRACK, ds); groove_sends_get(GK_BASS_TRACK, bs);
-    for (unsigned k = 0; k < 4; ++k) view->label[k] = labels[fx][k];
     if (fx == GK_FX_REVERB) {
         put_number(view->value[0], e[0]); put_number(view->value[1], e[3]);
         put_number(view->value[2], ds[0]); put_number(view->value[3], bs[0]);
@@ -388,6 +457,21 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 void gk_fx_knob(unsigned fx, unsigned knob, int delta)
 {
     if (!delta || fx >= GK_FX_PAGES || knob > 3) return;
+    if (fx >= GK_FX_ENGINE) {
+        struct gk_master m; gk_master_get(&m);
+        if (fx == GK_FX_EQ) m.eq_db[knob] = (int8_t)(m.eq_db[knob] + delta);
+        else if (fx == GK_FX_EQ_FREQ) { int f = m.eq_f[knob] + delta; m.eq_f[knob] = (uint8_t)(f < 0 ? 0 : f); }
+        else if (knob == 0) m.threshold = (int8_t)(m.threshold + delta);
+        else {
+            uint8_t *v = knob == 1 ? &m.ratio : knob == 2 ? &m.attack : &m.release;
+            int x = *v + delta; *v = (uint8_t)(x < 0 ? 0 : x);
+        }
+        gk_master_set(&m);            /* clamps */
+        if (fx == GK_FX_COMP) fx_preset[GK_FX_COMP] = GK_NONE;
+        else fx_preset[GK_FX_EQ] = fx_preset[GK_FX_EQ_FREQ] = GK_NONE;
+        mark_dirty(fm1_millis());
+        return;
+    }
     if (fx == GK_FX_DRIVE) {
         if (knob < 2) { if (bass_has_drive()) groove_tone_edit(GK_BASS_TRACK, 0, 8U + knob, delta); }
         else if (groove_source_type(GK_DRUM_TRACK) == GROOVE_808)
@@ -405,11 +489,13 @@ enum { GK_MAGIC = 0x31534b47U /* "GKS1" */, GK_BANK_BYTES = 2 * 4096 };
 struct gk_record { uint32_t magic, sequence, bytes, crc; };
 /* Saved after the patterns; older records (bytes == sizeof store) have none. */
 struct gk_sound_record {
-    uint8_t bass, kit, fx[GK_FX_PAGES], valid;            /* valid = 1: the snapshot below is set */
+    uint8_t bass, kit, fx[GK_FX_ENGINE], valid;           /* valid = 1: the snapshot below is set */
     uint8_t effects[4], drum_send[2], bass_send[2];
     uint8_t bass_drive, bass_type, drum_drive, drum_dist;
 };
-_Static_assert(sizeof(struct gk_record) + sizeof store + sizeof(struct gk_sound_record) <= GK_BANK_BYTES,
+/* Then the master bus (records without it get FLAT / OFF). */
+struct gk_master_record { struct gk_master m; uint8_t eq, comp, spare[2]; };
+_Static_assert(sizeof(struct gk_record) + sizeof store + sizeof(struct gk_sound_record) + sizeof(struct gk_master_record) <= GK_BANK_BYTES,
                "GK bank fits two sectors");
 static uint32_t saved_sequence, dirty_ms;
 static struct gk_sound_record fx_saved;
@@ -432,23 +518,30 @@ static void storage_load(void)
     for (unsigned b = 0; b < 2; ++b) {
         struct gk_record r;
         uint32_t at = GROOVE_GK_OFFSET + b * GK_BANK_BYTES;
-        unsigned with_sound;
+        unsigned with_sound, with_master;
         if (fm1_flash_read(at, &r, sizeof r) || r.magic != GK_MAGIC) continue;
-        with_sound = r.bytes == sizeof store + sizeof(struct gk_sound_record);
+        with_master = r.bytes == sizeof store + sizeof(struct gk_sound_record) + sizeof(struct gk_master_record);
+        with_sound = with_master || r.bytes == sizeof store + sizeof(struct gk_sound_record);
         if (r.bytes != sizeof store && !with_sound) continue;
+        struct gk_master_record mr; memset(&mr, 0, sizeof mr); gk_master_defaults(&mr.m);
         static struct gk_pattern scratch[GK_SCENES][GK_SLOTS];
         struct gk_sound_record snd; memset(&snd, 0, sizeof snd); snd.bass = snd.kit = GK_NONE;
         memset(snd.fx, GK_NONE, sizeof snd.fx);
         if (fm1_flash_read(at + sizeof r, scratch, sizeof scratch)) continue;
         if (with_sound && fm1_flash_read(at + sizeof r + sizeof scratch, &snd, sizeof snd)) continue;
+        if (with_master && fm1_flash_read(at + sizeof r + sizeof scratch + sizeof snd, &mr, sizeof mr)) continue;
         uint32_t crc = groove_crc32(~0U, scratch, sizeof scratch);
         if (with_sound) crc = groove_crc32(crc, &snd, sizeof snd);
+        if (with_master) crc = groove_crc32(crc, &mr, sizeof mr);
         if (~crc != r.crc) continue;
         if (best >= 0 && r.sequence <= saved_sequence) continue;
         memcpy(store, scratch, sizeof store);
         sound_bass = snd.bass < GK_BASS_PRESETS ? snd.bass : GK_NONE;
         sound_kit = snd.kit < GK_KITS ? snd.kit : GK_NONE;
-        for (unsigned f = 0; f < GK_FX_PAGES; ++f) fx_preset[f] = snd.fx[f] < fx_count[f] ? snd.fx[f] : GK_NONE;
+        for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_preset[f] = snd.fx[f] < fx_count[f] ? snd.fx[f] : GK_NONE;
+        fx_preset[GK_FX_EQ] = fx_preset[GK_FX_EQ_FREQ] = mr.eq < GK_EQ_PRESETS ? mr.eq : GK_NONE;
+        fx_preset[GK_FX_COMP] = mr.comp < GK_COMP_PRESETS ? mr.comp : GK_NONE;
+        gk_master_set(&mr.m);       /* the master bus runs on every page, from boot */
         fx_saved = snd;
         saved_sequence = r.sequence; storage_bank = (uint8_t)b; best = (int)b;
     }
@@ -465,6 +558,8 @@ static void storage_save(void)
     uint32_t at = GROOVE_GK_OFFSET + bank * GK_BANK_BYTES;
     struct gk_sound_record snd; memset(&snd, 0, sizeof snd);
     snd.bass = sound_bass; snd.kit = sound_kit; memcpy(snd.fx, fx_preset, sizeof snd.fx);
+    struct gk_master_record mr; memset(&mr, 0, sizeof mr);
+    gk_master_get(&mr.m); mr.eq = fx_preset[GK_FX_EQ]; mr.comp = fx_preset[GK_FX_COMP];
     if (active) {
         snd.valid = 1;
         groove_effects_get(snd.effects);
@@ -478,12 +573,13 @@ static void storage_save(void)
         snd.drum_dist = v < 0 ? 255 : (uint8_t)v;
     } else snd = fx_saved, snd.bass = sound_bass, snd.kit = sound_kit, memcpy(snd.fx, fx_preset, sizeof snd.fx);
     fx_saved = snd;
-    struct gk_record rec = {GK_MAGIC, saved_sequence + 1U, sizeof store + sizeof snd,
-                            ~groove_crc32(groove_crc32(~0U, store, sizeof store), &snd, sizeof snd)};
+    struct gk_record rec = {GK_MAGIC, saved_sequence + 1U, sizeof store + sizeof snd + sizeof mr,
+                            ~groove_crc32(groove_crc32(groove_crc32(~0U, store, sizeof store), &snd, sizeof snd), &mr, sizeof mr)};
     r = fm1_flash_erase(at);
     if (!r) r = fm1_flash_erase(at + 4096);
     if (!r) r = fm1_flash_write(at + sizeof rec, store, sizeof store);
     if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store, &snd, sizeof snd);
+    if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store + sizeof snd, &mr, sizeof mr);
     if (!r) r = fm1_flash_write(at, &rec, sizeof rec); /* header last = commit */
     if (r) { storage_state = (int8_t)r; return; }
     saved_sequence = rec.sequence; storage_bank = (uint8_t)bank; dirty = 0;
@@ -640,11 +736,11 @@ static void sysex_poll(void)
         /* Optional: reverb, delay and drive presets (127 = unchanged). */
         unsigned bass = body[1], kit = body[2];
         unsigned bad = (bass != 127 && bass >= GK_BASS_PRESETS) || (kit != 127 && kit >= GK_KITS);
-        for (unsigned f = 0; f < GK_FX_PAGES && 3 + f < count; ++f)
+        for (unsigned f = 0; f < GK_FX_ENGINE && 3 + f < count; ++f)
             if (body[3 + f] != 127 && body[3 + f] >= fx_count[f]) bad = 1;
         if (!bad) {
             sound_choose(bass == 127 ? GK_NONE : bass, kit == 127 ? GK_NONE : kit, fm1_millis());
-            for (unsigned f = 0; f < GK_FX_PAGES && 3 + f < count; ++f)
+            for (unsigned f = 0; f < GK_FX_ENGINE && 3 + f < count; ++f)
                 if (body[3 + f] != 127) fx_choose(f, body[3 + f], fm1_millis());
             /* Optional: drum reverb, drum delay, bass reverb, bass delay sends (0..15). */
             for (unsigned i = 0; i < 4 && 6 + i < count; ++i)
@@ -715,7 +811,7 @@ void gk_enter(void)
                 tone_set(GK_DRUM_TRACK, drum_drive[i][0], drum_drive[i][1], f->drum_drive);
                 tone_set(GK_DRUM_TRACK, drum_drive[i][0], drum_drive[i][2], f->drum_dist);
             }
-    } else for (unsigned f = 0; f < GK_FX_PAGES; ++f) fx_apply(f);
+    } else for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_apply(f);
     map_lanes();
     memset(engine_id, 255, sizeof engine_id);
     struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
@@ -728,6 +824,7 @@ void gk_enter(void)
 void gk_poll(uint32_t now)
 {
     sysex_poll();
+    gk_master_poll();
     if (!active) return;
     /* A new sample bank arrived (or was erased): choose sampler or 808 again. */
     static unsigned bank_seen = ~0U;
@@ -918,6 +1015,15 @@ __attribute__((export_name("sim_gk_tones"))) const char *sim_gk_tones(unsigned t
             if (q->names) k = put_s(put_s(k, " "), q->names[0]);
             k = put_s(k, "|");
         }
+    return sim_text;
+}
+/* "PRESET|v0|v1|v2|v3|GR" for an FX page. */
+__attribute__((export_name("sim_gk_fx"))) const char *sim_gk_fx(unsigned fx)
+{
+    struct gk_fx_view view; gk_fx_view(fx, &view);
+    size_t k = put_s(0, gk_fx_preset_name(fx, gk_fx_preset(fx)));
+    for (unsigned i = 0; i < 4; ++i) k = put_s(put_s(k, "|"), view.value[i]);
+    k = put_u(put_s(k, "|"), gk_comp_reduction());
     return sim_text;
 }
 #endif

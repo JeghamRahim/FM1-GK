@@ -1462,19 +1462,29 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_fx_page) {
         /* FX page: name, preset, four knobs. */
-        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE"};
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "MASTER EQ", "EQ FREQ", "MASTER COMP"};
         unsigned fx = gk_fx_page - 1U, preset = gk_fx_preset(fx);
+        unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
+        if (reduction > 20U) reduction = 20U;
         struct gk_fx_view view; gk_fx_view(fx, &view);
-        uint32_t sig = signature(fx * 977U + preset, view.value, sizeof view.value);
+        uint32_t sig = signature(fx * 977U + preset + reduction * 31U, view.value, sizeof view.value);
         if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
-        char title[16] = "FX 1/3 "; title[3] = (char)('1' + fx);
+        char title[20] = "FX 1/6 "; title[3] = (char)('1' + fx);
         strcat(title, names[fx]);
         text(8, 88, title, 2, TEXT, BACK);
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
-        text(8, 132, "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
+        if (fx == GK_FX_COMP) {
+            /* Gain reduction meter, 0..20 dB. */
+            char gr[12] = "GR -"; size_t n = 4;
+            if (reduction >= 10U) gr[n++] = (char)('0' + reduction / 10U);
+            gr[n++] = (char)('0' + reduction % 10U); memcpy(gr + n, "dB", 3);
+            text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
+            paint_fill(64, 133, 168, 6, PANEL);
+            if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
+        } else text(8, 132, "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
         for (unsigned k = 0; k < 4; ++k) {
             unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
             paint_fill(x, y, 114, 38, PANEL);
