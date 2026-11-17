@@ -192,6 +192,7 @@ static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the 
 /* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
 /* HOME cycles the pads (0), TRACKS (1), the drum kit list (2), the bass preset list (3). */
 static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* SEQ: last drum lane */
+static unsigned gk_sends_page, gk_sends_row;   /* ARP: SENDS 1-4 (reverb delay chorus dist), the sound chosen */
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
 static uint32_t gk_hit_ms[2];
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
@@ -1330,7 +1331,7 @@ static void leds(const struct groove_view *v, unsigned visible)
         | ((gk_seq_lit ? gk_seq_keys + 1U < gk_seq_windows(gk_seq_p) : step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
         | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS || (visible == GK_PERF && gk_fx_page)) << FX)
         | ((visible == GK_PERF && gk_song_page) << SAVE)
-        | ((groove_arp_enabled(track) != 0) << ARP)
+        | ((visible == GK_PERF ? gk_sends_page != 0 : groove_arp_enabled(track) != 0) << ARP)
         | (((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) || (visible == GK_PERF && gk_seq_page && gk_seq_curmode)) << SCL)
         | ((visible == STEPS || visible == ACTIONS || visible == STEP_EDIT || visible == RHYTHM || (visible == GK_PERF && gk_seq_page)) << SEQ)
         | ((writing != 0) << REC)
@@ -1643,6 +1644,47 @@ static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, un
         text(4, 231, "OCT/ALGO/PRESETS CHOOSE  HOME NEXT", 1, DIM, BACK);
     }
 }
+/* SENDS pages (ARP): every sound's send to one FX slot, and its return. */
+static __attribute__((noinline)) void gk_sends_draw(void)
+{
+    static const char *const names[4] = {"REVERB", "DELAY", "CHORUS", "DIST"};
+    unsigned fx = gk_sends_page - 1U;
+    int ret = gk_return_value(fx);
+    if (!(paint_rendering && (paint_top >= 104 || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != (0x5e00U | fx)) {
+        cache->title_cache = 0x5e00U | fx;
+        paint_fill(0, 84, 240, 20, BACK);
+        char t[24] = ""; strcat(t, names[fx]); strcat(t, " SENDS");
+        text(8, 86, t, 2, TEXT, BACK);
+        char pg[4] = {(char)('1' + fx), '/', '4', 0};
+        text(214, 90, pg, 1, DIM, BACK);
+    }
+    for (unsigned r = 0; r <= GK_LANES; ++r) {
+        unsigned y = 106 + r * 13U;
+        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 13 <= paint_top)) continue;
+        const char *name = gk_mod_target_name(GK_MOD_ENV, r);
+        int v = gk_send_value(fx, r);
+        unsigned sel = r == gk_sends_row;
+        uint32_t sig = ((uint32_t)v | (uint32_t)sel << 8 | fx << 9) * 31U + (uint32_t)(uintptr_t)name;
+        if (sig == cache->tile_cache[r]) continue;
+        cache->tile_cache[r] = sig;
+        uint16_t bg = sel ? PANEL : BACK;
+        paint_fill(0, y, 240, 13, bg);
+        char line[16] = {(char)(r < GK_LANES ? '1' + r : 'B'), ' ', 0};
+        strncat(line, name, 11);
+        text(6, y + 3, line, 1, sel ? AMBER : TEXT, bg);
+        paint_fill(92, y + 4, 108, 5, sel ? BACK : PANEL);
+        paint_fill(92, y + 4, (unsigned)(v < 0 ? 0 : v > 100 ? 100 : v) * 108U / 100U, 5, colors[fx]);
+        char n[6]; gk_int(n, v);
+        text(208, y + 3, n, 1, v ? TEXT : DIM, bg);
+    }
+    if (cache->hint_cache != (0x5e100U | (uint32_t)(ret + 1) << 2 | fx)) {
+        cache->hint_cache = 0x5e100U | (uint32_t)(ret + 1) << 2 | fx;
+        paint_fill(0, 229, 240, 11, BACK);
+        char h[44] = "OCT SOUND K1 SEND K4 RETURN ", n[6];
+        if (ret < 0) strcat(h, "OFF"); else { gk_int(n, ret); strcat(h, n); strcat(h, "%"); }
+        text(4, 231, h, 1, DIM, BACK);
+    }
+}
 static __attribute__((noinline)) void gk_draw(void)
 {
     struct gk_status s;
@@ -1798,6 +1840,7 @@ static __attribute__((noinline)) void gk_draw(void)
         text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
         return;
     }
+    if (gk_sends_page) { gk_sends_draw(); return; }
     if (gk_mod_page) {
         /* ENV / LFO page: target, four knobs (as the FX pages). */
         unsigned pg = gk_mod_page, tg = gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_target[pg] : 0U;
@@ -2492,7 +2535,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* SAVE: open the SONG page; on it, save to the chosen slot. */
             if (!gk_song_page) {
                 if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
-                gk_song_page = 1; gk_fx_page = gk_seq_page = gk_seq_curmode = gk_track_page = gk_mod_page = 0; gk_song_confirm = 0;
+                gk_song_page = 1; gk_fx_page = gk_seq_page = gk_seq_curmode = gk_track_page = gk_mod_page = gk_sends_page = 0; gk_song_confirm = 0;
                 gk_song_sel = gk_song_slot() < GK_SONGS ? gk_song_slot() : 0;
             } else if (gk_song_slot_name(gk_song_sel) && gk_song_sel != gk_song_slot() &&
                        !(gk_song_confirm == 1 && now - gk_song_confirm_ms < 3000U)) {
@@ -2531,7 +2574,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 else gk_seq_row = gk_seq_drum_row < GK_LANES ? gk_seq_drum_row : 0;
                 gk_seq_keys = 0; gk_seq_cursor = -1;
             } else {
-                gk_seq_page = 1; gk_fx_page = gk_song_page = gk_track_page = gk_mod_page = 0;
+                gk_seq_page = 1; gk_fx_page = gk_song_page = gk_track_page = gk_mod_page = gk_sends_page = 0;
                 struct gk_status st; gk_status_read(&st);
                 if (st.slot < GK_SLOTS && st.scene < GK_SCENES) gk_seq_sel = st.scene * GK_SLOTS + st.slot;
                 gk_seq_keys = 0; gk_seq_cursor = -1;
@@ -2541,11 +2584,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             seq_down = 0;
             goto controls_done;
         }
-        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page || gk_seq_page || gk_mod_page))) {
+        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page || gk_seq_page || gk_mod_page || gk_sends_page))) {
             /* FX: REVERB > DELAY > CHORUS > DRIVE > EQ > EQ FREQ > COMP > pads. HOME on an FX or SONG page: pads. */
             gk_fx_page = (pressed & BUTTON(FX)) ? (gk_song_page ? 1U : (gk_fx_page + 1U) % (GK_FX_PAGES + 1U)) : 0;
             if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
-            gk_song_page = gk_seq_page = gk_seq_curmode = 0; gk_track_page = gk_mod_page = 0;
+            gk_song_page = gk_seq_page = gk_seq_curmode = 0; gk_track_page = gk_mod_page = gk_sends_page = 0;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
             gk_home_used = 1;
             goto controls_done;
@@ -2563,8 +2606,17 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* ENV / LFO: their page (the SEQ page uses them to choose the slot). Again: the pads. */
             unsigned want = (pressed & BUTTON(ENV)) ? GK_MOD_ENV : GK_MOD_LFO;
             gk_mod_page = gk_mod_page == want ? 0U : want;
-            gk_fx_page = gk_song_page = gk_track_page = 0;
+            gk_fx_page = gk_song_page = gk_track_page = gk_sends_page = 0;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
+            goto controls_done;
+        }
+        if (pressed & BUTTON(ARP)) {
+            /* ARP: SENDS 1/4 REVERB > 2/4 DELAY > 3/4 CHORUS > 4/4 DIST > the pads. */
+            gk_sends_page = gk_sends_page ? (gk_sends_page + 1U) % 5U : 1U;
+            if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
+            gk_fx_page = gk_song_page = gk_track_page = gk_mod_page = gk_seq_page = gk_seq_curmode = 0;
+            memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
+            cache->title_cache = ~0U;
             goto controls_done;
         }
         if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
@@ -2734,6 +2786,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 gk_song_sel = (unsigned)(v < 0 ? 0 : v >= GK_SONGS ? GK_SONGS - 1 : v);
                 gk_song_confirm = 0; cache->hint_cache = ~0U;
             }
+            goto controls_done;
+        }
+        if (gk_sends_page) {
+            /* SENDS page: OCT chooses the sound, K1 its send, K4 the FX return. */
+            if (oct_step) { int v = (int)gk_sends_row + oct_step; gk_sends_row = (unsigned)(v < 0 ? 0 : v > GK_LANES ? GK_LANES : v); }
+            if (e[2]) gk_send_edit(gk_sends_page - 1U, gk_sends_row, e[2]);
+            if (e[5]) gk_return_edit(gk_sends_page - 1U, e[5]);
             goto controls_done;
         }
         if (gk_mod_page) {

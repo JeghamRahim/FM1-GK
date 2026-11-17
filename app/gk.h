@@ -109,7 +109,12 @@ enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
 unsigned gk_mod_targets(unsigned page);
 const char *gk_mod_target_name(unsigned page, unsigned target);
 void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
-void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);                  /* compressor gain reduction (drum or bass track), dB */
+void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);
+/* SENDS pages (ARP): fx 0 reverb, 1 delay, 2 chorus, 3 dist; row 0-7 a drum lane, 8 the bass. Percent. */
+int gk_send_value(unsigned fx, unsigned row);
+void gk_send_edit(unsigned fx, unsigned row, int delta);
+int gk_return_value(unsigned fx);            /* -1 = the FX is off */
+void gk_return_edit(unsigned fx, int delta); /* also turns the FX on */                  /* compressor gain reduction (drum or bass track), dB */
 /* EQ / EQ FREQ / COMP pages work on a target: drum track, bass track, or (COMP) a drum lane. */
 void gk_fx_target_step(unsigned fx, int delta);
 const char *gk_fx_target_name(unsigned fx);

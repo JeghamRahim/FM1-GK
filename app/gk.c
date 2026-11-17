@@ -509,6 +509,30 @@ void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
     }
     sound_publish(); mark_dirty(fm1_millis());
 }
+/* ------------------------------------------------------- SENDS pages (ARP)
+ * Each sound's send to one FX slot (gke order: reverb, delay, chorus, dist):
+ * rows 0-7 the drum lanes, row 8 the bass; and that slot's return. */
+int gk_send_value(unsigned fx, unsigned row)
+{
+    if (fx >= GKE_FX || row > GK_LANES) return 0;
+    return pct(row < GK_LANES ? snd.lane[row].send[fx] : snd.bsend[fx]);
+}
+void gk_send_edit(unsigned fx, unsigned row, int delta)
+{
+    if (!delta || fx >= GKE_FX || row > GK_LANES) return;
+    float *x = row < GK_LANES ? &snd.lane[row].send[fx] : &snd.bsend[fx];
+    *x = lin_step(*x, delta, 0.01f, 0, 1);
+    sound_publish(); mark_dirty(fm1_millis());
+}
+int gk_return_value(unsigned fx) { return fx < GKE_FX && snd.fx[fx].on ? pct(snd.fx[fx].p[2]) : -1; }
+void gk_return_edit(unsigned fx, int delta)
+{
+    if (!delta || fx >= GKE_FX) return;
+    struct gke_fx *f = &snd.fx[fx];
+    f->p[2] = lin_step(f->on ? f->p[2] : 0, delta, 0.01f, 0, 1);
+    f->on = 1; f->preset = 255;   /* edited, as the web app's knobs */
+    sound_publish(); mark_dirty(fm1_millis());
+}
 unsigned gk_comp_reduction(void) { return fx_target < 2 ? gke_reduction_db(fx_target) : 0U; }
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
