@@ -109,6 +109,7 @@ void gke_mute(unsigned bass, unsigned on);
 /* Audition (pads, keys): drum lane or bass note now. */
 void gke_drum_hit(unsigned lane, unsigned velocity);
 void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release */
+unsigned gke_hits_take(void);                   /* lanes (bits 0-7) and bass (bit 8) played since the last call */
 unsigned gke_reduction_db(unsigned which);       /* 0 drum comp, 1 bass comp, 2 limiter; dB */
 
 /* Audio interrupt: FM1_BLOCK_FRAMES stereo Q23 frames. */

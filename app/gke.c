@@ -566,8 +566,10 @@ GI float sea_at(struct dvoice *v, uint32_t i)
     const int16_t *p = g == v->grp ? v->pa : v->pb;
     return (float)p[i % FM1_SEA_GROUP] * (1.0f / 32768.0f);
 }
+static uint16_t hit_bits;   /* lanes (bits 0-7) and bass (bit 8) played; gke_hits_take clears */
 static AC void drum_trigger(unsigned l, float vel, int throw_fx)
 {
+    hit_bits |= (uint16_t)(1U << l);
     const struct gke_kit *kit = &gke_kits[live.kit < GKE_KITS ? live.kit : 0];
     const struct gke_lane *L = &live.lane[l];
     unsigned snd = L->snd < kit->sounds ? L->snd : 0U, role = kit->role[snd];
@@ -715,6 +717,7 @@ GI float ks_tick(struct ks *k)
 }
 static AC void bass_on(unsigned note, float vel, unsigned legato)
 {
+    hit_bits |= 1U << GK_LANES;
     const struct gke_synth *sy = &live.synth;
     const struct gke_benv *e = &live.benv;
     float f = mtof((float)note);
@@ -1266,6 +1269,13 @@ void gke_drum_hit(unsigned lane, unsigned velocity)
 void gke_bass_note(unsigned note, unsigned velocity)
 {
     LOCK(); note_req = (uint16_t)(0x8000U | (note & 127U) | (velocity > 127 ? 127U : velocity) << 7); UNLOCK();
+}
+unsigned gke_hits_take(void)
+{
+    LOCK();
+    unsigned h = hit_bits; hit_bits = 0;
+    UNLOCK();
+    return h;
 }
 unsigned gke_reduction_db(unsigned which)
 {

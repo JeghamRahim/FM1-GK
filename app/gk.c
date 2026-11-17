@@ -268,6 +268,47 @@ unsigned gk_track_value(unsigned which)
          : (unsigned)(snd.synth.cut + 0.5f);
 }
 
+/* TRACKS view: rows 0-7 the drum lanes, row 8 the bass. */
+void gk_track_row(unsigned row, struct gk_track_row *r)
+{
+    const struct gke_kit *k = gke_kit(snd.kit);
+    if (row < GK_LANES) {
+        const struct gke_lane *L = &snd.lane[row];
+        r->name = k && L->snd < k->sounds ? k->sound[L->snd] : "--";
+        r->level = (int)(L->level * 100.0f + 0.5f); r->pan = (int)(L->pan * 100.0f + (L->pan < 0 ? -0.5f : 0.5f));
+        r->send = (int)(L->send[GKE_FX_REVERB] * 100.0f + 0.5f);
+        r->sound_editable = k && k->engine;   /* sampled kits play the FM1 bank's sounds */
+    } else {
+        r->name = gk_bass_name(snd.bass_preset);
+        r->level = (int)(snd.bass.level * 100.0f + 0.5f); r->pan = (int)(snd.bass.pan * 100.0f + (snd.bass.pan < 0 ? -0.5f : 0.5f));
+        r->send = (int)(snd.bsend[GKE_FX_REVERB] * 100.0f + 0.5f);
+        r->sound_editable = 1;
+    }
+}
+static float step01(float v, int delta, float lo, float hi) { v += (float)delta * 0.01f; return v < lo ? lo : v > hi ? hi : v; }
+void gk_track_edit(unsigned row, unsigned what, int delta)
+{
+    if (!delta || row > GK_LANES) return;
+    if (what == 2) {
+        if (row == GK_LANES) { gk_sound_step(0, delta); return; }
+        const struct gke_kit *k = gke_kit(snd.kit);
+        if (!k || !k->engine) return;
+        int v = (int)snd.lane[row].snd + delta;
+        snd.lane[row].snd = (uint8_t)(v < 0 ? 0 : v >= k->sounds ? k->sounds - 1 : v);
+    } else if (row < GK_LANES) {
+        struct gke_lane *L = &snd.lane[row];
+        if (what == 0) L->level = step01(L->level, delta, 0, 1);
+        else if (what == 1) L->pan = step01(L->pan, delta, -1, 1);
+        else L->send[GKE_FX_REVERB] = step01(L->send[GKE_FX_REVERB], delta, 0, 1);
+    } else {
+        if (what == 0) snd.bass.level = step01(snd.bass.level, delta, 0, 1);
+        else if (what == 1) snd.bass.pan = step01(snd.bass.pan, delta, -1, 1);
+        else snd.bsend[GKE_FX_REVERB] = step01(snd.bsend[GKE_FX_REVERB], delta, 0, 1);
+    }
+    sound_publish(); mark_dirty(fm1_millis());
+}
+unsigned gk_hits_take(void) { return gke_hits_take(); }
+
 /* ------------------------------------------------------------------ FX
  * Pages REVERB DELAY DRIVE CHORUS: the web app's 4 FX (preset, 3 settings,
  * the bass send). EQ / EQ FREQ: the drum or bass track's EQ. COMP: the drum
