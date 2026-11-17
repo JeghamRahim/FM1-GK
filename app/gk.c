@@ -431,6 +431,9 @@ struct gk_kit { const char *name; uint8_t sampled; uint8_t part[12][10]; };
 struct gk_fx_preset { const char *name; uint8_t v[3]; };
 #include "gk_sounds.inc"
 static uint8_t sound_bass = GK_NONE, sound_kit = GK_NONE, sound_pending;
+/* Kits travel (SysEx) and are saved (Flash) by their web-app number. */
+static unsigned kit_from_web(unsigned k) { return k < GK_WEB_KITS ? gk_kit_from_web[k] : GK_NONE; }
+static unsigned kit_to_web(unsigned k) { return k < GK_KITS ? gk_kit_web[k] : GK_NONE; }
 static uint32_t sound_ms;
 static void tones(unsigned track, unsigned part, const uint8_t *value, unsigned n)
 {
@@ -828,7 +831,7 @@ static void image_apply(const struct gk_extras *x)
             if (store[sc][sl].bars < 1 || store[sc][sl].bars > 4) pattern_clear(&store[sc][sl]);
     const struct gk_sound_record *snd = &x->snd;
     sound_bass = snd->bass < GK_BASS_PRESETS ? snd->bass : GK_NONE;
-    sound_kit = snd->kit < GK_KITS ? snd->kit : GK_NONE;
+    sound_kit = (uint8_t)kit_from_web(snd->kit);
     for (unsigned f = 0; f < GK_FX_ENGINE; ++f) fx_preset[f] = snd->fx[f] < fx_count[f] ? snd->fx[f] : GK_NONE;
     fx_preset[GK_FX_EQ] = fx_preset[GK_FX_EQ_FREQ] = x->mr.eq < GK_EQ_PRESETS ? x->mr.eq : GK_NONE;
     fx_preset[GK_FX_COMP] = x->mr.comp < GK_COMP_PRESETS ? x->mr.comp : GK_NONE;
@@ -856,7 +859,7 @@ static void current_extras(struct gk_extras *x)
         v = groove_source_type(GK_DRUM_TRACK) == GROOVE_808 ? tone_get(GK_DRUM_TRACK, 0, 6) : -1;
         snd->drum_dist = v < 0 ? 255 : (uint8_t)v;
     } else *snd = fx_saved;
-    snd->bass = sound_bass; snd->kit = sound_kit; memcpy(snd->fx, fx_preset, sizeof snd->fx);
+    snd->bass = sound_bass; snd->kit = (uint8_t)kit_to_web(sound_kit); memcpy(snd->fx, fx_preset, sizeof snd->fx);
     fx_saved = *snd;
     gk_master_get(&x->mr.m);
     x->mr.eq = fx_preset[GK_FX_EQ]; x->mr.comp = fx_preset[GK_FX_COMP]; x->mr.chorus = fx_preset[GK_FX_CHORUS];
@@ -1102,11 +1105,11 @@ static void sysex_poll(void)
         /* Sound: 05 bass kit (127 = unchanged). ACK: 03 127 127 status. */
         /* Optional: reverb, delay and drive presets (127 = unchanged). */
         unsigned bass = body[1], kit = body[2];
-        unsigned bad = (bass != 127 && bass >= GK_BASS_PRESETS) || (kit != 127 && kit >= GK_KITS);
+        unsigned bad = (bass != 127 && bass >= GK_BASS_PRESETS) || (kit != 127 && kit >= GK_WEB_KITS);
         for (unsigned f = 0; f < GK_FX_ENGINE && 3 + f < count; ++f)
             if (body[3 + f] != 127 && body[3 + f] >= fx_count[f]) bad = 1;
         if (!bad) {
-            sound_choose(bass == 127 ? GK_NONE : bass, kit == 127 ? GK_NONE : kit, fm1_millis());
+            sound_choose(bass == 127 ? GK_NONE : bass, kit == 127 ? GK_NONE : kit_from_web(kit), fm1_millis());
             for (unsigned f = 0; f < GK_FX_ENGINE && 3 + f < count; ++f)
                 if (body[3 + f] != 127) fx_choose(f, body[3 + f], fm1_millis());
             /* Optional: drum reverb, drum delay, bass reverb, bass delay sends (0..15). */
@@ -1153,7 +1156,7 @@ static void sysex_poll(void)
         uint8_t ds[2], bs[2], m[12];
         groove_sends_get(GK_DRUM_TRACK, ds); groove_sends_get(GK_BASS_TRACK, bs);
         struct gk_chorus c; gk_chorus_get(&c);
-        m[0] = 5; m[1] = sound_bass < 127 ? sound_bass : 127; m[2] = sound_kit < 127 ? sound_kit : 127;
+        m[0] = 5; m[1] = sound_bass < 127 ? sound_bass : 127; m[2] = sound_kit < GK_KITS ? (uint8_t)kit_to_web(sound_kit) : 127;
         for (unsigned f = 0; f < GK_FX_ENGINE; ++f) m[3 + f] = fx_preset[f] < 127 ? fx_preset[f] : 127;
         m[6] = ds[0]; m[7] = ds[1]; m[8] = bs[0]; m[9] = bs[1];
         m[10] = fx_preset[GK_FX_CHORUS] < 127 ? fx_preset[GK_FX_CHORUS] : 127; m[11] = c.mix;
