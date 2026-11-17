@@ -86,6 +86,7 @@ const char *gk_slot_name(unsigned slot);
 /* The web app's sounds, played by the GK engine (gke.h): 40 bass presets
  * and 6 kits. which: 0 bass, 1 kit. */
 void gk_sound_step(unsigned which, int delta);
+unsigned gk_sound_count(unsigned which);   /* 1 drum kits, 0 bass presets */
 const char *gk_bass_name(unsigned preset);
 const char *gk_kit_name(unsigned kit);
 /* 1 when the chosen kit's samples are in the FM1 sample bank (sampler plays it). */

@@ -249,6 +249,7 @@ static void sound_choose(unsigned bass, unsigned kit, uint32_t now)
     if (kit < gke_kits_count() && kit != snd.kit) { gke_kit_load(&snd, kit); kit_bind(); }
     sound_ms = now; sound_publish(); mark_dirty(now);
 }
+unsigned gk_sound_count(unsigned which) { return which ? gke_kits_count() : gke_bass_presets_count(); }
 void gk_sound_step(unsigned which, int delta)
 {
     if (!delta) return;

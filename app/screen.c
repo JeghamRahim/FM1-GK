@@ -190,7 +190,8 @@ static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the 
     return (len + w - 1U) / w;
 }
 /* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
-static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* HOME: TRACKS view; SEQ: last drum lane */
+/* HOME cycles the pads (0), TRACKS (1), the drum kit list (2), the bass preset list (3). */
+static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* SEQ: last drum lane */
 static uint32_t gk_hit_ms[2];
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
 static uint32_t gk_song_confirm_ms, gk_song_msg_ms;
@@ -1604,6 +1605,42 @@ static __attribute__((noinline)) void gk_tracks_draw(const struct gk_status *s)
         text(4, 231, "OCT TRACK K1 LVL K2 PAN K3 SND K4 REV", 1, DIM, BACK);
     }
 }
+/* Preset lists (HOME 3rd and 4th press): the drum kits or the bass presets,
+ * the one playing highlighted; OCT, ALGORITHM and PRESETS choose. */
+static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, unsigned kits)
+{
+    enum { ROWS = 10, TOP = 98, H = 13 };
+    unsigned n = gk_sound_count(kits), cur = kits ? s->kit : s->bass;
+    unsigned first = cur < n && cur > ROWS / 2 ? cur - ROWS / 2 : 0;
+    if (n > ROWS && first > n - ROWS) first = n - ROWS;
+    if (!(paint_rendering && (paint_top >= TOP || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != (kits << 8 | cur)) {
+        cache->title_cache = kits << 8 | cur;
+        paint_fill(0, 84, 240, 13, BACK);
+        char t[32] = ""; strcat(t, kits ? "DRUM KITS  " : "BASS PRESETS  ");
+        char v[8]; gk_int(v, (int)(cur < n ? cur + 1 : 0)); strcat(t, v); strcat(t, "/"); gk_int(v, (int)n); strcat(t, v);
+        text(8, 86, t, 1, ACCENT, BACK);
+    }
+    for (unsigned r = 0; r < ROWS; ++r) {
+        unsigned y = TOP + r * H, i = first + r;
+        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + H <= paint_top)) continue;
+        unsigned on = i == cur;
+        uint32_t sig = i < n ? (kits << 30 | (uint32_t)on << 29 | i) : 0xfffffU;
+        if (sig == cache->tile_cache[r]) continue;
+        cache->tile_cache[r] = sig;
+        uint16_t bg = on ? PANEL : BACK;
+        paint_fill(0, y, 240, H, bg);
+        if (i >= n) continue;
+        char line[28]; gk_int(line, (int)i + 1); strcat(line, i + 1 < 10 ? "  " : " ");
+        strncat(line, kits ? gk_kit_name(i) : gk_bass_name(i), 22);
+        text(8, y + 3, line, 1, on ? AMBER : TEXT, bg);
+        if (on) text(208, y + 3, "<", 1, AMBER, bg);
+    }
+    if (cache->hint_cache != 0x7a13U + kits) {
+        cache->hint_cache = 0x7a13U + kits;
+        paint_fill(0, 229, 240, 11, BACK);
+        text(4, 231, "OCT/ALGO/PRESETS CHOOSE  HOME NEXT", 1, DIM, BACK);
+    }
+}
 static __attribute__((noinline)) void gk_draw(void)
 {
     struct gk_status s;
@@ -1759,7 +1796,8 @@ static __attribute__((noinline)) void gk_draw(void)
         text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
         return;
     }
-    if (gk_track_page) { gk_tracks_draw(&s); return; }
+    if (gk_track_page == 1) { gk_tracks_draw(&s); return; }
+    if (gk_track_page >= 2) { gk_list_draw(&s, gk_track_page == 2); return; }
     /* Pads: 4 x 4, white keys 1-16. */
     for (unsigned pad = 0; pad < 16; ++pad) {
         unsigned row = pad / 4U, col = pad % 4U, x = 4 + col * 58U, y = 84 + row * 38U;
@@ -2485,7 +2523,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME)) {
             /* HOME on the pads: the TRACKS view, and back. */
             gk_home_used = 1;
-            gk_track_page ^= 1U;
+            gk_track_page = (gk_track_page + 1U) % 4U;   /* pads > TRACKS > drum kits > bass presets */
+            cache->title_cache = ~0U; cache->middle_cache = ~0U;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
             if (!paint_rendering) (void)gk_hits_take();
             goto controls_done;
@@ -2643,6 +2682,12 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (e[0]) gk_tempo_edit(e[0]);                                      /* SELECT: tempo, on every GK page */
         int oct_step = !!(pressed & BUTTON(OCT_DOWN)) - !!(pressed & BUTTON(OCT_UP));   /* OCT: down / up a row */
         unsigned gk_tracks_here = gk_track_page && !gk_fx_page && !gk_song_page;
+        if (gk_tracks_here && gk_track_page >= 2) {
+            /* Preset list: OCT, ALGORITHM and PRESETS move through it; the sound changes at once. */
+            int d = oct_step + e[1] + e[6];
+            if (d) gk_sound_step(gk_track_page == 2, d);
+            goto controls_done;
+        }
         if (e[1]) gk_sound_step(gk_tracks_here ? 0 : 1, e[1]);              /* ALGORITHM: drum kit (TRACKS: bass preset) */
         if (gk_song_page) {
             /* SONG page: PRESETS chooses the slot. */
@@ -2672,7 +2717,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
             goto controls_done;
         }
-        if (gk_track_page) {
+        if (gk_track_page == 1) {
             /* TRACKS: OCT picks DRUMS or BASS, K1 level, K2 pan, K3 kit / bass preset, K4 reverb send;
              * PRESETS the drum kit (ALGORITHM the bass preset, above). */
             if (e[6]) gk_sound_step(1, e[6]);
