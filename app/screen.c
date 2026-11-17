@@ -160,6 +160,8 @@ static uint8_t midi_active[8];
 static unsigned track, cursor, selected_note = 60, drum, writing, page, fm_group, op;
 static unsigned music_page, subpage_return, project_return, rec_before_press, effects_page;
 static unsigned seq_page, arp_page;
+/* Groove Keystone: FX on the GK page steps through its FX pages (0 = pads). */
+static unsigned gk_fx_page;
 /* Groove Keystone: HOME held alone for 0.8 s returns to the GK page. */
 static unsigned gk_home_down, gk_home_used;
 static uint32_t gk_home_ms;
@@ -1262,7 +1264,7 @@ static void leds(const struct groove_view *v, unsigned visible)
     unsigned step_pages = visible == STEPS || visible == ACTIONS;
     bits = ((step_pages ? first > 0 : octave < 0) << OCT_DOWN)
         | ((step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
-        | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS) << FX)
+        | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS || (visible == GK_PERF && gk_fx_page)) << FX)
         | ((groove_arp_enabled(track) != 0) << ARP)
         | ((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) << SCL)
         | ((visible == STEPS || visible == ACTIONS || visible == STEP_EDIT || visible == RHYTHM) << SEQ)
@@ -1454,6 +1456,32 @@ static __attribute__((noinline)) void gk_draw(void)
             if (s.playing) paint_fill(8, 74, (s.step + 1U) * 224U / len, 4, AMBER);
             for (unsigned b = 16; b < len; b += 16) paint_fill(8 + b * 224U / len, 72, 1, 8, BACK);
         }
+    }
+    if (gk_fx_page) {
+        /* FX page: name, preset, four knobs. */
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE"};
+        unsigned fx = gk_fx_page - 1U, preset = gk_fx_preset(fx);
+        struct gk_fx_view view; gk_fx_view(fx, &view);
+        uint32_t sig = signature(fx * 977U + preset, view.value, sizeof view.value);
+        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (sig == cache->hint_cache) return;
+        cache->hint_cache = sig;
+        paint_fill(0, 82, 240, 158, BACK);
+        char title[16] = "FX 1/3 "; title[3] = (char)('1' + fx);
+        strcat(title, names[fx]);
+        text(8, 88, title, 2, TEXT, BACK);
+        text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
+        text(8, 132, "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
+        for (unsigned k = 0; k < 4; ++k) {
+            unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
+            paint_fill(x, y, 114, 38, PANEL);
+            char label[16] = "K1 "; label[1] = (char)('1' + k);
+            strncat(label, view.label[k] ? view.label[k] : "", 12);
+            text(x + 6, y + 5, label, 1, DIM, PANEL);
+            text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
+        }
+        text(8, 232, "FX: NEXT PAGE   HOME: PADS", 1, DIM, BACK);
+        return;
     }
     /* Pads: 4 x 4, white keys 1-16. */
     for (unsigned pad = 0; pad < 16; ++pad) {
@@ -1911,7 +1939,7 @@ static void toggle_step(unsigned step)
 void groove_screen_init(void)
 {
     track = cursor = drum = writing = page = fm_group = op = 0;
-    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0;
+    gk_init(); page = GK_PERF; gk_home_down = gk_home_used = 0; gk_fx_page = 0;
     music_page = subpage_return = project_return = rec_before_press = OVERVIEW;
     rec_down = rec_used = 0;
     selected_note = 60;
@@ -2077,6 +2105,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
     }
     if (page == GK_PERF) {
         play_handled = 1;
+        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && gk_fx_page)) {
+            /* FX: REVERB > DELAY > DRIVE > pads. HOME on an FX page: pads. */
+            gk_fx_page = (pressed & BUTTON(FX)) ? (gk_fx_page + 1U) % (GK_FX_PAGES + 1U) : 0;
+            memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
+            gk_home_used = 1;
+            goto controls_done;
+        }
         if ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME)) {
             page = OVERVIEW;  /* the official FM1 pages: sounds, mixer, effects */
             gk_home_used = 1;
@@ -2089,6 +2124,12 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         const int16_t *e = controls->encoders;
         if (e[0]) groove_tempo_edit(e[0]);                                  /* SELECT: tempo */
         if (e[1]) gk_sound_step(1, e[1]);                                   /* ALGORITHM: drum kit */
+        if (gk_fx_page) {
+            /* FX page: PRESETS = FX preset, K1-K4 = that page's settings. */
+            if (e[6]) gk_fx_preset_step(gk_fx_page - 1U, e[6]);
+            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(gk_fx_page - 1U, k, e[2 + k]);
+            goto controls_done;
+        }
         if (e[6]) gk_sound_step(0, e[6]);                                   /* PRESETS: bass preset */
         if (e[2]) groove_control_edit(GK_DRUM_TRACK, 0, e[2], 0);           /* K1: drum level */
         if (e[3]) groove_control_edit(GK_BASS_TRACK, 0, e[3], 0);           /* K2: bass level */

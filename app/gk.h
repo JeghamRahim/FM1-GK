@@ -57,6 +57,14 @@ const char *gk_slot_name(unsigned slot);
 void gk_sound_step(unsigned which, int delta);
 const char *gk_bass_name(unsigned preset);
 const char *gk_kit_name(unsigned kit);
+/* FX pages (FX button on the GK page): reverb, delay, drive. */
+enum { GK_FX_REVERB, GK_FX_DELAY, GK_FX_DRIVE, GK_FX_PAGES };
+struct gk_fx_view { const char *label[4]; char value[4][8]; };
+void gk_fx_preset_step(unsigned fx, int delta);
+unsigned gk_fx_preset(unsigned fx);                 /* GK_NONE = edited / none */
+const char *gk_fx_preset_name(unsigned fx, unsigned preset);
+void gk_fx_knob(unsigned fx, unsigned knob, int delta);
+void gk_fx_view(unsigned fx, struct gk_fx_view *view);
 /* Routing-task hook: copies a GK SysEx frame (F0 7D 44 41 ...). Returns 1 if
  * the frame was GK's (claimed), 0 otherwise. */
 int gk_sysex_receive(const uint8_t *m, size_t n);

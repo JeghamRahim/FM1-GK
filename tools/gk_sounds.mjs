@@ -19,6 +19,7 @@ const grab = (start, end) => {
 const S16 = () => [], SAMPLED = [], E808 = [], E909 = [];
 const KITS = eval(grab('const KITS=[', '];\nconst KIT='));
 const BASS = eval(grab('const BASS_PRESETS=[', '\n];'));
+const FX = eval(grab('const FX_PRESETS=[', '];const FXS'));
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
 const k127 = v => clamp(v * 127, 0, 127);
@@ -112,6 +113,18 @@ out += `};\nstatic const uint8_t gk_fm_patches[GK_FM_PATCHES][156] = {\n`;
 for (const v of patches) out += `    {${v.join(',')}},\n`;
 out += `};\nstatic const struct gk_kit gk_kits[GK_KITS] = {\n`;
 for (const k of kits) out += `    {${cstr(k.name)}, {${k.parts.map(a => '{' + a.join(',') + '}').join(', ')}}},\n`;
+out += `};\n`;
+// FX: the FM1 has one reverb and one delay (shared return level) and drive
+// inside the 303 and 808 engines. The web app's chorus has no FM1 equivalent.
+// Web delay divisions -> FM1 synced delay values (128..136, longest 1/4).
+const SYNC = [129, 131, 133, 132, 134, 135, 136, 136, 136];
+out += `enum { GK_REVERBS = ${FX[0].length}, GK_DELAYS = ${FX[1].length}, GK_DRIVES = ${FX[3].length} };\n`;
+out += `static const struct gk_fx_preset gk_reverbs[GK_REVERBS] = {\n`;
+for (const r of FX[0]) out += `    {${cstr(r.n)}, {${clamp(15 + r.p[0] * 112, 0, 127)}, ${k127(r.p[2])}, 0}},\n`;
+out += `};\nstatic const struct gk_fx_preset gk_delays[GK_DELAYS] = {\n`;
+for (const d of FX[1]) out += `    {${cstr(d.n)}, {${SYNC[d.p[0]]}, ${k127(d.p[1])}, 0}},\n`;
+out += `};\nstatic const struct gk_fx_preset gk_drives[GK_DRIVES] = {\n`;
+for (const d of FX[3]) out += `    {${cstr(d.n)}, {${k127(d.p[0])}, ${d.p[0] > .8 ? 2 : 1}, ${clamp(d.p[0] * 90, 0, 127)}}},\n`;
 out += `};\n`;
 writeFileSync(join(root, 'app/gk_sounds.inc'), out);
 console.log(`${bass.length} bass presets (${patches.length} DX7), ${kits.length} kits`);
