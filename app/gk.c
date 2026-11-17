@@ -129,6 +129,17 @@ void gk_seq_bass_edit(unsigned sc, unsigned sl, unsigned step, int length_delta,
     p->bflag[step] = (uint8_t)((p->bflag[step] & 3U) | (unsigned)(n - 1) << 2);
     edited(sc, sl);
 }
+/* Transpose the bass note starting at step by semitones (kept in C1..C5).
+ * Returns the new note, or 0 if there is none there. */
+unsigned gk_seq_bass_transpose(unsigned sc, unsigned sl, unsigned step, int semitones)
+{
+    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    if (!p || step >= steps_of(p) || !p->note[step]) return 0;
+    int n = (int)p->note[step] + semitones;
+    p->note[step] = (uint8_t)(n < 24 ? 24 : n > 72 ? 72 : n);
+    edited(sc, sl);
+    return p->note[step];
+}
 /* Nudge one drum hit (one lane) or one bass note by a step. Returns the new
  * step, or -1 if there is nothing to move, the pattern ends or the step is taken. */
 int gk_seq_drum_move(unsigned sc, unsigned sl, unsigned lane, unsigned step, int dir)

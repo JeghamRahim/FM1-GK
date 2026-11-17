@@ -2491,7 +2491,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
         const int16_t *e = controls->encoders;
         if (gk_seq_page) {
-            /* SEQ page: white keys = steps of the key window, OCT = window,
+            /* SEQ page: white keys = steps of the key window, OCT = window (bass roll:
+             * transposes the selected note),
              * ENV / LFO = previous / next slot, ALGORITHM = lane (or BASS), PRESETS = bass pitch,
              * K1 velocity, K2 grid, K3 bars, K4 bass length. */
             unsigned sc = gk_seq_sel / GK_SLOTS, sl = gk_seq_sel % GK_SLOTS;
@@ -2521,6 +2522,15 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 }
             }
             int paging = !!(pressed & BUTTON(OCT_UP)) - !!(pressed & BUTTON(OCT_DOWN));
+            /* Bass roll with a note selected (under the cursor, or the last one entered):
+             * OCT +/- transposes it a semitone, and the selection follows it. */
+            int sel_note = paging && bass && gk_seq_cursor >= 0 && gk_seq_cursor < (int)len
+                         ? gk_seq_bass_at(p, (unsigned)gk_seq_cursor, gk_seq_pitch) : -1;
+            if (sel_note >= 0) {
+                unsigned n = gk_seq_bass_transpose(sc, sl, (unsigned)sel_note, paging);
+                if (n) gk_seq_pitch = n;
+                paging = 0;
+            }
             if (paging) {
                 int k = (int)gk_seq_keys + paging, last = (int)gk_seq_windows(p) - 1;
                 gk_seq_keys = (unsigned)(k < 0 ? 0 : k > last ? last : k);

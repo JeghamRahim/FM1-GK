@@ -47,6 +47,7 @@ void gk_seq_bass_toggle(unsigned scene, unsigned slot, unsigned step, unsigned n
 void gk_seq_bass_edit(unsigned scene, unsigned slot, unsigned step, int length_delta, int velocity_delta);
 int gk_seq_drum_move(unsigned scene, unsigned slot, unsigned lane, unsigned step, int dir);  /* new step or -1 */
 int gk_seq_bass_move(unsigned scene, unsigned slot, unsigned step, int dir);
+unsigned gk_seq_bass_transpose(unsigned scene, unsigned slot, unsigned step, int semitones);  /* new note, 0 none */
 int gk_seq_grid(unsigned scene, unsigned slot, unsigned grid);  /* 0, or -1 if those bars can't use it */
 int gk_seq_bars(unsigned scene, unsigned slot, unsigned bars);  /* 0, or -1 */
 /* Musical tempo and swing (triplet patterns run the engine faster, swing off). */
