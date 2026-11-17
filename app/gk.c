@@ -197,14 +197,70 @@ static int start(unsigned sl)
     return 0;
 }
 
+/* -------------------------------------------------------------- sounds */
+/* The web app's 40 bass presets and 10 kits, rebuilt on the FM1 engines
+ * (tools/gk_sounds.mjs). 255 = not chosen: the project's own sound stays. */
+struct gk_bass_preset { const char *name; uint8_t source, fm; uint8_t tone[GROOVE_TONE_PARAMS]; };
+struct gk_kit { const char *name; uint8_t part[12][10]; };
+#include "gk_sounds.inc"
+static uint8_t sound_bass = GK_NONE, sound_kit = GK_NONE, sound_pending;
+static uint32_t sound_ms;
+static void tones(unsigned track, unsigned part, const uint8_t *value, unsigned n)
+{
+    uint8_t cur[GROOVE_TONE_PARAMS];
+    if (groove_tone_copy(track, part, cur) <= 0) return;
+    unsigned count = groove_tone_count(track, part);
+    if (count > n) count = n;
+    for (unsigned i = 0; i < count; ++i)
+        if (cur[i] != value[i]) groove_tone_edit(track, part, i, (int)value[i] - (int)cur[i]);
+}
+static void bass_apply(void)
+{
+    if (sound_bass >= GK_BASS_PRESETS) return;
+    const struct gk_bass_preset *b = &gk_bass_presets[sound_bass];
+    if (groove_source_type(GK_BASS_TRACK) != b->source && groove_source_set(GK_BASS_TRACK, b->source)) return;
+    if (b->source == GROOVE_DX7) {
+        if (b->fm < GK_FM_PATCHES) (void)groove_fm_import(GK_BASS_TRACK, gk_fm_patches[b->fm]);
+        groove_mono_set(GK_BASS_TRACK, 1);
+    } else tones(GK_BASS_TRACK, 0, b->tone, GROOVE_TONE_PARAMS);
+}
+static void kit_apply(void)
+{
+    if (sound_kit >= GK_KITS) return;
+    if (groove_source_type(GK_DRUM_TRACK) != GROOVE_808 && groove_source_set(GK_DRUM_TRACK, GROOVE_808)) return;
+    for (unsigned part = 0; part < 12; ++part) tones(GK_DRUM_TRACK, part, gk_kits[sound_kit].part[part], 10);
+    map_lanes();
+}
+const char *gk_bass_name(unsigned i) { return i < GK_BASS_PRESETS ? gk_bass_presets[i].name : "PROJECT"; }
+const char *gk_kit_name(unsigned i) { return i < GK_KITS ? gk_kits[i].name : "PROJECT"; }
+static void mark_dirty(uint32_t now);
+static void sound_choose(unsigned bass, unsigned kit, uint32_t now)
+{
+    if (bass < GK_BASS_PRESETS && bass != sound_bass) { sound_bass = (uint8_t)bass; sound_pending |= 1U; }
+    if (kit < GK_KITS && kit != sound_kit) { sound_kit = (uint8_t)kit; sound_pending |= 2U; }
+    sound_ms = now; mark_dirty(now);
+}
+void gk_sound_step(unsigned which, int delta)
+{
+    if (!delta) return;
+    unsigned count = which ? GK_KITS : GK_BASS_PRESETS, cur = which ? sound_kit : sound_bass;
+    int next = cur >= count ? (delta > 0 ? delta - 1 : (int)count + delta) : (int)cur + delta;
+    next = next < 0 ? 0 : next >= (int)count ? (int)count - 1 : next;
+    sound_choose(which ? GK_NONE : (unsigned)next, which ? (unsigned)next : GK_NONE, fm1_millis());
+}
+
 /* ------------------------------------------------------------- storage */
 enum { GK_MAGIC = 0x31534b47U /* "GKS1" */, GK_BANK_BYTES = 2 * 4096 };
 struct gk_record { uint32_t magic, sequence, bytes, crc; };
-_Static_assert(sizeof(struct gk_record) + sizeof store <= GK_BANK_BYTES, "GK bank fits two sectors");
+/* Saved after the patterns; older records (bytes == sizeof store) have none. */
+struct gk_sound_record { uint8_t bass, kit, reserved[2]; };
+_Static_assert(sizeof(struct gk_record) + sizeof store + sizeof(struct gk_sound_record) <= GK_BANK_BYTES,
+               "GK bank fits two sectors");
 static uint32_t saved_sequence, dirty_ms;
 static uint8_t dirty, storage_bank;
 static int8_t storage_state;
 uint32_t gk_flash_offset(void) { return GROOVE_GK_OFFSET; }
+static void mark_dirty(uint32_t now) { dirty = 1; dirty_ms = now; }
 static int storage_free(void)
 {
     if (fm1_flash_size() < GROOVE_FLASH_BYTES) return FM1_FLASH_UNAVAILABLE;
@@ -220,12 +276,21 @@ static void storage_load(void)
     for (unsigned b = 0; b < 2; ++b) {
         struct gk_record r;
         uint32_t at = GROOVE_GK_OFFSET + b * GK_BANK_BYTES;
-        if (fm1_flash_read(at, &r, sizeof r) || r.magic != GK_MAGIC || r.bytes != sizeof store) continue;
+        unsigned with_sound;
+        if (fm1_flash_read(at, &r, sizeof r) || r.magic != GK_MAGIC) continue;
+        with_sound = r.bytes == sizeof store + sizeof(struct gk_sound_record);
+        if (r.bytes != sizeof store && !with_sound) continue;
         static struct gk_pattern scratch[GK_SCENES][GK_SLOTS];
+        struct gk_sound_record snd = {GK_NONE, GK_NONE, {0, 0}};
         if (fm1_flash_read(at + sizeof r, scratch, sizeof scratch)) continue;
-        if (~groove_crc32(~0U, scratch, sizeof scratch) != r.crc) continue;
+        if (with_sound && fm1_flash_read(at + sizeof r + sizeof scratch, &snd, sizeof snd)) continue;
+        uint32_t crc = groove_crc32(~0U, scratch, sizeof scratch);
+        if (with_sound) crc = groove_crc32(crc, &snd, sizeof snd);
+        if (~crc != r.crc) continue;
         if (best >= 0 && r.sequence <= saved_sequence) continue;
         memcpy(store, scratch, sizeof store);
+        sound_bass = snd.bass < GK_BASS_PRESETS ? snd.bass : GK_NONE;
+        sound_kit = snd.kit < GK_KITS ? snd.kit : GK_NONE;
         saved_sequence = r.sequence; storage_bank = (uint8_t)b; best = (int)b;
     }
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
@@ -239,10 +304,13 @@ static void storage_save(void)
     if (r) return;
     unsigned bank = storage_bank ^ 1U;
     uint32_t at = GROOVE_GK_OFFSET + bank * GK_BANK_BYTES;
-    struct gk_record rec = {GK_MAGIC, saved_sequence + 1U, sizeof store, ~groove_crc32(~0U, store, sizeof store)};
+    struct gk_sound_record snd = {sound_bass, sound_kit, {0, 0}};
+    struct gk_record rec = {GK_MAGIC, saved_sequence + 1U, sizeof store + sizeof snd,
+                            ~groove_crc32(groove_crc32(~0U, store, sizeof store), &snd, sizeof snd)};
     r = fm1_flash_erase(at);
     if (!r) r = fm1_flash_erase(at + 4096);
     if (!r) r = fm1_flash_write(at + sizeof rec, store, sizeof store);
+    if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store, &snd, sizeof snd);
     if (!r) r = fm1_flash_write(at, &rec, sizeof rec); /* header last = commit */
     if (r) { storage_state = (int8_t)r; return; }
     saved_sequence = rec.sequence; storage_bank = (uint8_t)bank; dirty = 0;
@@ -394,6 +462,12 @@ static void sysex_poll(void)
     if (cmd == 1) {
         int r = decode(body + 1, count - 1);
         ack(body[1], body[2], (unsigned)r);
+    } else if (cmd == 5 && count >= 3) {
+        /* Sound: 05 bass kit (127 = unchanged). ACK: 03 127 127 status. */
+        unsigned bass = body[1], kit = body[2];
+        unsigned bad = (bass != 127 && bass >= GK_BASS_PRESETS) || (kit != 127 && kit >= GK_KITS);
+        if (!bad) sound_choose(bass == 127 ? GK_NONE : bass, kit == 127 ? GK_NONE : kit, fm1_millis());
+        ack(127, 127, bad ? 2 : 0);
     } else if (cmd == 2 && count >= 3 && body[1] < GK_SCENES && body[2] < GK_SLOTS) {
         send_slot(body[1], body[2]);
     } else if (cmd == 4 && count >= 5) {
@@ -447,6 +521,7 @@ void gk_enter(void)
         }
         if (groove_track_role(t) != GROOVE_TRACK_OFF) (void)groove_settings_track(t, 0, GROOVE_TRACK_OFF);
     }
+    bass_apply(); kit_apply();
     map_lanes();
     memset(engine_id, 255, sizeof engine_id);
     struct groove_view v; groove_get_view(GK_DRUM_TRACK, 0, &v);
@@ -460,6 +535,12 @@ void gk_poll(uint32_t now)
 {
     sysex_poll();
     if (!active) return;
+    /* Sound changes wait until the knob rests, then rebuild the engine sound. */
+    if (sound_pending && now - sound_ms >= 150U) {
+        if (sound_pending & 1U) bass_apply();
+        if (sound_pending & 2U) { kit_apply(); memset(engine_id, 255, sizeof engine_id); }
+        sound_pending = 0;
+    }
     struct groove_view v;
     groove_get_view(GK_DRUM_TRACK, 0, &v);
     if (!v.playing) {
@@ -549,6 +630,7 @@ void gk_status_read(struct gk_status *s)
             if (!pattern_empty(&store[sc][sl])) s->content[sc] |= (uint16_t)(1U << sl);
     s->rx_scene = rx_scene; s->rx_slot = rx_slot; s->rx_ms = rx_ms; s->rx_quantized = rx_quantized;
     s->storage = storage_state ? storage_state : dirty ? 1 : 0;
+    s->bass = sound_bass; s->kit = sound_kit; s->sound_ms = sound_ms;
 }
 uint32_t gk_pad_leds(unsigned blink)
 {
@@ -595,11 +677,46 @@ __attribute__((export_name("sim_gk_lanes"))) uint32_t sim_gk_lanes(void)
     for (unsigned l = 0; l < GK_LANES; ++l) r |= (uint32_t)(lane_pad[l] & 15) << (l * 4);
     return r;
 }
+__attribute__((export_name("sim_gk_sound"))) uint32_t sim_gk_sound(void)
+{
+    uint8_t patch[156] = {0};
+    (void)groove_fm_copy(GK_BASS_TRACK, patch, NULL);
+    return sound_bass | (uint32_t)sound_kit << 8 | (uint32_t)groove_source_type(GK_BASS_TRACK) << 16 |
+           (uint32_t)(patch[145] & 127U) << 24;
+}
+__attribute__((export_name("sim_gk_tone_edit"))) unsigned sim_gk_tone_edit(unsigned track, unsigned part, unsigned i, int delta)
+{
+    groove_tone_edit(track, part, i, delta);
+    uint8_t v[GROOVE_TONE_PARAMS] = {0}; int r = groove_tone_copy(track, part, v);
+    return v[i] | (unsigned)(r & 255) << 8;
+}
 /* Track roles, 2 bits per track (0 normal, 1 play, 2 off). */
 __attribute__((export_name("sim_gk_roles"))) uint32_t sim_gk_roles(void)
 {
     uint32_t r = 0;
     for (unsigned t = 0; t < GROOVE_TRACKS; ++t) r |= (uint32_t)groove_track_role(t) << (t * 2);
     return r;
+}
+/* Tone parameter dump for a source type on a track (dev aid). */
+static char sim_text[8192];
+static size_t put_s(size_t k, const char *t) { while (*t && k < sizeof sim_text - 1) sim_text[k++] = *t++; sim_text[k] = 0; return k; }
+static size_t put_u(size_t k, unsigned v) { char b[12]; int n = 0; do b[n++] = (char)('0' + v % 10); while (v /= 10); while (n) { char c[2] = {b[--n], 0}; k = put_s(k, c); } return k; }
+__attribute__((export_name("sim_gk_tones"))) const char *sim_gk_tones(unsigned track, unsigned type)
+{
+    if (type < GROOVE_SOURCES) (void)groove_source_set(track, type);
+    size_t k = 0; sim_text[0] = 0;
+    unsigned parts = groove_pad_count(track) ? groove_pad_count(track) + 1 : 1;
+    for (unsigned part = 0; part < parts && part < 12; ++part)
+        for (unsigned i = 0; i < groove_tone_count(track, part); ++i) {
+            const fm1_param_t *q = groove_tone_parameter(track, part, i);
+            uint8_t v[GROOVE_TONE_PARAMS]; groove_tone_copy(track, part, v);
+            if (!q || k > sizeof sim_text - 80) continue;
+            k = put_u(k, part); k = put_s(k, "."); k = put_u(k, i); k = put_s(k, " "); k = put_s(k, q->name);
+            k = put_s(k, " max"); k = put_u(k, q->max); k = put_s(k, " def"); k = put_u(k, q->def);
+            k = put_s(k, " cur"); k = put_u(k, v[i]);
+            if (q->names) k = put_s(put_s(k, " "), q->names[0]);
+            k = put_s(k, "|");
+        }
+    return sim_text;
 }
 #endif

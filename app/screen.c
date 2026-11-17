@@ -1427,6 +1427,8 @@ static __attribute__((noinline)) void gk_draw(void)
         uint32_t mid = s.slot | (uint32_t)(next & 15U) << 4 | (uint32_t)(next == GK_NONE) << 8 |
                        (uint32_t)s.playing << 9 | (uint32_t)s.step << 10 | (uint32_t)s.length << 17 |
                        (uint32_t)(s.planned_scene != s.scene) << 25;
+        unsigned recent = s.sound_ms && frame_time - s.sound_ms < 1500U;
+        mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U;
         if (mid != cache->middle_cache) {
             cache->middle_cache = mid;
             paint_fill(0, 31, 240, 49, BACK);
@@ -1435,7 +1437,13 @@ static __attribute__((noinline)) void gk_draw(void)
             char bars[8] = "1 BAR"; bars[0] = (char)('0' + (s.length + 15U) / 16U);
             if (s.length > 16) memcpy(bars + 1, " BARS", 6);
             text(196, 48, bars, 1, DIM, BACK);
-            if (next != GK_NONE) {
+            if (recent || next == GK_NONE) {
+                /* Kit and bass preset (ALGORITHM / PRESETS knobs). */
+                char line[40] = "";
+                strncat(line, gk_kit_name(s.kit), 12); strcat(line, " / ");
+                strncat(line, gk_bass_name(s.bass), 16);
+                text(8, 62, line, 1, recent ? ACCENT : DIM, BACK);
+            } else {
                 char line[24] = "NEXT ";
                 if (s.planned_scene != s.scene) { memcpy(line + 5, "SC  ", 4); line[7] = (char)('1' + s.planned_scene); }
                 strncat(line, gk_slot_name(next), sizeof line - strlen(line) - 1);
@@ -2080,8 +2088,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
         const int16_t *e = controls->encoders;
         if (e[0]) groove_tempo_edit(e[0]);                                  /* SELECT: tempo */
-        if (e[1]) groove_control_edit(GK_DRUM_TRACK, e[1], 0, 0);           /* ALGORITHM: drum kit */
-        if (e[6]) groove_control_edit(GK_BASS_TRACK, e[6], 0, 0);           /* PRESETS: bass sound */
+        if (e[1]) gk_sound_step(1, e[1]);                                   /* ALGORITHM: drum kit */
+        if (e[6]) gk_sound_step(0, e[6]);                                   /* PRESETS: bass preset */
         if (e[2]) groove_control_edit(GK_DRUM_TRACK, 0, e[2], 0);           /* K1: drum level */
         if (e[3]) groove_control_edit(GK_BASS_TRACK, 0, e[3], 0);           /* K2: bass level */
         if (e[4]) groove_control_edit(GK_BASS_TRACK, 0, 0, e[4]);           /* K3: bass cutoff */

@@ -36,6 +36,8 @@ struct gk_status {
     uint32_t rx_ms;                 /* fm1_millis() of the last reception */
     int8_t storage;                 /* 0 ok, 1 saving pending, <0 unavailable */
     uint8_t rx_quantized;           /* last reception had triplets moved to sixteenths */
+    uint8_t bass, kit;              /* GK sound choices, GK_NONE = the project's own */
+    uint32_t sound_ms;              /* fm1_millis() of the last sound change */
 };
 
 void gk_init(void);
@@ -50,6 +52,11 @@ int gk_play_toggle(void);
 /* LED bits for the 16 white keys (bit = pad index). */
 uint32_t gk_pad_leds(unsigned blink);
 const char *gk_slot_name(unsigned slot);
+/* Sounds rebuilt from the web app on the FM1 engines: 40 bass presets
+ * (303, DX7 or pluck) and 10 kits (808 engine). which: 0 bass, 1 kit. */
+void gk_sound_step(unsigned which, int delta);
+const char *gk_bass_name(unsigned preset);
+const char *gk_kit_name(unsigned kit);
 /* Routing-task hook: copies a GK SysEx frame (F0 7D 44 41 ...). Returns 1 if
  * the frame was GK's (claimed), 0 otherwise. */
 int gk_sysex_receive(const uint8_t *m, size_t n);
