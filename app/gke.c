@@ -1,0 +1,1206 @@
+/* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
+ * Groove Keystone engine. See gke.h. Every number below that shapes a sound
+ * comes from groove-keystone.html; comments name the web app function. */
+#include "gke.h"
+#include "fm1_sea.h"
+#include <string.h>
+#ifndef FM1_OPEN_WEB
+#include "fm1_device.h"
+#define LOCK() uint32_t lock_state_ = fm1_device_irq_save()
+#define UNLOCK() fm1_device_irq_restore(lock_state_)
+#else
+#define LOCK() do {} while (0)
+#define UNLOCK() do {} while (0)
+#endif
+
+#define FS 44100.0f
+#define AC FM1_AUDIO_CODE
+#define AD FM1_AUDIO_DATA
+#define GI static inline __attribute__((always_inline))
+#define PI 3.14159265f
+#define TAU 6.28318531f
+
+#include "gke_presets.inc"
+#include "gke_dqt.inc"
+
+/* ------------------------------------------------------------------ math
+ * No libm in audio code: small polynomial versions. */
+GI float absf(float x) { return x < 0 ? -x : x; }
+GI float minf(float a, float b) { return a < b ? a : b; }
+GI float maxf(float a, float b) { return a > b ? a : b; }
+GI float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+GI float exp2f_(float x)
+{
+    if (x < -126.0f) return 0.0f;
+    if (x > 126.0f) x = 126.0f;
+    int n = (int)x; if ((float)n > x) --n;
+    float a = (x - (float)n) * 0.69314718f;
+    float p = 1.0f + a * (1.0f + a * (0.5f + a * (0.16666667f + a * (0.041666668f + a * 0.0083333338f))));
+    union { uint32_t u; float f; } s = {(uint32_t)(n + 127) << 23};
+    return p * s.f;
+}
+GI float expf_(float x) { return exp2f_(x * 1.44269504f); }
+GI float log2f_(float x)
+{
+    if (x <= 1e-30f) return -100.0f;
+    union { float f; uint32_t u; } v = {x};
+    int e = (int)((v.u >> 23) & 255U) - 127;
+    v.u = (v.u & 0x7fffffU) | 0x3f800000U;
+    float m = v.f, z = (m - 1.0f) / (m + 1.0f), q = z * z;
+    return (float)e + 2.88539008f * z * (1.0f + q * (0.33333333f + q * (0.2f + q * (0.14285714f + q * 0.11111111f))));
+}
+GI float db2lin(float db) { return exp2f_(db * 0.166096405f); }
+GI float lin2db(float x) { return log2f_(x) * 6.02059991f; }
+GI float sinf_(float x)
+{
+    float k = x * 0.159154943f;
+    int n = (int)(k + (k >= 0 ? 0.5f : -0.5f));
+    x -= (float)n * TAU;
+    if (x > 1.57079633f) x = PI - x; else if (x < -1.57079633f) x = -PI - x;
+    float x2 = x * x;
+    return x * (1.0f + x2 * (-0.166666667f + x2 * (0.00833333310f + x2 * (-0.000198408741f + x2 * 2.75255616e-6f))));
+}
+GI float cosf_(float x) { return sinf_(x + 1.57079633f); }
+GI float tanhf_(float x)
+{
+    if (x > 4.97f) return 1.0f;
+    if (x < -4.97f) return -1.0f;
+    float x2 = x * x;
+    return x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2))) / (135135.0f + x2 * (62370.0f + x2 * (3150.0f + x2 * 28.0f)));
+}
+GI float sqrtf_(float x)
+{
+    if (x <= 0) return 0;
+    union { float f; uint32_t u; } v = {x};
+    v.u = 0x1fbd1df5U + (v.u >> 1);
+    float y = v.f;
+    y = 0.5f * (y + x / y); y = 0.5f * (y + x / y);
+    return y;
+}
+/* setTargetAtTime: per-sample approach factor for a time constant. */
+GI float tc_coef(float tc) { return tc <= 0.00001f ? 1.0f : 1.0f - expf_(-1.0f / (tc * FS)); }
+GI float decay_mul(float tc) { return tc <= 0.00001f ? 0.0f : expf_(-1.0f / (tc * FS)); }
+GI float mtof(float m) { return 440.0f * exp2f_((m - 69.0f) / 12.0f); }
+static uint32_t rng = 0x9e3779b9U;
+GI float rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float)(int32_t)rng * (1.0f / 2147483648.0f); }
+GI float rnd01(void) { return (rnd() + 1.0f) * 0.5f; }
+
+/* ------------------------------------------------------------- filters
+ * Biquads with the Web Audio formulas. Web Audio's lowpass/highpass take Q in
+ * dB; the web app's offline biq() (drum synthesis) takes a plain Q (LPR/HPR). */
+struct bq { float b0, b1, b2, a1, a2, z1, z2; };
+enum { BQ_OFF, BQ_LP, BQ_HP, BQ_BP, BQ_PEAK, BQ_LSHELF, BQ_HSHELF, BQ_LPR, BQ_HPR };
+GI float bq_run(struct bq *f, float x)
+{
+    float y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+static AC void bq_set(struct bq *f, unsigned type, float freq, float q, float gain, float rate)
+{
+    float b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+    freq = clampf(freq, 10.0f, rate * 0.4985f);
+    float w = TAU * freq / rate, s = sinf_(w), c = cosf_(w);
+    if (type == BQ_LP || type == BQ_HP || type == BQ_LPR || type == BQ_HPR) {
+        float qq = type == BQ_LPR || type == BQ_HPR ? q : db2lin(q);
+        float al = s / (2.0f * maxf(qq, 0.0001f));
+        if (type == BQ_LP || type == BQ_LPR) { b0 = (1 - c) * 0.5f; b1 = 1 - c; b2 = b0; }
+        else { b0 = (1 + c) * 0.5f; b1 = -(1 + c); b2 = b0; }
+        a0 = 1 + al; a1 = -2 * c; a2 = 1 - al;
+    } else if (type == BQ_BP) {
+        float al = s / (2.0f * maxf(q, 0.0001f));
+        b0 = al; b1 = 0; b2 = -al; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al;
+    } else if (type == BQ_PEAK) {
+        float A = db2lin(gain * 0.5f), al = s / (2.0f * maxf(q, 0.0001f));
+        b0 = 1 + al * A; b1 = -2 * c; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * c; a2 = 1 - al / A;
+    } else if (type == BQ_LSHELF || type == BQ_HSHELF) {
+        float A = db2lin(gain * 0.5f), al = s * 0.5f * 1.41421356f, k = 2.0f * sqrtf_(A) * al;
+        if (type == BQ_LSHELF) {
+            b0 = A * ((A + 1) - (A - 1) * c + k); b1 = 2 * A * ((A - 1) - (A + 1) * c); b2 = A * ((A + 1) - (A - 1) * c - k);
+            a0 = (A + 1) + (A - 1) * c + k; a1 = -2 * ((A - 1) + (A + 1) * c); a2 = (A + 1) + (A - 1) * c - k;
+        } else {
+            b0 = A * ((A + 1) + (A - 1) * c + k); b1 = -2 * A * ((A - 1) + (A + 1) * c); b2 = A * ((A + 1) + (A - 1) * c - k);
+            a0 = (A + 1) - (A - 1) * c + k; a1 = 2 * ((A - 1) - (A + 1) * c); a2 = (A + 1) - (A - 1) * c - k;
+        }
+    }
+    float r = 1.0f / a0;
+    f->b0 = b0 * r; f->b1 = b1 * r; f->b2 = b2 * r; f->a1 = a1 * r; f->a2 = a2 * r;
+}
+GI void bq_clear(struct bq *f) { f->z1 = f->z2 = 0; }
+GI void bq_pass(struct bq *f) { f->b0 = 1; f->b1 = f->b2 = f->a1 = f->a2 = 0; }
+
+/* Dynamics compressor (DynamicsCompressorNode + the app's compMakeup).
+ * Chrome adds (1/full-range gain)^0.6 makeup, the app 0.4 more: together
+ * -threshold x (1 - 1/ratio) dB. */
+struct comp { float th, ratio, knee, att, rel, makeup, g; uint8_t on; };
+static AC void comp_set(struct comp *c, const struct gke_comp *p, float knee, unsigned makeup_app)
+{
+    float ra = p->on ? maxf(p->ra, 1.0f) : 1.0f;
+    c->on = ra > 1.001f;
+    c->th = p->th; c->ratio = ra; c->knee = knee;
+    c->att = decay_mul(maxf(p->at, 0.0003f)); c->rel = decay_mul(maxf(p->re, 0.005f));
+    c->makeup = c->on ? db2lin(-p->th * (1.0f - 1.0f / ra) * (makeup_app ? 1.0f : 0.6f)) : 1.0f;
+}
+GI float comp_gain(struct comp *c, float level)
+{
+    float x = lin2db(level + 1e-9f), d = x - c->th, W = c->knee, y;
+    if (2.0f * d < -W) y = x;
+    else if (W > 0 && 2.0f * d <= W) { float t = d + W * 0.5f; y = x + (1.0f / c->ratio - 1.0f) * t * t / (2.0f * W); }
+    else y = c->th + d / c->ratio;
+    float gr = y - x;
+    c->g = gr < c->g ? c->att * c->g + (1.0f - c->att) * gr : c->rel * c->g + (1.0f - c->rel) * gr;
+    return db2lin(c->g) * c->makeup;
+}
+/* StereoPannerNode, equal power. Mono input: */
+GI void pan_mono(float pan, float *l, float *r)
+{
+    float x = (clampf(pan, -1, 1) + 1.0f) * 0.5f * 1.57079633f;
+    *l = cosf_(x); *r = sinf_(x);
+}
+/* Stereo input: */
+GI void pan_stereo(float pan, float *L, float *R)
+{
+    pan = clampf(pan, -1, 1);
+    float x = (pan <= 0 ? pan + 1.0f : pan) * 1.57079633f, gl = cosf_(x), gr = sinf_(x), l = *L, r = *R;
+    if (pan <= 0) { *L = l + r * gl; *R = r * gr; } else { *L = l * gl; *R = r + l * gr; }
+}
+/* shaperCurve(k): tanh(a x)/tanh(a), a = 1 + 30 k, input clamped to [-1, 1]. */
+GI float shaper(float x, float a, float norm) { return tanhf_(a * clampf(x, -1, 1)) * norm; }
+
+/* ------------------------------------------------------------- presets */
+unsigned gke_bass_presets_count(void) { return GKE_BASS_PRESETS; }
+const struct gke_bass_preset *gke_bass_preset(unsigned i) { return i < GKE_BASS_PRESETS ? &gke_bass_presets[i] : NULL; }
+unsigned gke_kits_count(void) { return GKE_KITS; }
+const struct gke_kit *gke_kit(unsigned i) { return i < GKE_KITS ? &gke_kits[i] : NULL; }
+unsigned gke_fx_presets_count(unsigned fx) { return fx < GKE_FX ? gke_fx_counts[fx] : 0; }
+const struct gke_fx_preset *gke_fx_preset(unsigned fx, unsigned i) { return fx < GKE_FX && i < gke_fx_counts[fx] ? &gke_fx_presets[fx][i] : NULL; }
+const char *gke_div_name(unsigned i) { return i < GKE_DIVS ? gke_div_names[i] : ""; }
+unsigned gke_divs_count(void) { return GKE_DIVS; }
+
+/* defEQ() and laneComp() */
+static void eq_defaults(struct gke_eq eq[GKE_EQ_BANDS])
+{
+    static const float f[GKE_EQ_BANDS] = {80, 400, 2500, 8000, 20000}, q[GKE_EQ_BANDS] = {0.7f, 1, 1, 0.7f, 0.71f};
+    for (unsigned b = 0; b < GKE_EQ_BANDS; ++b) { eq[b].f = f[b]; eq[b].g = 0; eq[b].q = q[b]; eq[b].slope24 = 0; }
+}
+static void lane_comp(struct gke_comp *c) { c->on = 0; c->th = -18; c->ra = 4; c->at = 0.003f; c->re = 0.1f; }
+void gke_bass_load(struct gke_sound *s, unsigned preset)
+{
+    if (preset >= GKE_BASS_PRESETS) return;
+    s->bass_preset = (uint8_t)preset;
+    s->synth = gke_bass_presets[preset].p;
+    s->benv = gke_bass_presets[preset].env;
+}
+/* setKit: each lane keeps its role (findRole, ROLE_FALLBACK). */
+static unsigned find_role(const struct gke_kit *k, unsigned role)
+{
+    /* kick2 snare2 phh ride shaker cowbell clave mtom -> kick snare chh crash chh rim rim ltom */
+    static const int8_t fallback[17] = {-1, 0, -1, 2, -1, -1, -1, 6, -1, -1, 9, -1, -1, 12, 6, 4, 4};
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned i = 0; i < k->sounds; ++i) if (k->role[i] == role) return i;
+        if (role >= 17 || fallback[role] < 0) break;
+        role = (unsigned)fallback[role];
+    }
+    return 0;
+}
+void gke_kit_load(struct gke_sound *s, unsigned kit)
+{
+    if (kit >= GKE_KITS) return;
+    const struct gke_kit *old = &gke_kits[s->kit < GKE_KITS ? s->kit : 0];
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        unsigned snd = s->lane[l].snd < old->sounds ? s->lane[l].snd : old->sounds - 1U;
+        s->lane[l].snd = (uint8_t)find_role(&gke_kits[kit], old->role[snd]);
+    }
+    s->kit = (uint8_t)kit;
+}
+void gke_fx_load(struct gke_sound *s, unsigned fx, unsigned preset)
+{
+    const struct gke_fx_preset *p = gke_fx_preset(fx, preset);
+    if (!p) return;
+    struct gke_fx *f = &s->fx[fx];
+    f->on = 1; f->preset = (uint8_t)preset;
+    for (unsigned k = 0; k < 3; ++k) f->p[k] = p->p[k];
+    if (fx == GKE_FX_REVERB) { f->ir = p->ir; f->pd = p->pd; }
+    if (fx == GKE_FX_DELAY) f->tone = p->tone;
+}
+/* defaultSong() */
+void gke_defaults(struct gke_sound *s)
+{
+    static const float pans[GK_LANES] = {0, 0, 0.2f, 0.2f, 0, -0.25f, 0.25f, -0.15f};
+    memset(s, 0, sizeof *s);
+    s->bpm = 112; s->swing = 0; s->master = 0.85f;
+    s->drums.level = 0.9f; s->drums.pan = 0; eq_defaults(s->drums.eq);
+    s->drums.comp = (struct gke_comp){1, -14, 3, 0.005f, 0.12f};
+    s->drums.lfo = (struct gke_lfo){0, GKE_LFO_CUTOFF, 2, 0};
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        struct gke_lane *L = &s->lane[l];
+        L->level = 0.85f; L->pan = pans[l];
+        L->send[0] = l == 1 || l == 4 ? 0.18f : 0;
+        L->a = 0; L->d = 1; L->p = 0; L->t = 1;
+        lane_comp(&L->comp);
+    }
+    s->kit = 0;
+    for (unsigned l = 0; l < GK_LANES; ++l) s->lane[l].snd = gke_kits[0].lane[l];
+    gke_bass_load(s, 0);
+    s->gate = 0.6f;
+    s->bass.level = 0.8f; s->bass.pan = 0; eq_defaults(s->bass.eq);
+    s->bass.comp = (struct gke_comp){1, -16, 4, 0.01f, 0.15f};
+    s->bass.lfo = (struct gke_lfo){0, GKE_LFO_CUTOFF, 3, 0};
+    s->bsend[0] = 0.06f; s->bsend[1] = 0.08f; s->bsend[2] = 0.15f; s->bsend[3] = 0;
+    /* fx:[{on,p:[.45,.4,.75]},{on,p:[5,.3,.6]},{on,p:[.5,.4,.8]},{on,p:[.5,.6,.5]}], reverb hall pd .015, delay tone 4500 */
+    static const float fp[GKE_FX][3] = {{0.45f, 0.4f, 0.75f}, {5, 0.3f, 0.6f}, {0.5f, 0.4f, 0.8f}, {0.5f, 0.6f, 0.5f}};
+    for (unsigned i = 0; i < GKE_FX; ++i) {
+        s->fx[i].on = 1; s->fx[i].preset = 255;
+        for (unsigned k = 0; k < 3; ++k) s->fx[i].p[k] = fp[i][k];
+    }
+    s->fx[0].ir = GKE_IR_HALL; s->fx[0].pd = 0.015f; s->fx[1].tone = 4500;
+}
+
+/* ------------------------------------------------------- drum synthesis
+ * The 808/909 engine kits (renderEngine) are played live: each role is a
+ * recipe of the web app's building blocks (sine, metal, noise, clap,
+ * cowbell, filters, drive), then engLoud + norm: out = ROLE_GAIN x
+ * tanh(k x / peak) / tanh(k). The peak is measured once per lane setting in
+ * the control task (gke_publish). */
+enum { R_KICK, R_KICK2, R_SNARE, R_SNARE2, R_RIM, R_CLAP, R_CHH, R_PHH, R_OHH, R_LTOM, R_MTOM, R_HTOM,
+       R_CRASH, R_RIDE, R_SHAKER, R_COWBELL, R_CLAVE, R_ROLES };
+static AD const float role_gain[R_ROLES] = {0.9f, 0.9f, 0.9f, 0.9f, 0.6f, 0.8f, 0.55f, 0.45f, 0.55f, 0.9f, 0.9f, 0.9f,
+                                         0.5f, 0.45f, 0.4f, 0.55f, 0.6f};
+static AD const float eng_loud[R_ROLES] = {1.5f, 1.5f, 3.2f, 1.5f, 2.2f, 3.2f, 2.6f, 1.5f, 2.6f, 1.7f, 1.7f, 1.7f,
+                                        2, 2, 2.4f, 2, 1.5f};
+struct recipe {
+    float f1, sw1, swt1, tc1, g1;            /* sine with pitch sweep: f (1 + sw e^-t/swt) */
+    float f2, tc2, g2;                       /* plain decaying sine */
+    float ng, ntc, natt, nlen;               /* noise (natt attack, nlen: only that long) */
+    uint8_t nf1, nf2, clap; float nf1f, nf1q, nf2f, nf2q, clap_tail;
+    float mg, mmul, mtc, matt; uint8_t mf1, mf2; float mf1f, mf1q, mf2f, mf2q;   /* metal: 6 squares */
+    float cg, cmul, ctc;                     /* cowbell: 540/800 Hz squares */
+    uint8_t pf; float pff, pfq;              /* filter on the sum */
+    float drive, len;                        /* drive(x, a) amount (0 off), seconds */
+};
+static AC void recipe_build(struct recipe *r, unsigned engine, unsigned role, float d, float p)
+{
+    memset(r, 0, sizeof *r);
+    float m = 0.1f + 0.9f * d, pt = exp2f_(p / 12.0f), hold = 0;
+#define SINE(f, tc, sw, swt) (r->f1 = (f), r->tc1 = (tc), r->sw1 = (sw), r->swt1 = (swt), r->g1 = 1, hold = maxf(hold, (tc) * 7))
+#define SNARE(f, tcT, tcN, amt, color) (SINE(f, tcT, 0.3f, 0.01f), r->g1 = 0.7f, r->f2 = (f) * 1.62f, r->tc2 = (tcT) * 0.7f, r->g2 = 0.42f, \
+        r->ng = (amt) * 1.3f, r->ntc = (tcN), r->nf1 = BQ_HPR, r->nf1f = 900, r->nf1q = 0.707f, r->nf2 = BQ_LPR, r->nf2f = (color), r->nf2q = 0.707f, \
+        hold = maxf(hold, (tcN) * 7))
+#define HAT(tc, br, amt, mul) (r->mg = 1, r->mmul = (mul), r->mtc = (tc), r->matt = 0.0008f, r->mf1 = BQ_BP, r->mf1f = 10000, r->mf1q = 0.8f, \
+        r->mf2 = BQ_HPR, r->mf2f = 7000, r->mf2q = 0.707f, r->ng = (amt), r->ntc = (tc), r->natt = 0.0008f, r->nf1 = BQ_HPR, \
+        r->nf1f = 7000 + (br) * 2000, r->nf1q = 0.707f, hold = (tc) * 7 + 0.01f)
+#define CLAP(tail, color) (r->ng = 1, r->clap = 1, r->clap_tail = (tail), r->nf1 = BQ_BP, r->nf1f = (color), r->nf1q = 1.1f, \
+        r->nf2 = BQ_HPR, r->nf2f = 500, r->nf2q = 0.707f, hold = 0.05f + (tail) * 6)
+#define RIM(mul) (SINE(1700 * (mul), 0.006f, 0, 0.03f), r->f2 = 480 * (mul), r->tc2 = 0.012f, r->g2 = 0.6f, r->ng = 0.3f, r->ntc = 0.002f, \
+        r->nlen = 0.01f, r->pf = BQ_HPR, r->pff = 300, r->pfq = 0.707f, hold = 0.08f)
+#define CYM(tc, br) (r->mg = 1, r->mmul = 1.1f, r->mtc = (tc), r->matt = 0.002f, r->mf1 = BQ_HPR, r->mf1f = 4500, r->mf1q = 0.707f, \
+        r->ng = 0.6f + (br) * 0.2f, r->ntc = (tc), r->natt = 0.002f, r->nf1 = BQ_HPR, r->nf1f = 5000, r->nf1q = 0.707f, hold = (tc) * 6)
+#define TOM(f, tc, nz) (SINE(f, tc, 0.45f, 0.05f), r->ng = (nz), r->ntc = 0.02f, r->nlen = 0.1f, r->nf1 = BQ_LPR, r->nf1f = 3000, r->nf1q = 0.707f)
+#define COWBELL(mul, tc) (r->cg = 1, r->cmul = (mul), r->ctc = (tc), r->pf = BQ_BP, r->pff = 850 * (mul), r->pfq = 2.2f, hold = 0.6f)
+    if (engine == 1) {   /* 808 */
+        switch (role) {
+        case R_KICK: case R_KICK2: SINE(49 * pt, 0.32f * m, 1.1f, 0.012f); r->drive = 0.15f; hold = 2.4f * m + 0.05f; break;
+        case R_SNARE: case R_SNARE2: SNARE(185 * pt, 0.05f * m, 0.08f * m, 0.6f, 7000); break;
+        case R_LTOM: SINE(82 * pt, 0.16f * m, 0.25f, 0.06f); break;
+        case R_MTOM: SINE(112 * pt, 0.14f * m, 0.25f, 0.06f); break;
+        case R_HTOM: SINE(155 * pt, 0.12f * m, 0.25f, 0.06f); break;
+        case R_RIM: RIM(pt); break;
+        case R_CLAP: CLAP(0.07f * m + 0.01f, 1200); break;
+        case R_CHH: case R_PHH: HAT(0.028f * m + 0.004f, 0.9f, 0.1f, pt); break;
+        case R_OHH: HAT(0.22f * m + 0.01f, 0.9f, 0.1f, pt); break;
+        case R_CRASH: case R_RIDE: CYM(0.7f * m + 0.05f, 0.6f); break;
+        case R_COWBELL: COWBELL(pt, 0.12f * m + 0.01f); break;
+        case R_SHAKER: r->ng = 1; r->ntc = 0.018f * m + 0.003f; r->nf1 = BQ_HPR; r->nf1f = 5000; r->nf1q = 0.707f; hold = 0.2f; break;
+        default: SINE(2500 * pt, 0.022f * m + 0.003f, 0, 0.03f); hold = 0.3f; break;
+        }
+    } else {             /* 909 (and the sampled kits' fallback without a sample bank) */
+        switch (role) {
+        case R_KICK: case R_KICK2: SINE(52 * pt, 0.13f * m + 0.01f, 2.6f, 0.02f); r->ng = 0.55f * 0.7f; r->ntc = 0.0015f; r->nlen = 0.02f;
+            r->nf1 = BQ_LPR; r->nf1f = 5000; r->nf1q = 0.707f; r->drive = 0.5f; hold += 0.05f; break;
+        case R_SNARE: case R_SNARE2: SNARE(190 * pt, 0.04f * m, 0.11f * m + 0.01f, 0.95f, 11000); break;
+        case R_LTOM: TOM(95 * pt, 0.13f * m + 0.01f, 0.15f); break;
+        case R_MTOM: TOM(135 * pt, 0.12f * m + 0.01f, 0.15f); break;
+        case R_HTOM: TOM(185 * pt, 0.1f * m + 0.01f, 0.15f); break;
+        case R_RIM: case R_CLAVE: RIM(pt * 1.05f); break;
+        case R_CLAP: CLAP(0.09f * m + 0.01f, 1300); break;
+        case R_CHH: case R_PHH: case R_SHAKER: HAT(0.03f * m + 0.004f, 1, 1.2f, pt); break;
+        case R_OHH: HAT(0.2f * m + 0.01f, 1, 1.2f, pt); break;
+        case R_CRASH: CYM(0.6f * m + 0.05f, 1); break;
+        case R_COWBELL: COWBELL(pt, 0.09f); break;
+        default: {       /* ride: synRide(.8m+.05) */
+            float tc = 0.8f * m + 0.05f;
+            r->mg = 1; r->mmul = 1.25f; r->mtc = tc; r->mf1 = BQ_BP; r->mf1f = 6000; r->mf1q = 1.4f;
+            r->ng = 0.15f; r->ntc = tc; r->nf1 = BQ_HPR; r->nf1f = 8000; r->nf1q = 0.707f;
+            r->f2 = 3150; r->tc2 = 0.3f; r->g2 = 0.25f; hold = tc * 5;
+        }
+        }
+    }
+    r->len = maxf(hold, 0.05f);
+#undef SINE
+#undef SNARE
+#undef HAT
+#undef CLAP
+#undef RIM
+#undef CYM
+#undef TOM
+#undef COWBELL
+}
+/* One synthesised hit, running state. */
+struct dsynth {
+    struct recipe r;
+    float t, ph1, ph2, e1, e1m, e2, e2m, en, enm, em, emm, ec1, ec1m, ec2, ec2m, cp1, cp2, sw, swm;
+    float mph[6], mf[6];
+    struct bq nb1, nb2, mb1, mb2, pb;
+    float dk, dn;   /* drive k and 1/tanh(k) */
+};
+static AD const float metal_f[6] = {205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f};
+static AC void dsynth_start(struct dsynth *v)
+{
+    const struct recipe *r = &v->r;
+    v->t = 0; v->ph1 = v->ph2 = 0;
+    v->e1 = 1; v->e1m = decay_mul(r->tc1); v->e2 = 1; v->e2m = decay_mul(r->tc2);
+    v->en = 1; v->enm = decay_mul(r->ntc); v->em = 1; v->emm = decay_mul(r->mtc);
+    v->ec1 = 1; v->ec1m = decay_mul(0.012f); v->ec2 = 1; v->ec2m = decay_mul(r->ctc); v->cp1 = v->cp2 = 0;
+    v->sw = 1; v->swm = decay_mul(r->swt1);
+    for (unsigned j = 0; j < 6; ++j) { v->mph[j] = rnd01(); v->mf[j] = metal_f[j] * r->mmul / FS; }
+    bq_clear(&v->nb1); bq_clear(&v->nb2); bq_clear(&v->mb1); bq_clear(&v->mb2); bq_clear(&v->pb);
+    if (r->nf1) bq_set(&v->nb1, r->nf1, r->nf1f, r->nf1q, 0, FS); else bq_pass(&v->nb1);
+    if (r->nf2) bq_set(&v->nb2, r->nf2, r->nf2f, r->nf2q, 0, FS); else bq_pass(&v->nb2);
+    if (r->mf1) bq_set(&v->mb1, r->mf1, r->mf1f, r->mf1q, 0, FS); else bq_pass(&v->mb1);
+    if (r->mf2) bq_set(&v->mb2, r->mf2, r->mf2f, r->mf2q, 0, FS); else bq_pass(&v->mb2);
+    if (r->pf) bq_set(&v->pb, r->pf, r->pff, r->pfq, 0, FS); else bq_pass(&v->pb);
+    v->dk = r->drive > 0 ? 1.0f + r->drive * 5.0f : 0;
+    v->dn = v->dk > 0 ? 1.0f / tanhf_(v->dk) : 1;
+}
+/* One raw sample (before engLoud/norm). */
+GI float dsynth_tick(struct dsynth *v)
+{
+    const struct recipe *r = &v->r;
+    float t = v->t, x = 0;
+    v->t = t + 1.0f / FS;
+    if (r->g1 > 0) {
+        v->ph1 += TAU * r->f1 * (1.0f + r->sw1 * v->sw) / FS; v->sw *= v->swm;
+        if (v->ph1 > TAU) v->ph1 -= TAU;
+        x += sinf_(v->ph1) * v->e1 * r->g1; v->e1 *= v->e1m;
+    }
+    if (r->g2 > 0) {
+        v->ph2 += TAU * r->f2 / FS; if (v->ph2 > TAU) v->ph2 -= TAU;
+        x += sinf_(v->ph2) * v->e2 * r->g2; v->e2 *= v->e2m;
+    }
+    if (r->ng > 0 && (r->nlen <= 0 || t < r->nlen)) {
+        float n = bq_run(&v->nb2, bq_run(&v->nb1, rnd())), e;
+        if (r->clap) {
+            e = 0;
+            static AD const float at[3] = {0, 0.011f, 0.023f};
+            for (unsigned k = 0; k < 3; ++k) if (t >= at[k] && t < at[k] + 0.03f) e += expf_(-(t - at[k]) / 0.0045f);
+            if (t > 0.03f) e += 0.7f * expf_(-(t - 0.03f) / r->clap_tail);
+        } else { e = v->en; v->en *= v->enm; if (r->natt > 0 && t < r->natt) e *= t / r->natt; }
+        x += n * e * r->ng;
+    }
+    if (r->mg > 0) {
+        float s = 0;
+        for (unsigned j = 0; j < 6; ++j) { v->mph[j] += v->mf[j]; if (v->mph[j] >= 1) v->mph[j] -= 1; s += v->mph[j] < 0.5f ? 1.0f : -1.0f; }
+        float e = v->em; v->em *= v->emm;
+        if (r->matt > 0 && t < r->matt) e *= t / r->matt;
+        x += bq_run(&v->mb2, bq_run(&v->mb1, s / 6.0f)) * e * r->mg;
+    }
+    if (r->cg > 0) {
+        v->cp1 += 540 * r->cmul / FS; v->cp2 += 800 * r->cmul / FS;
+        if (v->cp1 >= 1) v->cp1 -= 1;
+        if (v->cp2 >= 1) v->cp2 -= 1;
+        x += ((v->cp1 < 0.5f ? 1.0f : -1.0f) + (v->cp2 < 0.5f ? 1.0f : -1.0f)) * (0.6f * v->ec1 + 0.4f * v->ec2);
+        v->ec1 *= v->ec1m; v->ec2 *= v->ec2m;
+    }
+    x = bq_run(&v->pb, x);
+    if (v->dk > 0) x = tanhf_(x * v->dk) * v->dn;
+    return x;
+}
+/* Peak of a recipe's first 0.3 s (control task). */
+static float recipe_peak(unsigned engine, unsigned role, float d, float p)
+{
+    static struct dsynth v;
+    recipe_build(&v.r, engine, role, d, p);
+    dsynth_start(&v);
+    float m = 0;
+    unsigned n = (unsigned)(minf(v.r.len, 0.3f) * FS);
+    for (unsigned i = 0; i < n; ++i) { float x = absf(dsynth_tick(&v)); if (x > m) m = x; }
+    return m > 1e-6f ? m : 1.0f;
+}
+
+/* ---------------------------------------------------------------- state */
+static const struct gk_pattern (*pats)[GK_SLOTS];
+static struct gke_sound live;              /* audio copy of the settings */
+static volatile uint8_t live_dirty;
+static float lane_peak[GK_LANES];          /* engine kits: raw peak per lane */
+static struct gke_transport tp;            /* audio owns; control edits under LOCK */
+static float next_in;                      /* samples to the next step */
+static uint8_t bass_slide, bass_tail;
+static volatile uint16_t hit_mask;         /* auditions from the control task */
+static uint8_t hit_vel[GK_LANES];
+static volatile uint16_t note_req;         /* note | velocity<<7 | 0x8000 pending */
+static uint8_t samples_ready;
+static const uint8_t *kit_data[GK_LANES];
+static uint32_t kit_frames[GK_LANES];
+enum { KIT_RAM = 98304 };                  /* about 4.3 s of SEA5 sound per kit */
+static uint8_t kit_ram[KIT_RAM];
+
+/* AudioParam automation: linear ramp, then setTargetAtTime. */
+struct ramp { float v, inc; uint32_t n; float tgt, k; };
+GI float ramp_tick(struct ramp *r)
+{
+    if (r->n) { r->v += r->inc; --r->n; } else r->v += (r->tgt - r->v) * r->k;
+    return r->v;
+}
+GI void ramp_lin(struct ramp *r, float peak, float secs, float tgt, float tc)
+{
+    uint32_t n = (uint32_t)(maxf(secs, 1.0f / FS) * FS);
+    r->inc = (peak - r->v) / (float)n; r->n = n; r->tgt = tgt; r->k = tc_coef(tc);
+}
+GI void ramp_to(struct ramp *r, float tgt, float tc) { r->n = 0; r->tgt = tgt; r->k = tc_coef(tc); }
+
+/* ----------------------------------------------------------- drum voices
+ * playDrum: one voice per hit, lane level x velocity, attack a x 0.1 s,
+ * sampled kits decay (d < 0.995), tone lowpass (t < 0.99), pan, sends. */
+enum { DVOICES = 16 };
+struct dvoice {
+    uint8_t active, lane, role, sampled, tone_on;
+    float lvl, pl, pr, send[4];
+    uint32_t n, att_n, dec_at, end_n;
+    float env, env_mul, fade, fade_mul;
+    struct bq tone;
+    float pos, step; int32_t grp; int16_t pa[FM1_SEA_GROUP], pb[FM1_SEA_GROUP]; int32_t st[8]; uint32_t frames; const uint8_t *data;
+    float k, kn, inv, rg;      /* engine kits: rg x tanh(k x inv) x kn */
+    uint32_t age;
+    struct dsynth s;
+};
+static struct dvoice dv[DVOICES];
+static uint32_t dv_age;
+static float lane_buf[GK_LANES][2][FM1_BLOCK_FRAMES];
+static float send_buf[GKE_FX][2][FM1_BLOCK_FRAMES];
+static float drum_buf[2][FM1_BLOCK_FRAMES], bass_buf[FM1_BLOCK_FRAMES];
+static float dfx = 1;                      /* drum sends, off while the drums are muted */
+
+static AC int sea_group(struct dvoice *v, int32_t g, int16_t *pcm)
+{
+    unsigned chunk = (unsigned)g / 16U, gi = (unsigned)g % 16U;
+    if ((chunk + 1U) * 228U > ((v->frames + 319U) / 320U) * 228U) return -1;
+    return fm1_sea_decode_groups(v->data + chunk * 228U, 228U, 5, gke_dqt, gi, gi, v->st, pcm);
+}
+GI float sea_at(struct dvoice *v, uint32_t i)
+{
+    int32_t g = (int32_t)(i / FM1_SEA_GROUP);
+    while (g > v->grp + 1) {
+        for (unsigned k = 0; k < FM1_SEA_GROUP; ++k) v->pa[k] = v->pb[k];
+        ++v->grp;
+        if (sea_group(v, v->grp + 1, v->pb)) { for (unsigned k = 0; k < FM1_SEA_GROUP; ++k) v->pb[k] = 0; }
+    }
+    const int16_t *p = g == v->grp ? v->pa : v->pb;
+    return (float)p[i % FM1_SEA_GROUP] * (1.0f / 32768.0f);
+}
+static AC void drum_trigger(unsigned l, float vel, int throw_fx)
+{
+    const struct gke_kit *kit = &gke_kits[live.kit < GKE_KITS ? live.kit : 0];
+    const struct gke_lane *L = &live.lane[l];
+    unsigned snd = L->snd < kit->sounds ? L->snd : 0U, role = kit->role[snd];
+    unsigned sampled = !kit->engine && samples_ready && kit_data[l] && kit_frames[l] > 1;
+    /* Closed or pedal hat chokes the open hat. */
+    if (role == R_CHH || role == R_PHH)
+        for (unsigned i = 0; i < DVOICES; ++i)
+            if (dv[i].active && dv[i].role == R_OHH) dv[i].fade_mul = decay_mul(0.008f);
+    struct dvoice *v = &dv[0];
+    for (unsigned i = 0; i < DVOICES; ++i) {
+        if (!dv[i].active) { v = &dv[i]; break; }
+        if (dv[i].age < v->age) v = &dv[i];
+    }
+    v->active = 1; v->lane = (uint8_t)l; v->role = (uint8_t)role; v->sampled = (uint8_t)sampled; v->age = ++dv_age;
+    v->lvl = L->level * vel * kit->out;
+    pan_mono(L->pan, &v->pl, &v->pr);
+    for (unsigned i = 0; i < 4; ++i) v->send[i] = throw_fx == (int)i ? 1.0f : L->send[i];
+    v->n = 0; v->att_n = (uint32_t)(maxf(0.0005f, L->a * 0.1f) * FS);
+    v->fade = 1; v->fade_mul = 1; v->env = 1; v->env_mul = 1; v->dec_at = 0xffffffffU;
+    v->tone_on = L->t < 0.99f;
+    if (v->tone_on) { bq_set(&v->tone, BQ_LP, 150.0f * exp2f_(L->t * 7.0f), 1, 0, FS); bq_clear(&v->tone); }
+    if (sampled) {
+        float rate = exp2f_(L->p / 12.0f);
+        v->data = kit_data[l]; v->frames = kit_frames[l];
+        v->pos = 0; v->step = rate * 32000.0f / FS; v->grp = 0;
+        for (unsigned k = 0; k < 8; ++k) v->st[k] = 0;
+        if (sea_group(v, 0, v->pa)) { v->active = 0; return; }
+        if (sea_group(v, 1, v->pb)) for (unsigned k = 0; k < FM1_SEA_GROUP; ++k) v->pb[k] = 0;
+        float dur = (float)v->frames / 32000.0f / rate;
+        v->end_n = (uint32_t)(dur * FS);
+        if (L->d < 0.995f) {
+            float tc = maxf(0.003f, L->d * L->d * dur * 0.3f);
+            v->dec_at = v->att_n; v->env_mul = decay_mul(tc);
+            uint32_t e = v->att_n + (uint32_t)(tc * 8 * FS);
+            if (e < v->end_n) v->end_n = e;
+        }
+    } else {
+        unsigned engine = kit->engine ? kit->engine : 2U;
+        recipe_build(&v->s.r, engine, role, L->d, kit->engine ? L->p : 0);
+        dsynth_start(&v->s);
+        v->end_n = (uint32_t)(v->s.r.len * FS);
+        v->k = eng_loud[role]; v->kn = 1.0f / tanhf_(v->k); v->inv = 1.0f / lane_peak[l]; v->rg = role_gain[role];
+        if (!kit->engine) {   /* sampled kit without its samples: level as engine, pitch by rate */
+            v->inv = 1.0f / lane_peak[l];
+        }
+    }
+}
+static AC void drums_render(unsigned at, unsigned n)
+{
+    for (unsigned i = 0; i < DVOICES; ++i) {
+        struct dvoice *v = &dv[i];
+        if (!v->active) continue;
+        if (v->sampled && !samples_ready) { v->active = 0; continue; }
+        float *L = lane_buf[v->lane][0] + at, *R = lane_buf[v->lane][1] + at;
+        for (unsigned k = 0; k < n; ++k) {
+            if (v->n >= v->end_n || v->fade < 0.0001f) { v->active = 0; break; }
+            float x;
+            if (v->sampled) {
+                uint32_t p = (uint32_t)v->pos;
+                if (p + 1U >= v->frames) { v->active = 0; break; }
+                float f = v->pos - (float)p, a = sea_at(v, p), b = sea_at(v, p + 1U);
+                x = a + (b - a) * f; v->pos += v->step;
+            } else x = v->rg * tanhf_(v->k * dsynth_tick(&v->s) * v->inv) * v->kn;
+            float g = v->lvl;
+            if (v->n < v->att_n) g *= (float)v->n / (float)v->att_n;
+            if (v->n >= v->dec_at) { g *= v->env; v->env *= v->env_mul; }
+            g *= v->fade; v->fade *= v->fade_mul;
+            ++v->n;
+            if (v->tone_on) x = bq_run(&v->tone, x);
+            x *= g;
+            float l = x * v->pl, r = x * v->pr;
+            L[k] += l; R[k] += r;
+            for (unsigned s = 0; s < 4; ++s)
+                if (v->send[s] > 0) { send_buf[s][0][at + k] += l * v->send[s] * dfx; send_buf[s][1][at + k] += r * v->send[s] * dfx; }
+        }
+    }
+}
+
+/* ------------------------------------------------------------ bass voice
+ * One mono voice per engine type, as moogOn/acidOn/fmOn/gtrNote. */
+GI float blep(float t, float dt)
+{
+    if (t < dt) { t /= dt; return t + t - t * t - 1.0f; }
+    if (t > 1.0f - dt) { t = (t - 1.0f) / dt; return t * t + t + t + 1.0f; }
+    return 0;
+}
+GI float osc(unsigned wave, float ph, float dt, float pw)
+{
+    switch (wave) {
+    case GKE_WAVE_SINE: return sinf_(TAU * ph);
+    case GKE_WAVE_TRI: return ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph;
+    case GKE_WAVE_SAW: return 2.0f * ph - 1.0f - blep(ph, dt);
+    case GKE_WAVE_SQUARE: { float q = ph + 0.5f; if (q >= 1) q -= 1; return (ph < 0.5f ? 1.0f : -1.0f) + blep(ph, dt) - blep(q, dt); }
+    case GKE_WAVE_PULSE: {   /* high for the last pw of the cycle, DC removed (the 8 Hz highpass) */
+        float e = 1.0f - pw, q = ph - e; if (q < 0) q += 1;
+        return (ph >= e ? 1.0f : -1.0f) + blep(q, dt) - blep(ph, dt) - (2.0f * pw - 1.0f);
+    }
+    default: return rnd() * 0.85f;
+    }
+}
+enum { KS_MAX = 2048 };
+struct ks { uint8_t on; uint16_t n, i; float damp, fph, fdt, fe, fem, t, norm; struct ramp amp; uint32_t left; float line[KS_MAX]; };
+static struct {
+    struct ramp vca, cut, mg;
+    float f, ftgt, fk;                 /* base pitch (Hz), glide target, approach factor */
+    float ph[3], pwm_ph, mph;
+    struct bq f1, f2, hp, tone;
+    unsigned coef_n;
+    struct ks ks[2]; uint8_t ks_cur;
+} bv;
+static float ks_tmp[KS_MAX];
+static float lfo_val[2];               /* drums, bass: current LFO output -1..1 */
+GI float vel_of(unsigned v) { return (float)v / 127.0f; }
+static AC void ks_start(struct ks *k, float midi, float vel)
+{
+    /* ksRender with KS_DEFAULT {damp .996, bright .4, pos .2, pop 0, fund .55}, then norm(.9). */
+    float f = mtof(midi);
+    unsigned N = (unsigned)(FS / f + 0.5f);
+    if (N < 2) N = 2;
+    if (N > KS_MAX) N = KS_MAX;
+    float y = 0, peak = 0;
+    for (unsigned i = 0; i < N; ++i) { y += (rnd() - y) * 0.4f; ks_tmp[i] = y; }
+    unsigned off = (unsigned)((float)N * 0.2f + 0.5f); if (off < 1) off = 1;
+    for (unsigned i = 0; i < N; ++i) { k->line[i] = ks_tmp[i] - ks_tmp[(i + off) % N] * 0.8f; if (absf(k->line[i]) > peak) peak = absf(k->line[i]); }
+    k->n = (uint16_t)N; k->i = 0; k->damp = 0.996f; k->fph = 0; k->fdt = f / FS; k->fe = 1; k->fem = decay_mul(1.1f); k->t = 0;
+    k->norm = 0.9f / (peak + 0.55f);
+    k->left = (uint32_t)(2.4f * FS); k->on = 1;
+    const struct gke_benv *e = &live.benv;
+    float pk = 0.25f + 0.75f * vel;
+    k->amp.v = 0; ramp_lin(&k->amp, pk, maxf(e->a, 0.001f), pk * e->s, maxf(e->d, 0.01f) / 3.0f);
+}
+GI float ks_tick(struct ks *k)
+{
+    unsigned i = k->i, nx = i + 1U == k->n ? 0U : i + 1U;
+    float cur = k->line[i];
+    k->line[i] = k->damp * (cur * 0.5f + k->line[nx] * 0.5f);
+    k->i = (uint16_t)nx;
+    k->fph += k->fdt; if (k->fph >= 1) k->fph -= 1;
+    float att = k->t < 0.004f ? k->t / 0.004f : 1.0f;
+    k->t += 1.0f / FS;
+    float x = cur + sinf_(TAU * k->fph) * 0.55f * k->fe * att;
+    k->fe *= k->fem;
+    if (k->left) --k->left; else k->on = 0;
+    return x * k->norm * ramp_tick(&k->amp);
+}
+static AC void bass_on(unsigned note, float vel, unsigned legato)
+{
+    const struct gke_synth *sy = &live.synth;
+    const struct gke_benv *e = &live.benv;
+    float f = mtof((float)note);
+    if (sy->type == GKE_GTR) {
+        struct ks *old = &bv.ks[bv.ks_cur];
+        if (old->on) ramp_to(&old->amp, 0, 0.012f);   /* mono bass: a new note cuts the old one */
+        bv.ks_cur ^= 1U;
+        ks_start(&bv.ks[bv.ks_cur], (float)note, vel);
+        return;
+    }
+    if (sy->type == GKE_MOOG) {
+        float gl = legato ? maxf(sy->glide, 0.045f) : sy->glide;
+        bv.ftgt = f;
+        if (gl > 0.003f) bv.fk = tc_coef(gl / 3.0f); else { bv.f = f; bv.fk = 1; }
+        if (legato) return;
+        float pk = 0.3f + 0.65f * vel, top = minf(16000.0f, sy->cut + sy->env * (0.4f + 1.1f * vel));
+        ramp_lin(&bv.vca, pk, maxf(e->a, 0.001f), pk * e->s, maxf(e->d, 0.01f) / 3.0f);
+        bv.cut.v = sy->cut; ramp_lin(&bv.cut, top, 0.004f, sy->cut, maxf(sy->fdec, 0.01f) / 3.0f);
+    } else if (sy->type == GKE_ACID) {
+        bv.ftgt = f;
+        if (legato) { bv.fk = tc_coef(0.02f); return; }    /* 303 slide, no retrigger */
+        bv.f = f; bv.fk = 1;
+        float ak = vel >= 0.9f ? sy->accent : 0, pk = 2.0f * (0.4f + 0.35f * vel) * (1.0f + 0.6f * ak);
+        float dec = ak > 0 ? minf(sy->decay, 0.22f) : sy->decay, top = minf(16000.0f, sy->cut + sy->envmod * (1.0f + 1.6f * ak));
+        ramp_lin(&bv.vca, pk, maxf(e->a, 0.002f), pk * e->s, maxf(e->d, 0.01f) / 3.0f);
+        bv.cut.v = sy->cut; ramp_lin(&bv.cut, top, 0.003f, sy->cut, maxf(dec, 0.02f) / 3.0f);
+    } else {
+        float mf = f * sy->ratio, pkI = sy->index * mf * (0.45f + 0.65f * vel);
+        bv.ftgt = f;
+        if (legato) { bv.fk = tc_coef(0.015f); ramp_to(&bv.mg, pkI * sy->msus, 0.02f); return; }
+        bv.f = f; bv.fk = 1; bv.ph[0] = bv.ph[1] = bv.mph = 0;      /* operators restart (DX style) */
+        bv.mg.v = pkI; ramp_to(&bv.mg, pkI * sy->msus, maxf(sy->mdec, 0.01f) / 3.0f);
+        float pk = 1.9f * (0.3f + 0.6f * vel);
+        ramp_lin(&bv.vca, pk, maxf(e->a, 0.001f), pk * e->s, maxf(e->d, 0.01f) / 3.0f);
+    }
+}
+static AC void bass_off(void)
+{
+    float rt = maxf(live.benv.r, 0.005f) / 3.0f;
+    if (live.synth.type == GKE_GTR) { struct ks *k = &bv.ks[bv.ks_cur]; if (k->on) ramp_to(&k->amp, 0, maxf(live.benv.r, 0.01f) / 3.0f); return; }
+    ramp_to(&bv.vca, 0, rt);
+}
+static AC void bass_render(unsigned at, unsigned n)
+{
+    const struct gke_synth *sy = &live.synth;
+    const struct gke_lfo *lfo = &live.bass.lfo;
+    float lcut = lfo->dest == GKE_LFO_CUTOFF ? lfo->depth * 4.0f : 0, lpit = lfo->dest == GKE_LFO_PITCH ? lfo->depth : 0;
+    float *out = bass_buf + at;
+    if (sy->type == GKE_GTR) {
+        for (unsigned k = 0; k < n; ++k) {
+            float x = 0;
+            for (unsigned j = 0; j < 2; ++j) if (bv.ks[j].on) x += ks_tick(&bv.ks[j]);
+            if ((bv.coef_n++ & 15U) == 0) bq_set(&bv.tone, BQ_LP, sy->tone * exp2f_(lcut * lfo_val[1]), 1, 0, FS);
+            out[k] += bq_run(&bv.tone, x);
+        }
+        return;
+    }
+    if (bv.vca.v < 0.00001f && bv.vca.tgt == 0 && !bv.vca.n) return;
+    float pm = exp2f_(lpit * lfo_val[1]);
+    if (sy->type == GKE_MOOG) {
+        float a = 1.0f + sy->drive * 0.5f * 30.0f, an = 1.0f / tanhf_(a);
+        float r1 = exp2f_((float)sy->o1oct), r2 = exp2f_((float)sy->o2oct + (float)sy->o2semi / 12.0f + sy->det / 1200.0f);
+        float rs = exp2f_((float)sy->suboct), gs = sy->sub * 0.6f, gn = sy->noise * 0.35f;
+        for (unsigned k = 0; k < n; ++k) {
+            bv.f += (bv.ftgt - bv.f) * bv.fk;
+            float f = bv.f * pm, dt[3] = {f * r1 / FS, f * r2 / FS, f * rs / FS};
+            bv.pwm_ph += sy->pwmrate / FS; if (bv.pwm_ph >= 1) bv.pwm_ph -= 1;
+            float pwm = sinf_(TAU * bv.pwm_ph), x = 0;
+            for (unsigned o = 0; o < 2; ++o) {
+                float pw = o ? sy->pw2 : sy->pw1, lg = 2.0f * minf(sy->pwmdepth, 0.48f - absf(pw - 0.5f));
+                pw = clampf(pw + 0.5f * lg * pwm, 0.02f, 0.98f);
+                x += osc(o ? sy->w2 : sy->w1, bv.ph[o], dt[o], pw) * (o ? sy->l2 : sy->l1);
+            }
+            x += osc(sy->subw, bv.ph[2], dt[2], 0.5f) * gs + rnd() * gn;
+            for (unsigned o = 0; o < 3; ++o) { bv.ph[o] += dt[o]; if (bv.ph[o] >= 1) bv.ph[o] -= 1; }
+            x = shaper(x, a, an);
+            float c = ramp_tick(&bv.cut);
+            if ((bv.coef_n++ & 15U) == 0) {
+                float fc = c * exp2f_(lcut * lfo_val[1]);
+                bq_set(&bv.f1, BQ_LP, fc, sy->res * 22.0f, 0, FS); bq_set(&bv.f2, BQ_LP, fc, sy->res * 4.0f, 0, FS);
+            }
+            x = bq_run(&bv.f2, bq_run(&bv.f1, x));
+            out[k] += x * ramp_tick(&bv.vca);
+        }
+    } else if (sy->type == GKE_ACID) {
+        float a = 1.0f + sy->drive * 0.8f * 30.0f, an = 1.0f / tanhf_(a);
+        for (unsigned k = 0; k < n; ++k) {
+            bv.f += (bv.ftgt - bv.f) * bv.fk;
+            float dt = bv.f * pm / FS;
+            float x = osc(sy->wave == GKE_WAVE_SAW ? GKE_WAVE_SAW : GKE_WAVE_SQUARE, bv.ph[0], dt, 0.5f);
+            bv.ph[0] += dt; if (bv.ph[0] >= 1) bv.ph[0] -= 1;
+            float c = ramp_tick(&bv.cut);
+            if ((bv.coef_n++ & 15U) == 0) {
+                float fc = c * exp2f_(lcut * lfo_val[1]);
+                bq_set(&bv.f1, BQ_LP, fc, sy->res * 25.0f, 0, FS); bq_set(&bv.f2, BQ_LP, fc * 1.2f, 0.7f + sy->res * 2.0f, 0, FS);
+                bq_set(&bv.hp, BQ_HP, 35, 1, 0, FS);
+            }
+            x = shaper(bq_run(&bv.hp, bq_run(&bv.f2, bq_run(&bv.f1, x))), a, an);
+            out[k] += x * ramp_tick(&bv.vca);
+        }
+    } else {
+        float a = 1.0f + sy->drive * 0.8f * 30.0f, an = 1.0f / tanhf_(a);
+        float det = exp2f_(sy->det / 1200.0f), g2 = sy->det != 0 ? 0.45f : 0;
+        for (unsigned k = 0; k < n; ++k) {
+            bv.f += (bv.ftgt - bv.f) * bv.fk;
+            float f = bv.f * pm, mf = f * sy->ratio, mod = sinf_(TAU * bv.mph) * ramp_tick(&bv.mg);
+            bv.mph += mf / FS; if (bv.mph >= 1) bv.mph -= 1;
+            float x = sinf_(TAU * bv.ph[0]) * 0.55f + sinf_(TAU * bv.ph[1]) * g2;
+            bv.ph[0] += (f + mod) / FS; bv.ph[1] += (f * det + mod) / FS;
+            for (unsigned o = 0; o < 2; ++o) { while (bv.ph[o] >= 1) bv.ph[o] -= 1; while (bv.ph[o] < 0) bv.ph[o] += 1; }
+            if ((bv.coef_n++ & 15U) == 0) bq_set(&bv.tone, BQ_LP, sy->tone * exp2f_(lcut * lfo_val[1]), 0.5f, 0, FS);
+            x = shaper(bq_run(&bv.tone, x), a, an);
+            out[k] += x * ramp_tick(&bv.vca);
+        }
+    }
+}
+
+/* ----------------------------------------------------------- track strips
+ * makeTrack: EQ (low shelf, 2 peaks, high shelf, high cut 12/24 dB) ->
+ * compressor -> LFO filter -> tremolo -> pan -> level -> mute. */
+struct strip {
+    struct bq eq[2][6]; uint8_t on[6];
+    struct comp c;
+    struct bq filt[2];
+    float lfo_ph, lvl, mute, gr;
+};
+static struct strip st_drums, st_bass;
+static struct comp lane_c[GK_LANES], limiter;
+static AC void strip_design(struct strip *s, const struct gke_track *t)
+{
+    static AD const uint8_t type[4] = {BQ_LSHELF, BQ_PEAK, BQ_PEAK, BQ_HSHELF};
+    for (unsigned b = 0; b < 4; ++b) {
+        s->on[b] = t->eq[b].g != 0;
+        for (unsigned ch = 0; ch < 2; ++ch) bq_set(&s->eq[ch][b], type[b], t->eq[b].f, t->eq[b].q, t->eq[b].g, FS);
+    }
+    const struct gke_eq *h = &t->eq[GKE_HC];
+    unsigned off = h->f >= 19990.0f, s24 = h->slope24;
+    s->on[4] = !off; s->on[5] = !off && s24;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        bq_set(&s->eq[ch][4], BQ_LP, h->f, s24 ? h->q * 0.76f : h->q, 0, FS);
+        bq_set(&s->eq[ch][5], BQ_LP, h->f, 1.31f * h->q / 0.71f, 0, FS);
+    }
+    comp_set(&s->c, &t->comp, 6, 1);
+}
+GI float lfo_wave(unsigned shape, float ph)
+{
+    switch (shape) {
+    case 0: return sinf_(TAU * ph);
+    case 1: return ph < 0.25f ? 4 * ph : ph < 0.75f ? 2 - 4 * ph : 4 * ph - 4;
+    case 2: return 2 * ph - 1;
+    default: return ph < 0.5f ? 1.0f : -1.0f;
+    }
+}
+/* Process one block in place. Mono (bass): R is NULL and the result is panned into out. */
+static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, float *R, float *outL, float *outR,
+                         unsigned muted, unsigned drums, float *lfo_out)
+{
+    const struct gke_lfo *l = &t->lfo;
+    float lvl_k = tc_coef(0.02f), mute_k = tc_coef(0.01f), mute_t = muted ? 0.0f : 1.0f;
+    float vol = l->dest == GKE_LFO_VOLUME ? l->depth * 0.5f : 0, pan_d = l->dest == GKE_LFO_PAN ? l->depth : 0;
+    unsigned cut = drums && l->dest == GKE_LFO_CUTOFF && l->depth > 0;
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+        s->lfo_ph += l->rate / FS; if (s->lfo_ph >= 1) s->lfo_ph -= 1;
+        float w = lfo_wave(l->shape, s->lfo_ph);
+        if (k == 0) *lfo_out = w;
+        float x = L[k], y = R ? R[k] : 0;
+        for (unsigned b = 0; b < 6; ++b)
+            if (s->on[b]) { x = bq_run(&s->eq[0][b], x); if (R) y = bq_run(&s->eq[1][b], y); }
+        if (s->c.on) { float g = comp_gain(&s->c, maxf(absf(x), absf(y))); x *= g; y *= g; }
+        if (cut) {
+            if ((k & 15U) == 0) {
+                float fc = 20000.0f * exp2f_(l->depth * 4.0f * w);
+                bq_set(&s->filt[0], BQ_LP, fc, 1, 0, FS); s->filt[1] = (struct bq){s->filt[0].b0, s->filt[0].b1, s->filt[0].b2, s->filt[0].a1, s->filt[0].a2, s->filt[1].z1, s->filt[1].z2};
+            }
+            x = bq_run(&s->filt[0], x); if (R) y = bq_run(&s->filt[1], y);
+        }
+        float g = 1.0f - vol + w * vol;
+        s->lvl += (t->level - s->lvl) * lvl_k; s->mute += (mute_t - s->mute) * mute_k;
+        g *= s->lvl * s->mute;
+        float pan = t->pan + w * pan_d;
+        if (R) { x *= g; y *= g; pan_stereo(pan, &x, &y); outL[k] += x; outR[k] += y; }
+        else { float pl, pr; pan_mono(pan, &pl, &pr); x *= g; outL[k] += x * pl; outR[k] += x * pr; }
+    }
+    s->gr = -s->c.g;
+}
+
+/* ------------------------------------------------------------------- FX */
+enum { RV_A = 1557, RV_B = 1867, RV_C = 2251, RV_D = 2719, RV_TOTAL = RV_A + RV_B + RV_C + RV_D,
+       PRE = 8192, AP_TOTAL = 142 + 107 + 379 + 277, DLY = 32768, CHO = 2048 };
+static AD const uint16_t rv_len[4] = {RV_A, RV_B, RV_C, RV_D};
+static AD const uint16_t ap_len[4] = {142, 107, 379, 277};
+static AD const float er_t[16] = {0.0043f, 0.0071f, 0.0094f, 0.0122f, 0.0151f, 0.0177f, 0.0203f, 0.0236f,
+                                  0.0262f, 0.0291f, 0.0318f, 0.0347f, 0.0371f, 0.0402f, 0.0433f, 0.0466f};
+static AD const float er_s[16] = {1, -1, 1, 1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, -1, 1};
+static int16_t rv_buf[RV_TOTAL], pre_buf[PRE], dly_buf[DLY];
+static float ap_buf[AP_TOTAL], cho_buf[CHO];
+static struct {
+    unsigned rv_pos[4], ap_pos[4], pre_w, aps, er_n, er_d[16];
+    float g[4], lp[4], dk, wet, gate, gate_t, er_g[16], er_amp;
+    struct bq damp[2];
+    unsigned dly_w, dly_half; float dly_t, dly_in, dly_y0, dly_y1; struct bq dtone;
+    unsigned cho_w; float cho_ph;
+    struct bq dist[2]; float da, dan;
+    float ret[GKE_FX];
+} fx;
+static AC void fx_design(void)
+{
+    const struct gke_fx *r = &live.fx[GKE_FX_REVERB];
+    unsigned ir = r->ir;
+    float size = r->p[0], sec = ir == GKE_IR_GATE ? 0.3f : 0.4f + size * 5.6f;
+    float rt = ir == GKE_IR_GATE ? 1.2f : sec;            /* the gate's tail is cut, below */
+    float e = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        fx.g[i] = exp2f_(-3.0f * 3.32192809f * (float)rv_len[i] / (rt * FS));
+        e += fx.g[i] * fx.g[i];
+    }
+    e *= 0.25f;
+    fx.dk = ir == GKE_IR_PLATE ? 1.0f : 0.76f;
+    fx.aps = ir == GKE_IR_PLATE ? 4U : 2U;
+    /* ConvolverNode normalisation: wet RMS = 0.00125 x sqrt(IR length in samples) per unit input. */
+    float tail = ir == GKE_IR_ROOM ? 0.55f : 1.0f;
+    float fdn = 0.5f / maxf(1.0f - e * (ir == GKE_IR_PLATE ? 1.0f : 0.7f), 0.001f);
+    fx.wet = 0.00125f * sqrtf_(sec * FS) / sqrtf_(fdn) * tail;
+    fx.er_n = ir == GKE_IR_ROOM ? 16U : 0U;
+    for (unsigned i = 0; i < 16; ++i) { fx.er_d[i] = (unsigned)(er_t[i] * FS); fx.er_g[i] = er_s[i] * (1.0f - er_t[i] / 0.055f) * 1.6f; }
+    fx.er_amp = 0.00125f * sqrtf_(sec * FS) / sqrtf_(fdn + 16.0f) * 0.6f;
+    float df = 20000.0f * (1.0f - r->p[1]) * (1.0f - r->p[1]) + 800.0f;
+    bq_set(&fx.damp[0], BQ_LP, df, 1, 0, FS); fx.damp[1] = fx.damp[0];
+    bq_set(&fx.dtone, BQ_LP, live.fx[GKE_FX_DELAY].tone > 0 ? live.fx[GKE_FX_DELAY].tone : 4500, 1, 0, FS * 0.5f);
+    const struct gke_fx *d = &live.fx[GKE_FX_DIST];
+    fx.da = 1.0f + d->p[0] * 30.0f; fx.dan = 1.0f / tanhf_(fx.da);
+    bq_set(&fx.dist[0], BQ_LP, 500.0f * exp2f_(d->p[1] * 5.2f), 1, 0, FS); fx.dist[1] = fx.dist[0];
+}
+static AC void fx_render(float *outL, float *outR)
+{
+    float ret_k = tc_coef(0.02f);
+    for (unsigned i = 0; i < GKE_FX; ++i) {
+        const struct gke_fx *f = &live.fx[i];
+        float tgt = f->on ? f->p[2] * (i == GKE_FX_DIST ? 0.6f : 1.0f) : 0.0f;
+        fx.ret[i] += (tgt - fx.ret[i]) * minf(1.0f, ret_k * (float)FM1_BLOCK_FRAMES);
+        if (absf(fx.ret[i] - tgt) < 0.0005f) fx.ret[i] = tgt;
+    }
+    const struct gke_fx *rv = &live.fx[GKE_FX_REVERB];
+    unsigned pd = (unsigned)(clampf(rv->pd, 0, 0.05f) * FS);
+    float dsec = gke_divs[live.fx[GKE_FX_DELAY].p[0] < (float)GKE_DIVS ? (unsigned)live.fx[GKE_FX_DELAY].p[0] : 4U] * 60.0f / maxf(live.bpm, 20.0f);
+    float dtgt = clampf(dsec * FS * 0.5f, 2.0f, (float)(DLY - 4)), dk = tc_coef(0.05f) * 2.0f, fb = live.fx[GKE_FX_DELAY].p[1] * 0.92f;
+    float cdep = live.fx[GKE_FX_CHORUS].p[1] * 0.006f * FS, crate = live.fx[GKE_FX_CHORUS].p[0] / FS;
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+        float l = 0, r = 0;
+        /* reverb */
+        if (fx.ret[0] > 0) {
+            float in = (send_buf[0][0][k] + send_buf[0][1][k]) * 0.5f;
+            pre_buf[fx.pre_w] = (int16_t)clampf(in * 8192.0f, -32767, 32767);
+            float x = (float)pre_buf[(fx.pre_w + PRE - pd) % PRE] * (1.0f / 8192.0f), er = 0;
+            for (unsigned i = 0; i < fx.er_n; ++i) er += (float)pre_buf[(fx.pre_w + PRE - pd - fx.er_d[i]) % PRE] * fx.er_g[i];
+            fx.pre_w = (fx.pre_w + 1U) % PRE;
+            unsigned base = 0;
+            for (unsigned a = 0; a < fx.aps; ++a) {
+                float *b = ap_buf + base, z = b[fx.ap_pos[a]], u = x + 0.6f * z;
+                b[fx.ap_pos[a]] = u; x = z - 0.6f * u;
+                if (++fx.ap_pos[a] >= ap_len[a]) fx.ap_pos[a] = 0;
+                base += ap_len[a];
+            }
+            float o[4]; base = 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                o[i] = (float)rv_buf[base + fx.rv_pos[i]] * (1.0f / 8192.0f);
+                fx.lp[i] += (o[i] - fx.lp[i]) * fx.dk;
+                base += rv_len[i];
+            }
+            float h0 = 0.5f * (fx.lp[0] + fx.lp[1] + fx.lp[2] + fx.lp[3]), h1 = 0.5f * (fx.lp[0] - fx.lp[1] + fx.lp[2] - fx.lp[3]);
+            float h2 = 0.5f * (fx.lp[0] + fx.lp[1] - fx.lp[2] - fx.lp[3]), h3 = 0.5f * (fx.lp[0] - fx.lp[1] - fx.lp[2] + fx.lp[3]);
+            float h[4] = {h0, h1, h2, h3};
+            base = 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                rv_buf[base + fx.rv_pos[i]] = (int16_t)clampf((x + fx.g[i] * h[i]) * 8192.0f, -32767, 32767);
+                if (++fx.rv_pos[i] >= rv_len[i]) fx.rv_pos[i] = 0;
+                base += rv_len[i];
+            }
+            float wl = 0.5f * (o[0] + o[2]) * fx.wet + er * (1.0f / 8192.0f) * fx.er_amp, wr = 0.5f * (o[1] + o[3]) * fx.wet + er * (1.0f / 8192.0f) * fx.er_amp;
+            if (rv->ir == GKE_IR_GATE) {   /* flat burst, hard cut after 0.24 s */
+                if (absf(in) > 0.01f) fx.gate_t = 0.24f * FS;
+                if (fx.gate_t > 0) { fx.gate_t -= 1; fx.gate = 1; } else fx.gate *= 0.9985f;
+                wl *= fx.gate; wr *= fx.gate;
+            }
+            l += bq_run(&fx.damp[0], wl) * fx.ret[0]; r += bq_run(&fx.damp[1], wr) * fx.ret[0];
+        }
+        /* delay: mono line at 22.05 kHz, tone lowpass in the feedback loop */
+        if (fx.ret[1] > 0) {
+            fx.dly_in += (send_buf[1][0][k] + send_buf[1][1][k]) * 0.25f;
+            if (fx.dly_half) {
+                fx.dly_t += (dtgt - fx.dly_t) * dk;
+                float rp = (float)fx.dly_w - fx.dly_t; if (rp < 0) rp += DLY;
+                unsigned i0 = (unsigned)rp; float fr = rp - (float)i0;
+                float a = dly_buf[i0 % DLY], b = dly_buf[(i0 + 1U) % DLY];
+                float y = bq_run(&fx.dtone, (a + (b - a) * fr) * (1.0f / 8192.0f));
+                dly_buf[fx.dly_w] = (int16_t)clampf((fx.dly_in + fb * y) * 8192.0f, -32767, 32767);
+                fx.dly_w = (fx.dly_w + 1U) % DLY; fx.dly_in = 0;
+                fx.dly_y0 = fx.dly_y1; fx.dly_y1 = y;
+            }
+            fx.dly_half ^= 1U;
+            float y = fx.dly_half ? 0.5f * (fx.dly_y0 + fx.dly_y1) : fx.dly_y1;
+            l += y * fx.ret[1]; r += y * fx.ret[1];
+        }
+        /* chorus: two taps around 18 ms, swept in opposite directions, panned hard */
+        if (fx.ret[2] > 0) {
+            cho_buf[fx.cho_w] = send_buf[2][0][k] + send_buf[2][1][k];
+            fx.cho_ph += crate; if (fx.cho_ph >= 1) fx.cho_ph -= 1;
+            float s = sinf_(TAU * fx.cho_ph), out[2];
+            for (unsigned c = 0; c < 2; ++c) {
+                float rp = (float)fx.cho_w - (0.018f * FS + (c ? -s : s) * cdep); if (rp < 0) rp += CHO;
+                unsigned i0 = (unsigned)rp; float fr = rp - (float)i0, a = cho_buf[i0 % CHO], b = cho_buf[(i0 + 1U) % CHO];
+                out[c] = a + (b - a) * fr;
+            }
+            fx.cho_w = (fx.cho_w + 1U) % CHO;
+            l += out[0] * fx.ret[2]; r += out[1] * fx.ret[2];
+        }
+        /* distortion: waveshaper, tone lowpass */
+        if (fx.ret[3] > 0) {
+            l += bq_run(&fx.dist[0], shaper(send_buf[3][0][k], fx.da, fx.dan)) * fx.ret[3];
+            r += bq_run(&fx.dist[1], shaper(send_buf[3][1][k], fx.da, fx.dan)) * fx.ret[3];
+        }
+        outL[k] += l; outR[k] += r;
+    }
+}
+
+/* ------------------------------------------------------------ sequencer
+ * scheduleStep / barEnd / tick of the web app, sample-accurate. */
+static struct { uint8_t valid, scene, slot, step; float in; } pend;   /* a swung step waits */
+static float boff_in = -1;                                          /* scheduled synthOff */
+GI unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
+GI unsigned spb_of(const struct gk_pattern *p) { return p->grid == 1 ? 24U : p->grid == 2 ? 12U : 16U; }
+GI unsigned len_of(const struct gk_pattern *p) { unsigned b = p->bars >= 1 && p->bars <= 4 ? p->bars : 1U; return b * spb_of(p); }
+GI float sd_of(const struct gk_pattern *p) { return FS * 240.0f / maxf(live.bpm, 20.0f) / (float)spb_of(p); }
+GI const struct gk_pattern *pat(unsigned sc, unsigned sl) { return pats && sc < GK_SCENES && sl < GK_SLOTS ? &pats[sc][sl] : NULL; }
+static AC void schedule_step(unsigned sc, unsigned sl, unsigned i)
+{
+    const struct gk_pattern *p = pat(sc, sl);
+    if (!p) return;
+    unsigned len = len_of(p);
+    float sd = sd_of(p);
+    if (!tp.mute_d && p->drum[i]) {
+        float vel = vel_of(p->dvel[i] ? p->dvel[i] : 100U);
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((p->drum[i] >> l) & 1U) drum_trigger(l, vel, -1);
+    }
+    unsigned synth = live.synth.type != GKE_GTR;
+    if (tp.mute_b) { if (bass_slide && synth) bass_off(); bass_slide = 0; bass_tail = 0; return; }
+    if (p->note[i]) {
+        unsigned flags = p->bflag[i], ln = (flags >> 2) + 1U, ni = i + ln, slide = (flags >> 1) & 1U;
+        unsigned nx = ni < len && p->note[ni];
+        slide = slide && nx;
+        unsigned v = p->bvel[i] ? p->bvel[i] : (flags & 1U) ? 127U : 95U;
+        float dur = slide ? sd * ((float)ln + 0.05f) : sd * ((float)ln - 1.0f + live.gate);
+        if (synth) { bass_on(p->note[i], vel_of(v), bass_slide); boff_in = slide ? -1.0f : dur; }
+        else { bass_on(p->note[i], vel_of(v), 0); boff_in = slide ? dur + sd * 0.6f : dur; }
+        bass_slide = (uint8_t)slide; bass_tail = (uint8_t)(ln - 1U);
+    } else if (bass_tail > 0) --bass_tail;
+    else { if (bass_slide && synth) bass_off(); bass_slide = 0; }
+}
+static AC void bar_end(void)
+{
+    unsigned s = tp.slot;
+    if (s == GK_O1 || s == GK_O2) { tp.running = 0; bass_off(); return; }
+    if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
+    if (tp.q_outro != GK_NONE) { tp.slot = tp.q_outro; tp.q_outro = GK_NONE; return; }
+    if (tp.q_fill != GK_NONE) { tp.slot = tp.q_fill; tp.q_fill = GK_NONE; return; }
+    if (s <= GK_I2) tp.active_var = GK_V1;
+    if (tp.q_var != GK_NONE) { tp.active_var = tp.q_var; tp.q_var = GK_NONE; }
+    tp.slot = tp.active_var;
+}
+static AC void step_boundary(void)
+{
+    const struct gk_pattern *p = pat(tp.scene, tp.slot);
+    if (!p) { tp.running = 0; return; }
+    unsigned i = tp.step, len = len_of(p);
+    if (i >= len) i = 0;
+    float sd = sd_of(p), sw = (i & 1U) && spb_of(p) == 16 ? live.swing * sd * 0.66f : 0;
+    if (sw > 0) { pend.valid = 1; pend.scene = tp.scene; pend.slot = tp.slot; pend.step = (uint8_t)i; pend.in = sw; }
+    else schedule_step(tp.scene, tp.slot, i);
+    next_in += sd;
+    if (++i >= len) { i = 0; bar_end(); }
+    tp.step = (uint8_t)i;
+    const struct gk_pattern *q = pat(tp.scene, tp.slot);
+    tp.length = (uint8_t)(q ? len_of(q) : 16U);
+}
+
+/* --------------------------------------------------------------- render */
+static uint8_t designed;
+static AC void design_all(void)
+{
+    strip_design(&st_drums, &live.drums);
+    strip_design(&st_bass, &live.bass);
+    for (unsigned l = 0; l < GK_LANES; ++l) comp_set(&lane_c[l], &live.lane[l].comp, 4, 1);
+    struct gke_comp lim = {1, -8, 20, 0.002f, 0.1f};
+    comp_set(&limiter, &lim, 0, 0);
+    fx_design();
+}
+AC void gke_render(int32_t *out)
+{
+    static float mixL[FM1_BLOCK_FRAMES], mixR[FM1_BLOCK_FRAMES];
+    if (live_dirty || !designed) { live_dirty = 0; designed = 1; design_all(); }
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+        mixL[k] = mixR[k] = 0; bass_buf[k] = 0; drum_buf[0][k] = drum_buf[1][k] = 0;
+        for (unsigned l = 0; l < GK_LANES; ++l) lane_buf[l][0][k] = lane_buf[l][1][k] = 0;
+        for (unsigned f = 0; f < GKE_FX; ++f) send_buf[f][0][k] = send_buf[f][1][k] = 0;
+    }
+    /* Auditions from the control task. */
+    if (hit_mask) {
+        unsigned m = hit_mask; hit_mask = 0;
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) drum_trigger(l, vel_of(hit_vel[l]), -1);
+    }
+    if (note_req & 0x8000U) {
+        unsigned r = note_req; note_req = 0;
+        if ((r >> 7) & 127U) { bass_on(r & 127U, vel_of((r >> 7) & 127U), 0); boff_in = -1; } else bass_off();
+    }
+    float dfx_t = tp.mute_d ? 0.0f : 1.0f;
+    dfx += (dfx_t - dfx) * minf(1.0f, tc_coef(0.01f) * FM1_BLOCK_FRAMES);
+    unsigned pos = 0;
+    while (pos < FM1_BLOCK_FRAMES) {
+        if (tp.running && next_in <= 0) step_boundary();
+        if (pend.valid && pend.in <= 0) { pend.valid = 0; schedule_step(pend.scene, pend.slot, pend.step); }
+        if (boff_in >= 0 && boff_in <= 0.5f) { boff_in = -1; bass_off(); }
+        unsigned n = FM1_BLOCK_FRAMES - pos;
+        if (tp.running && next_in < (float)n) n = next_in < 1 ? 1U : (unsigned)(next_in + 0.999f);
+        if (pend.valid && pend.in < (float)n) n = pend.in < 1 ? 1U : (unsigned)(pend.in + 0.999f);
+        if (boff_in > 0.5f && boff_in < (float)n) n = boff_in < 1 ? 1U : (unsigned)(boff_in + 0.999f);
+        if (n > FM1_BLOCK_FRAMES - pos) n = FM1_BLOCK_FRAMES - pos;
+        drums_render(pos, n);
+        bass_render(pos, n);
+        if (tp.running) next_in -= (float)n;
+        if (pend.valid) pend.in -= (float)n;
+        if (boff_in > 0) boff_in -= (float)n;
+        pos += n;
+    }
+    /* Lane compressors into the drum track. */
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        struct comp *c = &lane_c[l];
+        float *L = lane_buf[l][0], *R = lane_buf[l][1];
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+            float g = c->on ? comp_gain(c, maxf(absf(L[k]), absf(R[k]))) : 1.0f;
+            drum_buf[0][k] += L[k] * g; drum_buf[1][k] += R[k] * g;
+        }
+    }
+    strip_run(&st_drums, &live.drums, drum_buf[0], drum_buf[1], mixL, mixR, tp.mute_d, 1, &lfo_val[0]);
+    /* The bass sends are taken after its strip (post fader). */
+    static float bL[FM1_BLOCK_FRAMES], bR[FM1_BLOCK_FRAMES];
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) bL[k] = bR[k] = 0;
+    strip_run(&st_bass, &live.bass, bass_buf, NULL, bL, bR, tp.mute_b, 0, &lfo_val[1]);
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+        mixL[k] += bL[k]; mixR[k] += bR[k];
+        for (unsigned f = 0; f < GKE_FX; ++f)
+            if (live.bsend[f] > 0) { send_buf[f][0][k] += bL[k] * live.bsend[f]; send_buf[f][1][k] += bR[k] * live.bsend[f]; }
+    }
+    fx_render(mixL, mixR);
+    /* master -> pre (0.6) -> limiter (-8 dB, 20:1, 2 ms / 100 ms). */
+    float m = live.master * 0.6f;
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+        float l = mixL[k] * m, r = mixR[k] * m, g = comp_gain(&limiter, maxf(absf(l), absf(r)));
+        l = clampf(l * g, -1, 1); r = clampf(r * g, -1, 1);
+        out[2 * k] = (int32_t)(l * 8388607.0f); out[2 * k + 1] = (int32_t)(r * 8388607.0f);
+    }
+}
+
+/* -------------------------------------------------------------- control */
+void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS])
+{
+    pats = patterns;
+    struct gke_sound s; gke_defaults(&s);
+    tp.running = 0; tp.scene = 0; tp.slot = tp.active_var = GK_V1;
+    tp.q_var = tp.q_fill = tp.q_outro = tp.q_scene = GK_NONE; tp.length = 16;
+    gke_publish(&s);
+}
+void gke_publish(const struct gke_sound *s)
+{
+    /* Engine kits (and sampled kits without samples): measure each lane's peak once. */
+    static struct { uint8_t kit, snd, valid; float d, p; } seen[GK_LANES];
+    float peak[GK_LANES];
+    const struct gke_kit *kit = &gke_kits[s->kit < GKE_KITS ? s->kit : 0];
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        const struct gke_lane *L = &s->lane[l];
+        unsigned snd = L->snd < kit->sounds ? L->snd : 0U;
+        float d = L->d, p = kit->engine ? L->p : 0;
+        if (!seen[l].valid || seen[l].kit != s->kit || seen[l].snd != snd || seen[l].d != d || seen[l].p != p) {
+            peak[l] = recipe_peak(kit->engine ? kit->engine : 2U, kit->role[snd], d, p);
+            seen[l].valid = 1; seen[l].kit = s->kit; seen[l].snd = (uint8_t)snd; seen[l].d = d; seen[l].p = p;
+        } else peak[l] = lane_peak[l];
+    }
+    LOCK();
+    live = *s;
+    for (unsigned l = 0; l < GK_LANES; ++l) lane_peak[l] = peak[l];
+    live_dirty = 1;
+    UNLOCK();
+}
+void gke_samples_bind(const uint8_t *const data[GK_LANES], const uint32_t bytes[GK_LANES], const uint32_t frames[GK_LANES])
+{
+    LOCK(); samples_ready = 0; UNLOCK();
+    uint32_t at = 0;
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        kit_data[l] = NULL; kit_frames[l] = 0;
+        if (!data || !data[l] || !frames[l]) continue;
+        uint32_t n = bytes[l];
+        if (n > KIT_RAM - at) n = (KIT_RAM - at) / 228U * 228U;   /* too long: keep what fits */
+        if (!n) continue;
+        memcpy(kit_ram + at, data[l], n);
+        kit_data[l] = kit_ram + at;
+        kit_frames[l] = n / 228U * 320U < frames[l] ? n / 228U * 320U : frames[l];
+        at += n;
+    }
+    LOCK(); samples_ready = 1; UNLOCK();
+}
+void gke_transport_read(struct gke_transport *t) { LOCK(); *t = tp; UNLOCK(); }
+void gke_start(unsigned scene, unsigned slot)
+{
+    if (scene >= GK_SCENES || slot >= GK_SLOTS) return;
+    LOCK();
+    tp.scene = (uint8_t)scene; tp.slot = (uint8_t)slot; tp.step = 0;
+    if (is_var(slot)) tp.active_var = (uint8_t)slot;
+    tp.q_var = tp.q_fill = tp.q_outro = tp.q_scene = GK_NONE;
+    bass_slide = bass_tail = 0; pend.valid = 0;
+    next_in = 0.06f * FS;
+    const struct gk_pattern *p = pat(scene, slot);
+    tp.length = (uint8_t)(p ? len_of(p) : 16U);
+    tp.running = 1;
+    UNLOCK();
+}
+void gke_stop(void)
+{
+    LOCK();
+    tp.running = 0; pend.valid = 0;
+    tp.q_var = tp.q_fill = tp.q_outro = GK_NONE;
+    if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
+    if (live.synth.type != GKE_GTR) note_req = 0x8000U;   /* synthOff */
+    UNLOCK();
+}
+void gke_queue(unsigned which, unsigned value)
+{
+    uint8_t v = (uint8_t)(value < 256 ? value : GK_NONE);
+    LOCK();
+    if (which == 0) tp.q_var = v; else if (which == 1) tp.q_fill = v; else if (which == 2) tp.q_outro = v;
+    else if (which == 3) { if (tp.running) tp.q_scene = v; else if (v < GK_SCENES) tp.scene = v; }
+    UNLOCK();
+}
+void gke_set_active_var(unsigned var) { if (is_var(var)) { LOCK(); tp.active_var = (uint8_t)var; UNLOCK(); } }
+void gke_mute(unsigned bass, unsigned on) { LOCK(); if (bass) tp.mute_b = (uint8_t)!!on; else tp.mute_d = (uint8_t)!!on; UNLOCK(); }
+void gke_drum_hit(unsigned lane, unsigned velocity)
+{
+    if (lane >= GK_LANES) return;
+    LOCK(); hit_vel[lane] = (uint8_t)(velocity > 127 ? 127 : velocity); hit_mask |= (uint16_t)(1U << lane); UNLOCK();
+}
+void gke_bass_note(unsigned note, unsigned velocity)
+{
+    LOCK(); note_req = (uint16_t)(0x8000U | (note & 127U) | (velocity > 127 ? 127U : velocity) << 7); UNLOCK();
+}
+unsigned gke_reduction_db(unsigned which)
+{
+    float g = which == 0 ? st_drums.gr : which == 1 ? st_bass.gr : -limiter.g;
+    return g > 0 ? (unsigned)(g + 0.5f) : 0U;
+}

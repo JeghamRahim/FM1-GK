@@ -1,0 +1,105 @@
+/* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
+ * Groove Keystone engine (gke): the web app's instrument, rebuilt from scratch.
+ * The FM1 framework only gives it the audio output; no M-VAVE engine, track
+ * or sequencer plays. One drum track (8 lanes) and one mono bass track:
+ *
+ *   lane voice -> tone LP -> level/pan -> lane compressor -+-> drum track
+ *                                    \-> 4 FX sends        |
+ *   drum/bass track: 4-band EQ -> high cut -> compressor -> LFO filter/volume/pan
+ *                    -> level -> mute -> master -> limiter
+ *   FX returns (reverb, delay, chorus, distortion) -> master
+ *
+ * Sounds follow groove-keystone.html (DSP section, buildAudio, playDrum, the
+ * moog/acid/fm voices, scheduleStep and barEnd). Sampled kits play the FM1
+ * sample bank (SEA5); the 808/909 engine kits and the guitar basses are
+ * synthesised.
+ *
+ * Threads: gke_render runs in the audio interrupt. Everything else belongs to
+ * the control task; settings are copied to the audio side by gke_publish. */
+#ifndef FM1_GKE_H
+#define FM1_GKE_H
+#include <stdint.h>
+#include "fm1.h"
+#include "gk.h"
+
+enum { GKE_WAVE_SINE, GKE_WAVE_TRI, GKE_WAVE_SAW, GKE_WAVE_SQUARE, GKE_WAVE_PULSE, GKE_WAVE_NOISE };
+enum { GKE_MOOG, GKE_ACID, GKE_FM, GKE_GTR };
+enum { GKE_IR_HALL, GKE_IR_PLATE, GKE_IR_ROOM, GKE_IR_GATE };
+enum { GKE_LFO_CUTOFF, GKE_LFO_PITCH, GKE_LFO_VOLUME, GKE_LFO_PAN };
+enum { GKE_FX_REVERB, GKE_FX_DELAY, GKE_FX_CHORUS, GKE_FX_DIST, GKE_FX };
+enum { GKE_EQ_BANDS = 5, GKE_HC = 4 };
+
+/* Bass synth, one struct for all 4 engines (web app: S.bass.synth). */
+struct gke_synth {
+    uint8_t type, w1, w2, subw, wave;
+    int8_t o1oct, o2oct, o2semi, suboct;
+    float l1, l2, det, sub, noise, cut, res, env, fdec, glide, drive, pw1, pw2, pwmrate, pwmdepth; /* moog */
+    float envmod, decay, accent;                                                               /* acid */
+    float ratio, index, mdec, msus, tone;                                                      /* fm, gtr tone */
+};
+struct gke_benv { float a, d, s, r; };
+struct gke_eq { float f, g, q; uint8_t slope24; };
+struct gke_comp { uint8_t on; float th, ra, at, re; };
+struct gke_lfo { uint8_t shape, dest; float rate, depth; };   /* shape: sine tri saw square */
+struct gke_track { float level, pan; struct gke_eq eq[GKE_EQ_BANDS]; struct gke_comp comp; struct gke_lfo lfo; };
+struct gke_lane { uint8_t snd; float level, pan, send[4]; float a, d, p, t; struct gke_comp comp; };
+struct gke_fx { uint8_t on, ir, preset; float p[3], pd, tone; };  /* preset: 255 = edited */
+
+/* Everything that sounds (web app: S without the patterns). */
+struct gke_sound {
+    float bpm, swing, master;
+    uint8_t kit, bass_preset;
+    struct gke_track drums, bass;
+    struct gke_lane lane[GK_LANES];
+    struct gke_synth synth;
+    struct gke_benv benv;
+    float gate, bsend[4];
+    struct gke_fx fx[GKE_FX];
+};
+
+struct gke_bass_preset { const char *name; struct gke_synth p; struct gke_benv env; };
+struct gke_fx_preset { const char *name; float p[3]; uint8_t ir; float pd, tone; };
+struct gke_kit {
+    const char *name; uint8_t wire, engine, sounds; float out;
+    uint8_t role[16], lane[GK_LANES]; const char *sound[16];
+};
+unsigned gke_bass_presets_count(void);
+const struct gke_bass_preset *gke_bass_preset(unsigned i);
+unsigned gke_kits_count(void);
+const struct gke_kit *gke_kit(unsigned i);
+unsigned gke_fx_presets_count(unsigned fx);
+const struct gke_fx_preset *gke_fx_preset(unsigned fx, unsigned i);
+const char *gke_div_name(unsigned i);
+unsigned gke_divs_count(void);
+
+/* The web app's defaultSong() sounds. */
+void gke_defaults(struct gke_sound *s);
+void gke_bass_load(struct gke_sound *s, unsigned preset);   /* setBassPreset */
+void gke_kit_load(struct gke_sound *s, unsigned kit);       /* setKit: lanes get the kit's sounds */
+void gke_fx_load(struct gke_sound *s, unsigned fx, unsigned preset);
+
+/* Control task. */
+void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS]);
+void gke_publish(const struct gke_sound *s);    /* new settings to the audio */
+/* Sampled kit: bind 8 SEA5 pads (lane order) or NULL, copied into RAM. */
+void gke_samples_bind(const uint8_t *const data[GK_LANES], const uint32_t bytes[GK_LANES], const uint32_t frames[GK_LANES]);
+
+/* Transport, as the web app's P state. Control task; short interrupt locks. */
+struct gke_transport {
+    uint8_t running, scene, slot, active_var, q_var, q_fill, q_outro, q_scene, mute_d, mute_b;
+    uint8_t step, length;   /* step in the playing pattern, pattern length in steps */
+};
+void gke_transport_read(struct gke_transport *t);
+void gke_start(unsigned scene, unsigned slot);
+void gke_stop(void);
+void gke_queue(unsigned which, unsigned value);  /* 0 var, 1 fill, 2 outro, 3 scene (GK_NONE clears) */
+void gke_set_active_var(unsigned var);
+void gke_mute(unsigned bass, unsigned on);
+/* Audition (pads, keys): drum lane or bass note now. */
+void gke_drum_hit(unsigned lane, unsigned velocity);
+void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release */
+unsigned gke_reduction_db(unsigned which);       /* 0 drum comp, 1 bass comp, 2 limiter; dB */
+
+/* Audio interrupt: FM1_BLOCK_FRAMES stereo Q23 frames. */
+FM1_AUDIO_CODE void gke_render(int32_t *out);
+#endif
