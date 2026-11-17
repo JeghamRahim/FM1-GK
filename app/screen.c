@@ -1745,7 +1745,7 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
             paint_fill(64, 133, 168, 6, PANEL);
             if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
-        } else text(8, 132, fx >= GK_FX_EQ ? "OCT: TRACK   PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
+        } else text(8, 132, fx >= GK_FX_EQ ? "ENV/LFO: TRACK  PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
         for (unsigned k = 0; k < 4; ++k) {
             unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
             paint_fill(x, y, 114, 38, PANEL);
@@ -1754,7 +1754,7 @@ static __attribute__((noinline)) void gk_draw(void)
             text(x + 6, y + 5, label, 1, DIM, PANEL);
             text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
         }
-        text(8, 232, "FX: NEXT PAGE   HOME: PADS", 1, DIM, BACK);
+        text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
         return;
     }
     if (gk_track_page) { gk_tracks_draw(&s); return; }
@@ -2652,9 +2652,20 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             goto controls_done;
         }
         if (gk_fx_page) {
-            /* FX page: PRESETS = FX preset, K1-K4 = that page's settings. */
+            /* FX page: OCT + / - next / previous page, PRESETS = FX preset, K1-K4 = that
+             * page's settings, ENV / LFO = drums, bass or a lane (EQ, EQ FREQ, COMP). */
+            if (oct_step) {
+                int v = (int)gk_fx_page - oct_step;
+                v = v < 1 ? 1 : v > GK_FX_PAGES ? GK_FX_PAGES : v;
+                if ((unsigned)v != gk_fx_page) {
+                    gk_fx_page = (unsigned)v;
+                    memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
+                }
+                goto controls_done;
+            }
             unsigned fx = gk_fx_order[gk_fx_page - 1U];
-            if (oct_step) gk_fx_target_step(fx, oct_step);                  /* OCT: drums, bass or a lane */
+            int target_step = !!(pressed & BUTTON(LFO)) - !!(pressed & BUTTON(ENV));
+            if (target_step) gk_fx_target_step(fx, target_step);
             if (e[6]) gk_fx_preset_step(fx, e[6]);
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
             goto controls_done;
