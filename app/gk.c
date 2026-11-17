@@ -61,8 +61,14 @@ static int transport(uint8_t status)
     const uint8_t m[1] = {status};
     return groove_midi_local(m, 1) ? -2 : 0;
 }
+static unsigned gk_bank_loaded(void);
 static void map_lanes(void)
 {
+    /* A GK sample bank holds the 8 lanes in lane order on sampler pads 1-8. */
+    if (groove_source_type(GK_DRUM_TRACK) == GROOVE_SAMPLE && gk_bank_loaded()) {
+        for (unsigned l = 0; l < GK_LANES; ++l) lane_pad[l] = (int8_t)l;
+        return;
+    }
     for (unsigned l = 0; l < GK_LANES; ++l) {
         lane_pad[l] = -1;
         for (unsigned k = 0; k < 4 && lane_notes[l][k] && lane_pad[l] < 0; ++k) {
@@ -201,7 +207,7 @@ static int start(unsigned sl)
 /* The web app's 40 bass presets and 10 kits, rebuilt on the FM1 engines
  * (tools/gk_sounds.mjs). 255 = not chosen: the project's own sound stays. */
 struct gk_bass_preset { const char *name; uint8_t source, fm; uint8_t tone[GROOVE_TONE_PARAMS]; };
-struct gk_kit { const char *name; uint8_t part[12][10]; };
+struct gk_kit { const char *name; uint8_t sampled; uint8_t part[12][10]; };
 struct gk_fx_preset { const char *name; uint8_t v[3]; };
 #include "gk_sounds.inc"
 static uint8_t sound_bass = GK_NONE, sound_kit = GK_NONE, sound_pending;
@@ -225,9 +231,33 @@ static void bass_apply(void)
         groove_mono_set(GK_BASS_TRACK, 1);
     } else tones(GK_BASS_TRACK, 0, b->tone, GROOVE_TONE_PARAMS);
 }
+/* Sampled kits: the web app sends the kit's 8 sounds as the FM1 sample bank,
+ * named "<KIT> <SOUND>" (for example "POP KICK"). The bank in Flash tells
+ * which kit it holds; without it a sampled kit plays on the 808 engine. */
+static unsigned bank_kit(void)
+{
+    const char *name = groove_samples_name(0);
+    if (!name) return GK_NONE;
+    for (unsigned k = 0; k < GK_KITS; ++k) {
+        size_t n = strlen(gk_kits[k].name);
+        if (gk_kits[k].sampled && !strncmp(name, gk_kits[k].name, n) && name[n] == ' ') return k;
+    }
+    return GK_NONE;
+}
+static unsigned gk_bank_loaded(void) { return bank_kit() != GK_NONE; }
+static void tone_set(unsigned track, unsigned part, unsigned i, unsigned value);
+unsigned gk_kit_sampled(void) { return sound_kit < GK_KITS && sound_kit == bank_kit(); }
+unsigned gk_kit_wants_samples(unsigned k) { return k < GK_KITS && gk_kits[k].sampled; }
 static void kit_apply(void)
 {
     if (sound_kit >= GK_KITS) return;
+    if (gk_kit_sampled()) {
+        if (groove_source_type(GK_DRUM_TRACK) != GROOVE_SAMPLE && groove_source_set(GK_DRUM_TRACK, GROOVE_SAMPLE)) return;
+        /* Open hat is cut by the closed hat (choke group 1); other pads ring. */
+        for (unsigned l = 0; l < GK_LANES; ++l) tone_set(GK_DRUM_TRACK, l, 3, l == 2 || l == 3 ? 1U : 0U);
+        map_lanes();
+        return;
+    }
     if (groove_source_type(GK_DRUM_TRACK) != GROOVE_808 && groove_source_set(GK_DRUM_TRACK, GROOVE_808)) return;
     for (unsigned part = 0; part < 12; ++part) tones(GK_DRUM_TRACK, part, gk_kits[sound_kit].part[part], 10);
     map_lanes();
@@ -699,6 +729,10 @@ void gk_poll(uint32_t now)
 {
     sysex_poll();
     if (!active) return;
+    /* A new sample bank arrived (or was erased): choose sampler or 808 again. */
+    static unsigned bank_seen = ~0U;
+    unsigned bank = groove_samples_status() == 2 ? groove_samples_size() ^ bank_kit() << 24 : 0U;
+    if (bank != bank_seen) { if (bank_seen != ~0U) { sound_pending |= 2U; sound_ms = now - 150U; } bank_seen = bank; }
     /* Sound changes wait until the knob rests, then rebuild the engine sound. */
     if (sound_pending && now - sound_ms >= 150U) {
         if (sound_pending & 1U) bass_apply();

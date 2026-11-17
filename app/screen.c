@@ -1430,7 +1430,8 @@ static __attribute__((noinline)) void gk_draw(void)
                        (uint32_t)s.playing << 9 | (uint32_t)s.step << 10 | (uint32_t)s.length << 17 |
                        (uint32_t)(s.planned_scene != s.scene) << 25;
         unsigned recent = s.sound_ms && frame_time - s.sound_ms < 1500U;
-        mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U;
+        unsigned on_808 = gk_kit_wants_samples(s.kit) && !gk_kit_sampled();
+        mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U + on_808 * 7919U;
         if (mid != cache->middle_cache) {
             cache->middle_cache = mid;
             paint_fill(0, 31, 240, 49, BACK);
@@ -1442,7 +1443,9 @@ static __attribute__((noinline)) void gk_draw(void)
             if (recent || next == GK_NONE) {
                 /* Kit and bass preset (ALGORITHM / PRESETS knobs). */
                 char line[40] = "";
-                strncat(line, gk_kit_name(s.kit), 12); strcat(line, " / ");
+                strncat(line, gk_kit_name(s.kit), 12);
+                if (on_808) strcat(line, " (808)");   /* its samples are not on the FM1 */
+                strcat(line, " / ");
                 strncat(line, gk_bass_name(s.bass), 16);
                 text(8, 62, line, 1, recent ? ACCENT : DIM, BACK);
             } else {

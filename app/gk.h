@@ -57,6 +57,9 @@ const char *gk_slot_name(unsigned slot);
 void gk_sound_step(unsigned which, int delta);
 const char *gk_bass_name(unsigned preset);
 const char *gk_kit_name(unsigned kit);
+/* 1 when the chosen kit's samples are in the FM1 sample bank (sampler plays it). */
+unsigned gk_kit_sampled(void);
+unsigned gk_kit_wants_samples(unsigned kit); /* a sampled kit in the web app */
 /* FX pages (FX button on the GK page): reverb, delay, drive. */
 enum { GK_FX_REVERB, GK_FX_DELAY, GK_FX_DRIVE, GK_FX_PAGES };
 struct gk_fx_view { const char *label[4]; char value[4][8]; };

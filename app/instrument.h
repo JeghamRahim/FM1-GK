@@ -344,6 +344,8 @@ void groove_samples_poll(void);
 void groove_samples_stop(void); /* gate already held */
 unsigned groove_samples_status(void); /* 0 empty, 1 validating, 2 ready, 3 receiving, 4 error */
 unsigned groove_samples_size(void);
+/* Name of a sample pad (0..7) in the ready bank, or NULL. */
+const char *groove_samples_name(unsigned pad);
 int groove_samples_begin(unsigned bytes);
 int groove_samples_write(unsigned offset, const uint8_t *data, unsigned bytes);
 int groove_samples_finish(void);

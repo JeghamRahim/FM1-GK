@@ -150,6 +150,10 @@ unsigned groove_samples_size(void)
 {
     return state == 2 ? total : 0;
 }
+const char *groove_samples_name(unsigned pad)
+{
+    return state == 2 && pad < SAMPLE_DRUM_PADS && header.entry[pad].frames ? header.entry[pad].name : NULL;
+}
 int groove_samples_begin(unsigned bytes)
 {
     if (bytes < sizeof header || bytes > GROOVE_GK_SAMPLE_LIMIT ||
