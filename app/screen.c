@@ -2152,12 +2152,21 @@ static void toggle_step(unsigned step)
     if (page != TONE_EDIT && groove_pad_count(track)) drum_parts[track] = (uint8_t)drum;
 }
 /* Groove Keystone owns tracks 1 (bass) and 8 (drums): their step editor is
- * the GK SEQ page (drum grid / bass piano roll), not the official pad tiles. */
+ * the GK SEQ page (drum grid / bass piano roll), not the official pad tiles,
+ * and their effects are the GK FX pages (GK sets the FX engines itself). */
 static void gk_steps_redirect(void)
 {
-    if (page != STEPS || seq_page != 0 || (track != GK_DRUM_TRACK && track != GK_BASS_TRACK)) return;
+    if (track != GK_DRUM_TRACK && track != GK_BASS_TRACK) return;
+    unsigned fx = page == EFFECTS;
+    if (!fx && (page != STEPS || seq_page != 0)) return;
     struct gk_status st; gk_status_read(&st);
     if (!st.active) { gk_enter(); gk_status_read(&st); }
+    if (fx) {
+        page = GK_PERF; gk_fx_page = 1; gk_seq_page = gk_song_page = gk_seq_curmode = 0;
+        memset(cache->tile_cache, 0xff, sizeof cache->tile_cache);
+        cache->hint_cache = ~0U; cache->middle_cache = ~0U; cache->shown_page = ~0U;
+        return;
+    }
     page = GK_PERF; gk_seq_page = 1; gk_fx_page = gk_song_page = 0;
     if (st.slot < GK_SLOTS && st.scene < GK_SCENES) gk_seq_sel = st.scene * GK_SLOTS + st.slot;
     if (track == GK_BASS_TRACK) gk_seq_row = GK_LANES;
