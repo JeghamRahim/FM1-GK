@@ -1690,9 +1690,10 @@ static __attribute__((noinline)) void gk_sends_draw(void)
         if (paint_rendering && ((k ? y : 104) >= paint_top + PAINT_ROWS || (k == 3 ? 229 : y + 28) <= paint_top)) continue;
         /* What K(k+1) turns: a lane or the bass send (r), the return, or nothing. */
         unsigned r = part < 2 ? part * 4U + k : k == 0 ? GK_LANES : GK_NONE, is_ret = part == 2 && k == 3;
-        const char *name = r != GK_NONE ? gk_mod_target_name(GK_MOD_ENV, r) : is_ret ? "RETURN" : "";
+        const char *name = r != GK_NONE ? gk_mod_target_name(GK_MOD_ENV, r) : is_ret ? "RET" : "";
         int v = r != GK_NONE ? gk_send_value(fx, r) : is_ret ? ret : 0;
-        uint32_t sig = ((uint32_t)(v + 1) | fx << 9 | part << 11 | k << 13) * 31U + (uint32_t)(uintptr_t)name;
+        char rt[8] = ""; if (is_ret) gk_return_text(fx, rt);
+        uint32_t sig = signature(((uint32_t)(v + 1) | fx << 9 | part << 11 | k << 13) * 31U + (uint32_t)(uintptr_t)name, rt, sizeof rt);
         if (sig == cache->tile_cache[k]) continue;
         cache->tile_cache[k] = sig;
         paint_fill(0, k ? y : 104, 240, k == 3 ? 119U - k * 28U : k ? 28 : 34, BACK);   /* rows 104..229 */
@@ -1700,17 +1701,27 @@ static __attribute__((noinline)) void gk_sends_draw(void)
         char line[16] = "K1 "; line[1] = (char)('1' + k);
         strncat(line, name, 6);
         text(4, y + 6, line, 2, TEXT, BACK);
-        paint_fill(116, y + 10, 74, 8, PANEL);
-        paint_fill(116, y + 10, (unsigned)(v < 0 ? 0 : v > 100 ? 100 : v) * 74U / 100U, 8, colors[k]);
-        char n[6];
-        if (v < 0) strcpy(n, "OFF"); else gk_int(n, v);
+        char n[8];
+        if (is_ret) {
+            /* The return fader: linear in dB (-60..0), the level in dB beside it. */
+            gk_return_text(fx, n);
+            paint_fill(80, y + 10, 64, 8, PANEL);
+            for (unsigned t = 0; t <= 4; ++t) paint_fill(80 + t * 63U / 4U, y + 19, 1, 3, DIM);   /* -60 -45 -30 -15 0 dB */
+            paint_fill(80, y + 10, (unsigned)(v < 0 ? 0 : v) * 64U / 100U, 8, colors[k]);
+        } else {
+            gk_int(n, v);
+            paint_fill(116, y + 10, 74, 8, PANEL);
+            paint_fill(116, y + 10, (unsigned)(v < 0 ? 0 : v > 100 ? 100 : v) * 74U / 100U, 8, colors[k]);
+        }
         text(236 - 12 * (unsigned)strlen(n), y + 6, n, 2, v > 0 ? colors[k] : DIM, BACK);
     }
-    if (cache->hint_cache != (0x5e100U | (uint32_t)(ret + 1) << 2 | fx)) {
-        cache->hint_cache = 0x5e100U | (uint32_t)(ret + 1) << 2 | fx;
+    char rtx[8]; gk_return_text(fx, rtx);
+    uint32_t hsig = signature(0x5e100U | (uint32_t)(ret + 1) << 2 | fx, rtx, sizeof rtx);
+    if (cache->hint_cache != hsig) {
+        cache->hint_cache = hsig;
         paint_fill(0, 229, 240, 11, BACK);
-        char h[44] = "K1-K4 SENDS  RETURN ", n[6];
-        if (ret < 0) strcat(h, "OFF"); else { gk_int(n, ret); strcat(h, n); strcat(h, "%"); }
+        char h[44] = "K1-K4 SENDS  RETURN ", n[8];
+        gk_return_text(fx, n); strcat(h, n);
         text(4, 231, h, 1, DIM, BACK);
     }
 }

@@ -118,7 +118,8 @@ void gk_osc_knob(unsigned page, unsigned knob, int delta);
 /* SENDS pages (ARP): fx 0 reverb, 1 delay, 2 chorus, 3 dist; row 0-7 a drum lane, 8 the bass. Percent. */
 int gk_send_value(unsigned fx, unsigned row);
 void gk_send_edit(unsigned fx, unsigned row, int delta);
-int gk_return_value(unsigned fx);            /* -1 = the FX is off */
+int gk_return_value(unsigned fx);            /* return fader position 0..100 (-60 dB..0 dB, linear in dB), -1 = the FX is off */
+void gk_return_text(unsigned fx, char out[8]); /* "-6.5dB", "-INF", "OFF" */
 void gk_return_edit(unsigned fx, int delta); /* also turns the FX on */                  /* compressor gain reduction (drum or bass track), dB */
 /* EQ / EQ FREQ / COMP pages work on a target: drum track, bass track, or (COMP) a drum lane. */
 void gk_fx_target_step(unsigned fx, int delta);

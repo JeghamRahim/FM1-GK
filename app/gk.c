@@ -652,12 +652,60 @@ void gk_send_edit(unsigned fx, unsigned row, int delta)
     *x = lin_step(*x, delta, 0.01f, 0, 1);
     sound_publish(); mark_dirty(fm1_millis());
 }
-int gk_return_value(unsigned fx) { return fx < GKE_FX && snd.fx[fx].on ? pct(snd.fx[fx].p[2]) : -1; }
+/* FX returns act as a mixer's return fader: the gain stays linear (0..1, as the web
+ * app's), the knob steps in dB (0.5 dB down to -24 dB, then 1 dB to -60 dB, then -inf). */
+#define RET_FLOOR_DB (-60.0f)
+static float ret_lin(float db)   /* 10^(db/20), db <= 0 */
+{
+    float x = db * 0.115129255f / 32.0f, e = 1.0f + x * (1.0f + x * (0.5f + x * (0.16666667f + x * 0.041666668f)));
+    for (unsigned i = 0; i < 5; ++i) e *= e;
+    return e;
+}
+static float ret_db(float g)     /* the 0.1 dB nearest 20 log10(g); RET_FLOOR_DB - 1 for silence */
+{
+    if (g <= ret_lin(RET_FLOOR_DB - 0.25f)) return RET_FLOOR_DB - 1.0f;
+    if (g >= 1.0f) return 0;
+    float lo = RET_FLOOR_DB - 0.25f, hi = 0;
+    for (unsigned i = 0; i < 24; ++i) { float m = 0.5f * (lo + hi); if (ret_lin(m) < g) lo = m; else hi = m; }
+    return (float)(int)(hi * 10.0f - 0.5f) / 10.0f;
+}
+static float floor_tol(float x)   /* floor, with x a hair under an integer counting as it */
+{
+    int i = (int)x; if ((float)i > x) --i;
+    if (x - (float)i > 0.99f) ++i;
+    return (float)i;
+}
+static float ret_step(float g, int delta)
+{
+    float db = ret_db(g);
+    for (; delta; delta += delta > 0 ? -1 : 1) {
+        if (db < RET_FLOOR_DB) { if (delta > 0) db = RET_FLOOR_DB; continue; }
+        if (delta > 0) { float st = db >= -24.0f ? 0.5f : 1.0f; db = floor_tol(db / st + 0.01f) * st + st; }
+        else { float st = db > -24.0f ? 0.5f : 1.0f; db = -floor_tol(-db / st + 0.01f) * st - st; }
+        if (db > 0) db = 0;
+        if (db < RET_FLOOR_DB - 0.01f) db = RET_FLOOR_DB - 1.0f;
+    }
+    return db < RET_FLOOR_DB ? 0.0f : db >= 0 ? 1.0f : ret_lin(db);
+}
+static void put_return(char out[8], const struct gke_fx *f)
+{
+    float db = ret_db(f->p[2]);
+    if (!f->on) strcpy(out, "OFF");
+    else if (db < RET_FLOOR_DB) strcpy(out, "-INF");
+    else put_tenths(out, (int)(db * 10.0f + (db < 0 ? -0.5f : 0.5f)), "dB");
+}
+int gk_return_value(unsigned fx)
+{
+    if (fx >= GKE_FX || !snd.fx[fx].on) return -1;
+    float db = ret_db(snd.fx[fx].p[2]);
+    return db < RET_FLOOR_DB ? 0 : (int)((db - RET_FLOOR_DB) * (100.0f / -RET_FLOOR_DB) + 0.5f);
+}
+void gk_return_text(unsigned fx, char out[8]) { if (fx < GKE_FX) put_return(out, &snd.fx[fx]); else out[0] = 0; }
 void gk_return_edit(unsigned fx, int delta)
 {
     if (!delta || fx >= GKE_FX) return;
     struct gke_fx *f = &snd.fx[fx];
-    f->p[2] = lin_step(f->on ? f->p[2] : 0, delta, 0.01f, 0, 1);
+    f->p[2] = ret_step(f->on ? f->p[2] : 0, delta);
     f->on = 1; f->preset = 255;   /* edited, as the web app's knobs */
     sound_publish(); mark_dirty(fm1_millis());
 }
@@ -679,7 +727,7 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
         else if (i == GKE_FX_CHORUS) put_tenths(view->value[0], (int)(f->p[0] * 10.0f + 0.5f), "Hz");
         else put_pct(view->value[0], f->p[0]);
         put_pct(view->value[1], f->p[1]);
-        if (f->on) put_pct(view->value[2], f->p[2]); else strcpy(view->value[2], "OFF");
+        put_return(view->value[2], f);
         put_pct(view->value[3], snd.bsend[i]);
         return;
     }
@@ -713,8 +761,8 @@ void gk_fx_knob(unsigned fx, unsigned knob, int delta)
         else {
             if (knob == 0 && i == GKE_FX_DELAY) f->p[0] = stepf(f->p[0], delta > 0 ? 1 : -1, 1, 0, (float)(gke_divs_count() - 1U));
             else if (knob == 0 && i == GKE_FX_CHORUS) f->p[0] = stepf(f->p[0], delta, 0.1f, 0.1f, 8);
+            else if (knob == 2) { f->p[2] = ret_step(f->p[2], delta); f->on = f->p[2] > 0; }
             else f->p[knob] = stepf(f->p[knob], delta, 0.01f, 0, 1);
-            if (knob == 2) f->on = f->p[2] > 0;
             f->preset = 255;
         }
     } else if (fx == GK_FX_COMP) {
