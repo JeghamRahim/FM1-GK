@@ -166,7 +166,9 @@ static unsigned gk_fx_page;
  * (GK_FX_SENDS | slot, slots as the web app's: REVERB DELAY CHORUS DIST), then the master bus. */
 /* Each slot has 3 SENDS pages (part << 2): drum lanes 1-4, lanes 5-8, the bass. */
 /* The EQ and COMP pages come twice: the drums', then the bass's (GK_FX_BASS). */
-enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 24 };
+/* FX steps through pages 1..GK_FX_MAIN (the 4 FX slots and their sends), SEL through the
+ * rest (the EQ and COMP pages). */
+enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 24, GK_FX_MAIN = 16 };
 #define GK_SENDS(slot) GK_FX_SENDS | (slot), GK_FX_SENDS | 4 | (slot), GK_FX_SENDS | 8 | (slot)
 static const uint8_t gk_fx_order[GK_FX_SEQ] = {
     GK_FX_REVERB, GK_SENDS(0), GK_FX_DELAY, GK_SENDS(1), GK_FX_CHORUS, GK_SENDS(2), GK_FX_DRIVE, GK_SENDS(3),
@@ -215,14 +217,17 @@ static void gk_fx_goto(unsigned pg)
         else if ((e & 15U) >= GK_FX_EQ && (gk_fx_target() == 1 || (e & 15U) != GK_FX_COMP)) gk_fx_target_set(0);
     }
 }
-/* "FX n/11 " */
+/* "FX n/16 " or "SEL n/8 " */
 static void gk_fx_title(char *t, unsigned pg)
 {
-    strcpy(t, "FX ");
-    char *q = t + 3;
-    if (pg >= 10U) *q++ = (char)('0' + pg / 10U);
-    *q++ = (char)('0' + pg % 10U);
-    *q++ = '/'; *q++ = (char)('0' + GK_FX_SEQ / 10U); *q++ = (char)('0' + GK_FX_SEQ % 10U);
+    unsigned sel = pg > GK_FX_MAIN, n = sel ? pg - GK_FX_MAIN : pg, of = sel ? GK_FX_SEQ - GK_FX_MAIN : GK_FX_MAIN;
+    strcpy(t, sel ? "SEL " : "FX ");
+    char *q = t + strlen(t);
+    if (n >= 10U) *q++ = (char)('0' + n / 10U);
+    *q++ = (char)('0' + n % 10U);
+    *q++ = '/';
+    if (of >= 10U) *q++ = (char)('0' + of / 10U);
+    *q++ = (char)('0' + of % 10U);
     strcpy(q, " ");
 }
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
@@ -1361,10 +1366,10 @@ static void leds(const struct groove_view *v, unsigned visible)
     const struct gk_pattern *gk_seq_p = gk_seq_lit ? gk_seq_pattern(gk_seq_sel / GK_SLOTS, gk_seq_sel % GK_SLOTS) : NULL;
     bits = ((gk_seq_lit ? gk_seq_keys > 0 : step_pages ? first > 0 : octave < 0) << OCT_DOWN)
         | ((gk_seq_lit ? gk_seq_keys + 1U < gk_seq_windows(gk_seq_p) : step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
-        | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS || (visible == GK_PERF && gk_fx_page)) << FX)
+        | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS || (visible == GK_PERF && gk_fx_page && gk_fx_page <= GK_FX_MAIN)) << FX)
         | ((visible == GK_PERF && gk_song_page) << SAVE)
         | ((visible != GK_PERF && groove_arp_enabled(track) != 0) << ARP)
-        | (((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) || (visible == GK_PERF && gk_seq_page && gk_seq_curmode)) << SCL)
+        | (((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) || (visible == GK_PERF && ((gk_seq_page && gk_seq_curmode) || gk_fx_page > GK_FX_MAIN))) << SCL)
         | ((visible == STEPS || visible == ACTIONS || visible == STEP_EDIT || visible == RHYTHM || (visible == GK_PERF && gk_seq_page)) << SEQ)
         | ((writing != 0) << REC)
         | ((v->playing != 0) << PLAY) | ((visible == MIX) << GLO)
@@ -2016,12 +2021,12 @@ static __attribute__((noinline)) void gk_draw(void)
         text(234 - 6 * (unsigned)strlen(pg), 92, pg, 1, DIM, BACK);
         if (fx >= GK_FX_EQ && fx <= GK_FX_EQ_CUT) {
             gk_eq_draw(&view, fx, preset);
-            text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
+            text(8, 232, "OCT/SEL: PAGE   HOME: PADS", 1, DIM, BACK);
             return;
         }
         if (fx == GK_FX_COMP) {
             gk_comp_draw(&view, preset, reduction);
-            text(8, 232, gk_fx_target() == 1 ? "OCT/FX: PAGE   HOME: PADS" : "OCT/FX: PAGE  ALGO: LANE  HOME: PADS", 1, DIM, BACK);
+            text(8, 232, gk_fx_target() == 1 ? "OCT/SEL: PAGE   HOME: PADS" : "OCT/SEL: PAGE ALGO: LANE HOME: PADS", 1, DIM, BACK);
             return;
         }
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
@@ -2815,10 +2820,16 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             seq_down = 0;
             goto controls_done;
         }
-        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page || gk_seq_page || gk_mod_page || gk_sends_page || gk_osc_page))) {
-            /* FX: REVERB > its SENDS > DELAY > SENDS > CHORUS > SENDS > DIST > SENDS > EQ > EQ FREQ > COMP > pads.
-             * HOME on an FX or SONG page: pads. */
-            unsigned next = (pressed & BUTTON(FX)) ? (gk_song_page ? 1U : (gk_fx_page + 1U) % (GK_FX_SEQ + 1U)) : 0;
+        if ((pressed & BUTTON(FX)) || ((pressed & BUTTON(SCL)) && !gk_seq_page) ||
+            ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME) && (gk_fx_page || gk_song_page || gk_seq_page || gk_mod_page || gk_sends_page || gk_osc_page))) {
+            /* FX: REVERB > its SENDS 1-3 > DELAY > ... > DIST > SENDS 1-3 > pads.
+             * SEL (not on the SEQ page, where it is the cursor): DRUMS EQ LOWS > EQ HIGHS > HI CUT > COMP >
+             * the same for the BASS > pads. HOME on an FX, SEL or SONG page: pads. */
+            unsigned next = 0;
+            if (pressed & BUTTON(FX))
+                next = !gk_song_page && gk_fx_page && gk_fx_page <= GK_FX_MAIN ? (gk_fx_page + 1U) % (GK_FX_MAIN + 1U) : 1U;
+            else if (pressed & BUTTON(SCL))
+                next = !gk_song_page && gk_fx_page > GK_FX_MAIN ? (gk_fx_page < GK_FX_SEQ ? gk_fx_page + 1U : 0U) : GK_FX_MAIN + 1U;
             if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
             gk_song_page = gk_seq_page = gk_seq_curmode = 0; gk_track_page = gk_mod_page = gk_sends_page = gk_osc_page = 0;
             gk_fx_goto(next);
@@ -3040,8 +3051,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* FX page: OCT + / - next / previous page, PRESETS = FX preset, K1-K4 = that
              * page's settings, ALGORITHM = drums, bass or a lane (EQ, EQ FREQ, COMP). */
             if (oct_step) {
-                int v = (int)gk_fx_page - oct_step;
-                v = v < 1 ? 1 : v > GK_FX_SEQ ? GK_FX_SEQ : v;
+                int v = (int)gk_fx_page - oct_step, sel = gk_fx_page > GK_FX_MAIN;
+                int lo = sel ? GK_FX_MAIN + 1 : 1, hi = sel ? GK_FX_SEQ : GK_FX_MAIN;   /* within FX's or SEL's pages */
+                v = v < lo ? lo : v > hi ? hi : v;
                 if ((unsigned)v != gk_fx_page) {
                     gk_fx_goto((unsigned)v);
                     memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
