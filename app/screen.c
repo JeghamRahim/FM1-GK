@@ -4,6 +4,7 @@
 #include "version.h"
 #include "fm1_engine_control.h"
 #include "gk.h"
+#include "gke.h"
 #include <string.h>
 enum {
     BACK = 0x0000,
@@ -235,6 +236,28 @@ static void gk_fx_title(char *t, unsigned pg)
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
 static uint32_t gk_hit_ms[2];
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
+/* The pads page: the GK page with no other page on it. Only there do the white keys
+ * play the pads; on the other pages (not SEQ, where they are steps) the keys play
+ * the instrument the page is about: the bass (all keys, chromatic from C2) or the
+ * drums (white keys 1-8 the lanes, 9-16 the lanes accented). */
+static unsigned gk_on_pads(void)
+{
+    return !gk_fx_page && !gk_song_page && !gk_seq_page && !gk_mod_page && !gk_sends_page &&
+           !gk_osc_page && !gk_glo_page && !gk_track_page;
+}
+static unsigned gk_keys_bass(void)
+{
+    if (gk_osc_page) return 1;
+    if (gk_mod_page == GK_MOD_ENV) return gk_mod_target[GK_MOD_ENV] >= GK_LANES;
+    if (gk_mod_page == GK_MOD_LFO) return gk_mod_target[GK_MOD_LFO] == 1;
+    if (gk_sends_page) return gk_sends_part == 2;
+    if (gk_fx_page) return gk_fx_page > GK_FX_MAIN && gk_fx_target() == 1;   /* the BASS EQ / COMP pages */
+    if (gk_track_page == 3) return 1;
+    if (gk_track_page == 1) return gk_track_sel == 1;
+    return 0;
+}
+enum { GK_KEY_BASE = 36, GK_KEY_NONE = 255 };
+static uint8_t gk_key_note = GK_KEY_NONE;   /* the bass note the keys hold */
 static uint32_t gk_song_confirm_ms, gk_song_msg_ms;
 static const char *gk_song_msg;
 /* Groove Keystone: HOME held alone for 0.8 s returns to the GK page. */
@@ -1327,7 +1350,7 @@ static void leds(const struct groove_view *v, unsigned visible)
                 if (on) bits |= 1U << white_keys[i];
             }
         }
-    } else if (visible == GK_PERF) {
+    } else if (visible == GK_PERF && gk_on_pads()) {
         uint32_t pads = gk_pad_leds(blink);
         for (unsigned i = 0; i < 16; ++i)
             if ((pads >> i) & 1U) bits |= 1U << white_keys[i];
@@ -3060,9 +3083,23 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             }
             goto controls_done;
         }
-        for (unsigned i = 0; i < 16; ++i)
-            if (key_down & (1U << white_keys[i]) & ~blocked_keys)
-                if (gk_pad(i) < 0) { retry_reset = 1; return 0; }
+        {
+            uint32_t down = key_down & ~blocked_keys, up = old_keys & ~controls->keys;
+            if (gk_key_note != GK_KEY_NONE && (up & (1U << (gk_key_note - GK_KEY_BASE)))) {
+                gke_bass_note(gk_key_note, 0); gk_key_note = GK_KEY_NONE;   /* the held bass key let go */
+            }
+            if (gk_on_pads()) {
+                for (unsigned i = 0; i < 16; ++i)
+                    if (down & (1U << white_keys[i]))
+                        if (gk_pad(i) < 0) { retry_reset = 1; return 0; }
+            } else if (gk_keys_bass()) {
+                for (unsigned k = 0; k < 27; ++k)
+                    if (down & (1U << k)) { gk_key_note = (uint8_t)(GK_KEY_BASE + k); gke_bass_note(gk_key_note, 100); }
+            } else {
+                for (unsigned i = 0; i < 16; ++i)
+                    if (down & (1U << white_keys[i])) gke_drum_hit(i & 7U, i < 8 ? 100U : 127U);
+            }
+        }
         if (e[0]) gk_tempo_edit(e[0]);                                      /* SELECT: tempo, on every GK page */
         int oct_step = !!(pressed & BUTTON(OCT_DOWN)) - !!(pressed & BUTTON(OCT_UP));   /* OCT: down / up a row */
         unsigned gk_tracks_here = gk_track_page && !gk_fx_page && !gk_song_page;
