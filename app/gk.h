@@ -106,6 +106,10 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view);
 unsigned gk_comp_reduction(void);
 /* The COMP page's compressor (its target): threshold dB, ratio (1 = off), knee dB; returns on. */
 unsigned gk_comp_shape(float *th, float *ratio, float *knee);
+/* The EQ pages' track (drums or bass): its response in dB at n log-spaced frequencies lo..hi Hz,
+ * and its bands (low shelf, 2 peaks, high shelf, high cut: frequency Hz, gain dB; high cut 20 kHz = off). */
+void gk_eq_curve(float lo, float hi, unsigned n, float *db);
+void gk_eq_bands(float f[5], float g[5]);
 /* ENV page (target 0-7 a drum lane, 8 the bass) and LFO page (0 drums, 1 bass). */
 enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
 unsigned gk_mod_targets(unsigned page);

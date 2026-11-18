@@ -863,6 +863,26 @@ static AC void strip_design(struct strip *s, const struct gke_track *t)
     }
     comp_set(&s->c, &t->comp, 6, 1);
 }
+/* A track's EQ response (the strip's 6 biquads, as strip_design) in dB at n
+ * frequencies spaced evenly in log from lo to hi Hz: the EQ page's graph. Control task. */
+static float bq_mag2(const struct bq *f, float c1, float s1, float c2, float s2)
+{
+    float nr = f->b0 + f->b1 * c1 + f->b2 * c2, ni = -(f->b1 * s1 + f->b2 * s2);
+    float dr = 1.0f + f->a1 * c1 + f->a2 * c2, di = -(f->a1 * s1 + f->a2 * s2);
+    return (nr * nr + ni * ni) / maxf(dr * dr + di * di, 1e-12f);
+}
+void gke_eq_curve(const struct gke_track *t, float lo, float hi, unsigned n, float *db)
+{
+    static struct strip s;   /* only its filters are used */
+    strip_design(&s, t);
+    float l2 = log2f_(lo), span = log2f_(hi) - l2;
+    for (unsigned i = 0; i < n; ++i) {
+        float f = exp2f_(l2 + span * (float)i / (float)(n > 1 ? n - 1 : 1)), w = TAU * f / FS;
+        float c1 = cosf_(w), s1 = sinf_(w), c2 = c1 * c1 - s1 * s1, s2 = 2.0f * s1 * c1, m = 1.0f;
+        for (unsigned b = 0; b < 6; ++b) if (s.on[b]) m *= bq_mag2(&s.eq[0][b], c1, s1, c2, s2);
+        db[i] = 0.5f * lin2db(maxf(m, 1e-12f));
+    }
+}
 GI float lfo_wave(unsigned shape, float ph)
 {
     switch (shape) {

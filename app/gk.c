@@ -710,6 +710,12 @@ void gk_return_edit(unsigned fx, int delta)
     sound_publish(); mark_dirty(fm1_millis());
 }
 unsigned gk_comp_reduction(void) { return fx_target < 2 ? gke_reduction_db(fx_target) : 0U; }
+void gk_eq_curve(float lo, float hi, unsigned n, float *db) { gke_eq_curve(target_track(), lo, hi, n, db); }
+void gk_eq_bands(float f[5], float g[5])
+{
+    const struct gke_track *t = target_track();
+    for (unsigned b = 0; b < GKE_EQ_BANDS; ++b) { f[b] = t->eq[b].f; g[b] = t->eq[b].g; }
+}
 unsigned gk_comp_shape(float *th, float *ratio, float *knee)
 {
     const struct gke_comp *c = target_comp();

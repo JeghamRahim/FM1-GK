@@ -1725,6 +1725,79 @@ static __attribute__((noinline)) void gk_sends_draw(void)
         text(4, 231, h, 1, DIM, BACK);
     }
 }
+static float gk_log2(float x)   /* x > 0 */
+{
+    int e = 0;
+    while (x >= 2.0f) { x *= 0.5f; ++e; }
+    while (x < 1.0f) { x *= 2.0f; --e; }
+    float t = (x - 1.0f) / (x + 1.0f), t2 = t * t;   /* ln x = 2 atanh t */
+    return (float)e + 2.88539008f * t * (1.0f + t2 * (0.33333333f + t2 * (0.2f + t2 * 0.14285714f)));
+}
+/* EQ pages: the track's EQ response, 20 Hz..20 kHz across and -15..+15 dB, with
+ * each band's point in its knob's colour, and K1-K4 below it. */
+static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, unsigned fx, unsigned preset)
+{
+    enum { GX = 8, GY = 106, GW = 224, GH = 56, PTS = GW / 2 };
+    static float db[PTS];
+    float f[5], g[5];
+    gk_eq_curve(20.0f, 20000.0f, PTS, db);
+    gk_eq_bands(f, g);
+    paint_fill(GX - 1, GY - 1, GW + 2, GH + 2, PANEL);
+    paint_fill(GX, GY, GW, GH, BACK);
+    const unsigned mid = GY + GH / 2U;
+    /* Grid: 100 Hz, 1 kHz, 10 kHz; +-6 and +-12 dB; 0 dB. */
+    for (unsigned d = 1; d <= 3; ++d) {
+        unsigned x = GX + (unsigned)(((float)d + 0.69897f) / 3.0f * (float)(GW - 1));   /* 10^(d+1) Hz: log10(f / 20) / 3 */
+        for (unsigned t = 0; t < GH; t += 3) paint_fill(x, GY + t, 1, 1, PANEL);
+    }
+    for (int dB = -12; dB <= 12; dB += 6) {
+        if (!dB) continue;
+        unsigned y = (unsigned)((int)mid - dB * (int)(GH / 2U) / 15);
+        for (unsigned t = 0; t < GW; t += 3) paint_fill(GX + t, y, 1, 1, PANEL);
+    }
+    paint_fill(GX, mid, GW, 1, DIM);
+    /* The curve, with the area to 0 dB shaded. */
+    int prev = -1;
+    for (unsigned i = 0; i < PTS; ++i) {
+        float v = db[i] > 15.0f ? 15.0f : db[i] < -15.0f ? -15.0f : db[i];
+        int y = (int)mid - (int)(v * (float)(GH / 2U) / 15.0f + (v < 0 ? -0.5f : 0.5f));
+        if (y < GY) y = GY;
+        if (y > GY + GH - 2) y = GY + GH - 2;
+        unsigned x = GX + i * 2U;
+        if (y < (int)mid) paint_fill(x, (unsigned)y, 2, mid - (unsigned)y, PANEL);
+        else if (y > (int)mid) paint_fill(x, mid + 1, 2, (unsigned)y - mid, PANEL);
+        int lo = prev < 0 || y < prev ? y : prev, hi = prev < 0 || y > prev ? y : prev;
+        paint_fill(x, (unsigned)lo, 2, (unsigned)(hi - lo + 2), ACCENT);
+        prev = y;
+    }
+    /* Band points (high cut: a tick on the 0 dB line, when on). */
+    for (unsigned b = 0; b < 5; ++b) {
+        if (b == 4 && f[4] >= 19990.0f) continue;
+        float r = gk_log2(f[b] / 20.0f) * 0.30103f / 3.0f;   /* log10(f / 20) / 3 */
+        r = r < 0 ? 0 : r > 1 ? 1 : r;
+        unsigned x = GX + (unsigned)(r * (float)(GW - 1));
+        if (x < GX + 2) x = GX + 2;
+        if (x > GX + GW - 4) x = GX + GW - 4;
+        uint16_t col = colors[b == 4 ? 3 : b];
+        if (b == 4) { paint_fill(x, mid - 5, 2, 11, col); continue; }
+        if (fx == GK_FX_EQ_FREQ && b == 3) col = DIM;   /* K4 there is the high cut */
+        int y = (int)mid - (int)(g[b] * (float)(GH / 2U) / 15.0f);
+        if (y < GY + 2) y = GY + 2;
+        if (y > GY + GH - 4) y = GY + GH - 4;
+        paint_fill(x - 2, (unsigned)y - 2, 6, 6, col);
+    }
+    text(GX + 3, GY + 3, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
+    /* K1-K4: label left, value right, in 2 x 2 tiles. */
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned x = 4 + (k % 2U) * 118U, y = 168 + (k / 2U) * 30U;
+        paint_fill(x, y, 114, 28, PANEL);
+        char label[16] = "K1 "; label[1] = (char)('1' + k);
+        strncat(label, view->label[k] ? view->label[k] : "", 12);
+        text(x + 4, y + 3, label, 1, DIM, PANEL);
+        unsigned w = 12U * (unsigned)strlen(view->value[k]);
+        text(x + 110 - (w > 106 ? 106 : w), y + 11, view->value[k], 2, colors[k], PANEL);
+    }
+}
 /* COMP page: the transfer curve (input -60..0 dB across, output up), the threshold,
  * the live gain reduction on the curve and as a meter, and K1-K4 beside it. */
 static float gk_comp_out(float in, float th, float ra, float w)
@@ -1919,8 +1992,14 @@ static __attribute__((noinline)) void gk_draw(void)
         paint_fill(0, 82, 240, 158, BACK);
         char title[32]; gk_fx_title(title, gk_fx_page);
         strcat(title, names[fx]);
-        if (target[0]) { strcat(title, " "); strcat(title, target); }
+        if (target[0] && fx != GK_FX_EQ && fx != GK_FX_EQ_FREQ) { strcat(title, " "); strcat(title, target); }   /* EQ: in the graph */
         text(8, 88, title, 2, TEXT, BACK);
+        if (fx == GK_FX_EQ || fx == GK_FX_EQ_FREQ) {
+            gk_eq_draw(&view, fx, preset);
+            text(229 - 6 * (unsigned)strlen(target), 109, target, 1, AMBER, BACK);
+            text(8, 232, "OCT/FX: PAGE  ALGO: TRACK  HOME: PADS", 1, DIM, BACK);
+            return;
+        }
         if (fx == GK_FX_COMP) {
             gk_comp_draw(&view, preset, reduction);
             text(8, 232, "OCT/FX: PAGE  ALGO: TRACK  HOME: PADS", 1, DIM, BACK);

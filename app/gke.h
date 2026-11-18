@@ -86,6 +86,8 @@ enum { GKE_FIELD_FLOAT, GKE_FIELD_U8, GKE_FIELD_I8 };
 struct gke_field { void *p; uint8_t kind; int32_t scale; float lo, hi; };
 typedef void (*gke_field_fn)(void *ctx, const struct gke_field *f);
 unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx);   /* returns the count */
+/* A track's EQ response in dB at n log-spaced frequencies lo..hi Hz (control task). */
+void gke_eq_curve(const struct gke_track *t, float lo, float hi, unsigned n, float *db);
 int32_t gke_field_get(const struct gke_field *f);
 void gke_field_set(const struct gke_field *f, int32_t v);               /* clamped to lo..hi */
 
