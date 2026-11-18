@@ -1885,6 +1885,7 @@ static __attribute__((noinline)) void gk_draw(void)
                    (uint32_t)(s.q_scene != GK_NONE && blink) << 12 | (uint32_t)receiving << 13 |
                    (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 | (uint32_t)(receiving == 2) << 27 |
                    (uint32_t)(uint8_t)s.storage << 19;
+    sig = sig * 31U + s.slot * 7U + s.playing;
     if (!(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
         cache->header_cache = sig;
         paint_fill(0, 0, 240, 29, BACK);
@@ -1900,17 +1901,16 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 11, line, 1, GREEN, BACK);
             if (s.rx_quantized) text(8, 20, "TRIPLETS MOVED TO 1/16", 1, DIM, BACK);
         } else {
+            /* "GK SC 1 / VAR 1": the scene (blinking to a queued one) and the playing slot. */
             text(8, 8, "GK", 2, AMBER, BACK);
-            text(40, 8, "SCENE", 2, TEXT, BACK);
-            char d[2] = {(char)('1' + s.scene), 0};
-            text(112, 8, d, 2, TEXT, BACK);
-            if (s.q_scene != GK_NONE && blink) {
-                char q[4] = {'>', (char)('1' + s.q_scene), 0, 0};
-                text(128, 8, q, 2, ACCENT, BACK);
-            }
+            unsigned queued = s.q_scene != GK_NONE && blink;
+            char sc[5] = {'S', 'C', ' ', (char)('1' + (queued ? s.q_scene : s.scene)), 0};
+            text(42, 8, sc, 2, queued ? ACCENT : TEXT, BACK);
+            text(92, 8, "/", 2, DIM, BACK);
+            text(106, 8, gk_slot_name(s.slot), 2, s.playing ? AMBER : TEXT, BACK);
         }
-        number(184, 8, (int)tempo, 3, 2, TEXT, BACK);
-        text(184, 0, s.storage < 0 ? "NO SAVE" : s.storage ? "SAVING " : "BPM    ", 1, s.storage < 0 ? AMBER : DIM, BACK);
+        number(196, 8, (int)tempo, 3, 2, TEXT, BACK);
+        text(196, 0, s.storage < 0 ? "NO SAV" : s.storage ? "SAVING" : "BPM   ", 1, s.storage < 0 ? AMBER : DIM, BACK);
     }
     /* Middle: playing slot, next slot, progress. */
     if (!(paint_rendering && (paint_top >= 80 || paint_top + PAINT_ROWS <= 30))) {
@@ -1925,24 +1925,27 @@ static __attribute__((noinline)) void gk_draw(void)
         if (mid != cache->middle_cache) {
             cache->middle_cache = mid;
             paint_fill(0, 31, 240, 49, BACK);
-            text(8, 36, gk_slot_name(s.slot), 3, s.playing ? AMBER : TEXT, BACK);
             text(196, 36, s.playing ? "PLAY" : "STOP", 1, s.playing ? GREEN : DIM, BACK);
             char bars[8] = "1 BAR"; bars[0] = (char)('0' + (s.length + 15U) / 16U);
             if (s.length > 16) memcpy(bars + 1, " BARS", 6);
             text(196, 48, bars, 1, DIM, BACK);
+            /* The drum kit and the bass preset (ALGORITHM / PRESETS knobs), large; a queued
+             * slot takes the bass line's place until the sound changes. */
+            char kit[24] = "";
+            strncat(kit, gk_kit_name(s.kit), 12);
+            if (on_808) strcat(kit, "*");   /* its samples are not on the FM1 */
+            text(8, 34, "DR", 1, DIM, BACK);
+            text(24, 34, kit, 2, recent ? ACCENT : TEXT, BACK);
             if (recent || next == GK_NONE) {
-                /* Kit and bass preset (ALGORITHM / PRESETS knobs). */
-                char line[40] = "";
-                strncat(line, gk_kit_name(s.kit), 12);
-                if (on_808) strcat(line, " (808)");   /* its samples are not on the FM1 */
-                strcat(line, " / ");
-                strncat(line, gk_bass_name(s.bass), 16);
-                text(8, 62, line, 1, recent ? ACCENT : DIM, BACK);
+                char bass[16] = "";
+                strncat(bass, gk_bass_name(s.bass), 13);
+                text(8, 54, "BS", 1, DIM, BACK);
+                text(24, 54, bass, 2, recent ? ACCENT : TEXT, BACK);
             } else {
                 char line[24] = "NEXT ";
-                if (s.planned_scene != s.scene) { memcpy(line + 5, "SC  ", 4); line[7] = (char)('1' + s.planned_scene); }
+                if (s.planned_scene != s.scene) { line[5] = (char)('1' + s.planned_scene); line[6] = '/'; line[7] = 0; }   /* NEXT 2/INTRO 1 */
                 strncat(line, gk_slot_name(next), sizeof line - strlen(line) - 1);
-                text(8, 62, line, 1, ACCENT, BACK);
+                text(8, 54, line, 2, ACCENT, BACK);
             }
             unsigned len = s.length ? s.length : 16U;
             paint_fill(8, 74, 224, 4, PANEL);
