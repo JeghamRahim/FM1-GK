@@ -91,6 +91,23 @@ void gke_eq_curve(const struct gke_track *t, float lo, float hi, unsigned n, flo
 int32_t gke_field_get(const struct gke_field *f);
 void gke_field_set(const struct gke_field *f, int32_t v);               /* clamped to lo..hi */
 
+/* Device-wide settings (the GLOBAL pages), not part of a song. Channels 0-15, 16 = off. */
+struct gke_global {
+    uint8_t in_drum, in_bass;    /* MIDI input channels */
+    uint8_t map;                 /* drum notes in and out: 0 General MIDI, 1 lanes on C1..G1 (36..43) */
+    uint8_t fixed;               /* 1: incoming notes at velocity 100 */
+    uint8_t out_drum, out_bass;  /* MIDI output channels */
+    uint8_t out_notes;           /* bit 0 the drums, bit 1 the bass go out as notes */
+    uint8_t follow;              /* follow incoming MIDI clock (the FM1 clock setting EXT) */
+    uint8_t transport_in;        /* internal clock: start / stop from MIDI */
+    uint8_t limiter;             /* the master limiter on */
+    int8_t ceiling;              /* its threshold, dB (-12..0) */
+};
+void gke_global_set(const struct gke_global *g);
+/* MIDI routing task: a short message (notes, clock, start / stop) for the engine. */
+void gke_midi_push(const uint8_t *m, unsigned n);
+unsigned gke_ext_tempo10(void);   /* the followed MIDI clock's tempo x 10, 0 = none */
+
 /* Control task. */
 void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS]);
 void gke_publish(const struct gke_sound *s);    /* new settings to the audio */

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 #include "instrument.h"
 #include "fm1_engine_control.h"
+#include "gke.h"
 #include <string.h>
 #ifdef FM1_HOST_TEST
 #include <stdatomic.h>
@@ -126,6 +127,10 @@ FM1_AUDIO_CODE void groove_midi_note(unsigned track, unsigned note, unsigned vel
     unsigned ch = (config.channel[track >> 1] >> (4U * (track & 1U))) & 15U;
     enqueue(track & 1U, track, config.flags & 7U, (velocity ? 0x90U : 0x80U) | ch, note, velocity);
 }
+/* Groove Keystone (audio): a note of the drums (lane 0) or the bass (lane 1) to the
+ * output ports. Owner 16 + channel keeps the per-channel note bookkeeping right. */
+FM1_AUDIO_CODE void groove_midi_gk(unsigned lane, unsigned status, unsigned a, unsigned b)
+{ enqueue(lane & 1U, 16U + (status & 15U), config.flags & 7U, status, a & 127U, b & 127U); }
 FM1_AUDIO_CODE void groove_midi_track_reset(unsigned track)
 { enqueue(track & 1U, track, config.flags & 7U, 0xf6, 0, 0); }
 FM1_AUDIO_CODE void groove_midi_transport(unsigned owner, uint8_t status)
@@ -321,6 +326,7 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     if (source >= 3 || !m || !n || n > 3) return;
     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
     if (clock && !groove_midi_clock_accept(source, m[0])) return;
+    gke_midi_push(m, (unsigned)n);   /* Groove Keystone plays notes, follows the clock */
     (void)fm1_midi_post(m, n);
     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
     if (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock)) {

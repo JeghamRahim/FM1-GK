@@ -508,6 +508,44 @@ static uint8_t bass_slide, bass_tail;
 static volatile uint16_t hit_mask;         /* auditions from the control task */
 static uint8_t hit_vel[GK_LANES];
 static volatile uint16_t note_req;         /* note | velocity<<7 | 0x8000 pending */
+static struct gke_global glob;             /* GLOBAL pages; control edits under LOCK */
+static float ext_bpm;                      /* tempo of the followed MIDI clock, 0 = none */
+GI float eff_bpm(void) { return glob.follow && ext_bpm > 0 ? ext_bpm : live.bpm; }
+
+/* MIDI out (midi_router.c): notes queued for the control task to send, clock and start / stop. */
+void groove_midi_gk(unsigned lane, unsigned status, unsigned a, unsigned b);
+void groove_midi_clock(unsigned owner, unsigned tempo);
+void groove_midi_transport(unsigned owner, uint8_t status);
+static const uint8_t gm_note[GK_LANES] = {36, 38, 42, 46, 39, 41, 48, 49};   /* lane -> GM drum note */
+GI unsigned lane_note(unsigned l) { return glob.map ? 36U + l : gm_note[l]; }
+static float dout_left[GK_LANES];          /* samples until a sent drum note's Note Off */
+static uint8_t sent_lane_note[GK_LANES], sent_drum_ch;   /* what that Note On was sent as */
+static uint8_t bout_note = 255, bout_ch;   /* the bass note sent out and still on, its channel */
+static uint8_t from_midi;                  /* playing notes that came in: do not send them out */
+static AC void out_drum(unsigned l, unsigned vel)
+{
+    if (!(glob.out_notes & 1U) || from_midi || glob.out_drum > 15) return;
+    unsigned n = lane_note(l);
+    if (dout_left[l] > 0) groove_midi_gk(0, 0x80U | (sent_drum_ch & 15U), sent_lane_note[l], 0);
+    groove_midi_gk(0, 0x90U | glob.out_drum, n, vel ? vel : 1U);
+    sent_lane_note[l] = (uint8_t)n; sent_drum_ch = glob.out_drum;
+    dout_left[l] = 0.05f * FS;
+}
+static AC void out_bass_off(void)
+{
+    if (bout_note == 255) return;
+    groove_midi_gk(1, 0x80U | (bout_ch & 15U), bout_note, 0);
+    bout_note = 255;
+}
+static AC void out_bass_on(unsigned note, unsigned vel, unsigned legato)
+{
+    if (!(glob.out_notes & 2U) || from_midi || glob.out_bass > 15) return;
+    unsigned old = bout_note, old_ch = bout_ch;
+    if (!legato) out_bass_off();
+    groove_midi_gk(1, 0x90U | glob.out_bass, note & 127U, vel ? vel : 1U);
+    bout_note = (uint8_t)(note & 127U); bout_ch = glob.out_bass;
+    if (legato && old != 255 && (old != bout_note || old_ch != bout_ch)) groove_midi_gk(1, 0x80U | (old_ch & 15U), old, 0);   /* overlap = legato */
+}
 static uint8_t samples_ready;
 static const uint8_t *kit_data[GK_LANES];
 static uint32_t kit_frames[GK_LANES];
@@ -757,6 +795,7 @@ static AC void bass_on(unsigned note, float vel, unsigned legato)
 }
 static AC void bass_off(void)
 {
+    out_bass_off();
     float rt = maxf(live.benv.r, 0.005f) / 3.0f;
     if (live.synth.type == GKE_GTR) { struct ks *k = &bv.ks[bv.ks_cur]; if (k->on) ramp_to(&k->amp, 0, maxf(live.benv.r, 0.01f) / 3.0f); return; }
     ramp_to(&bv.vca, 0, rt);
@@ -983,7 +1022,7 @@ static AC void fx_render(float *outL, float *outR)
     }
     const struct gke_fx *rv = &live.fx[GKE_FX_REVERB];
     unsigned pd = (unsigned)(clampf(rv->pd, 0, 0.05f) * FS);
-    float dsec = gke_divs[live.fx[GKE_FX_DELAY].p[0] < (float)GKE_DIVS ? (unsigned)live.fx[GKE_FX_DELAY].p[0] : 4U] * 60.0f / maxf(live.bpm, 20.0f);
+    float dsec = gke_divs[live.fx[GKE_FX_DELAY].p[0] < (float)GKE_DIVS ? (unsigned)live.fx[GKE_FX_DELAY].p[0] : 4U] * 60.0f / maxf(eff_bpm(), 20.0f);
     float dtgt = clampf(dsec * FS * 0.5f, 2.0f, (float)(DLY - 4)), dk = tc_coef(0.05f) * 2.0f, fb = live.fx[GKE_FX_DELAY].p[1] * 0.92f;
     float cdep = live.fx[GKE_FX_CHORUS].p[1] * 0.006f * FS, crate = live.fx[GKE_FX_CHORUS].p[0] / FS;
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
@@ -1071,7 +1110,7 @@ static float boff_in = -1;                                          /* scheduled
 GI unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
 GI unsigned spb_of(const struct gk_pattern *p) { return p->grid == 1 ? 24U : p->grid == 2 ? 12U : 16U; }
 GI unsigned len_of(const struct gk_pattern *p) { unsigned b = p->bars >= 1 && p->bars <= 4 ? p->bars : 1U; return b * spb_of(p); }
-GI float sd_of(const struct gk_pattern *p) { return FS * 240.0f / maxf(live.bpm, 20.0f) / (float)spb_of(p); }
+GI float sd_of(const struct gk_pattern *p) { return FS * 240.0f / maxf(eff_bpm(), 20.0f) / (float)spb_of(p); }
 GI const struct gk_pattern *pat(unsigned sc, unsigned sl) { return pats && sc < GK_SCENES && sl < GK_SLOTS ? &pats[sc][sl] : NULL; }
 static AC void schedule_step(unsigned sc, unsigned sl, unsigned i)
 {
@@ -1081,7 +1120,8 @@ static AC void schedule_step(unsigned sc, unsigned sl, unsigned i)
     float sd = sd_of(p);
     if (!tp.mute_d && p->drum[i]) {
         float vel = vel_of(p->dvel[i] ? p->dvel[i] : 100U);
-        for (unsigned l = 0; l < GK_LANES; ++l) if ((p->drum[i] >> l) & 1U) drum_trigger(l, vel, -1);
+        unsigned v = p->dvel[i] ? p->dvel[i] : 100U;
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((p->drum[i] >> l) & 1U) { drum_trigger(l, vel, -1); out_drum(l, v); }
     }
     unsigned synth = live.synth.type != GKE_GTR;
     if (tp.mute_b) { if (bass_slide && synth) bass_off(); bass_slide = 0; bass_tail = 0; return; }
@@ -1093,6 +1133,7 @@ static AC void schedule_step(unsigned sc, unsigned sl, unsigned i)
         float dur = slide ? sd * ((float)ln + 0.05f) : sd * ((float)ln - 1.0f + live.gate);
         if (synth) { bass_on(p->note[i], vel_of(v), bass_slide); boff_in = slide ? -1.0f : dur; }
         else { bass_on(p->note[i], vel_of(v), 0); boff_in = slide ? dur + sd * 0.6f : dur; }
+        out_bass_on(p->note[i], v, synth && bass_slide);
         bass_slide = (uint8_t)slide; bass_tail = (uint8_t)(ln - 1U);
     } else if (bass_tail > 0) --bass_tail;
     else { if (bass_slide && synth) bass_off(); bass_slide = 0; }
@@ -1124,6 +1165,153 @@ static AC void step_boundary(void)
     tp.length = (uint8_t)(q ? len_of(q) : 16U);
 }
 
+/* ----------------------------------------------------------------- MIDI
+ * The routing task queues short messages here (single producer); the audio
+ * interrupt plays them at the start of each block. */
+enum { MQ = 128, CLK_SPAN = 24 };
+static volatile uint32_t mq[MQ];
+static volatile unsigned mq_w, mq_r;
+static void mq_fence(void)
+{
+#ifndef FM1_HOST_TEST
+    __asm__ volatile("csync" ::: "memory");
+#endif
+}
+void gke_midi_push(const uint8_t *m, unsigned n)
+{
+    if (!m || !n || n > 3) return;
+    unsigned w = mq_w;
+    if (w - mq_r >= MQ) return;   /* full: drop */
+    mq[w & (MQ - 1U)] = m[0] | (n > 1 ? (uint32_t)m[1] << 8 : 0) | (n > 2 ? (uint32_t)m[2] << 16 : 0);
+    mq_fence();
+    mq_w = w + 1U;
+}
+static uint32_t blocks;                    /* rendered blocks: the clock's time base */
+static uint32_t clk_at[CLK_SPAN];          /* sample times of the last pulses */
+static unsigned clk_n, pulse_acc;
+static uint8_t start_out, stop_out;        /* MIDI Start / Stop to send */
+static volatile uint8_t out_flush;         /* from the control task: end sent notes (1 drums, 2 bass) */
+static uint8_t bass_held[8], bass_nheld, bass_vel = 100;
+GI int map_lane(unsigned note)
+{
+    if (glob.map) return note >= 36 && note < 36 + GK_LANES ? (int)note - 36 : -1;
+    switch (note) {
+    case 35: case 36: return 0;
+    case 38: case 40: return 1;
+    case 42: case 44: return 2;
+    case 46: return 3;
+    case 39: return 4;
+    case 41: case 43: case 45: return 5;
+    case 47: case 48: case 50: return 6;
+    case 49: case 51: case 52: case 55: case 57: return 7;
+    default: return -1;
+    }
+}
+/* Transport (audio side; gke_start / gke_stop take the lock and do the same). */
+static AC void tp_start(unsigned slot, float first_in)
+{
+    tp.slot = (uint8_t)slot; tp.step = 0;
+    if (is_var(slot)) tp.active_var = (uint8_t)slot;
+    tp.q_var = tp.q_fill = tp.q_outro = tp.q_scene = GK_NONE;
+    bass_slide = bass_tail = 0; pend.valid = 0;
+    next_in = first_in;
+    const struct gk_pattern *p = pat(tp.scene, slot);
+    tp.length = (uint8_t)(p ? len_of(p) : 16U);
+    tp.running = 1; start_out = 1; pulse_acc = 0;
+}
+static AC void tp_stop(void)
+{
+    tp.running = 0; pend.valid = 0;
+    tp.q_var = tp.q_fill = tp.q_outro = GK_NONE;
+    if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
+    bass_off(); stop_out = 1;
+}
+GI unsigned pulses_per_step(void)
+{
+    const struct gk_pattern *p = pat(tp.scene, tp.slot);
+    return p ? 96U / spb_of(p) : 6U;   /* 24 per beat: 1/16 6, 1/16T 4, 1/8T 8 */
+}
+static AC void clock_event(unsigned st)
+{
+    uint32_t now = blocks * FM1_BLOCK_FRAMES;
+    if (st == 0xf8) {
+        if (clk_n && now - clk_at[(clk_n - 1U) % CLK_SPAN] > (uint32_t)FS) clk_n = 0;   /* a gap: start measuring again */
+        clk_at[clk_n % CLK_SPAN] = now; ++clk_n;
+        if (clk_n >= 3) {
+            unsigned span = clk_n - 1U < CLK_SPAN - 1U ? clk_n - 1U : CLK_SPAN - 1U;
+            uint32_t dt = now - clk_at[(clk_n - 1U - span) % CLK_SPAN];
+            if (dt) ext_bpm = clampf(60.0f * FS * (float)span / (24.0f * (float)dt), 20.0f, 300.0f);
+        }
+        if (glob.follow && tp.running) {
+            /* Steps follow the pulses: the step plays on its pulse. */
+            if (pulse_acc == 0) step_boundary();
+            if (++pulse_acc >= pulses_per_step()) pulse_acc = 0;
+            next_in = 1e30f;
+        }
+        return;
+    }
+    if (!glob.follow && !glob.transport_in) return;
+    /* Start / Stop that came in are not sent back out. */
+    if (st == 0xfa) { tp_start(tp.active_var, glob.follow ? 1e30f : 0.0f); start_out = 0; }
+    else if (st == 0xfb && !tp.running) { tp.running = 1; pulse_acc = 0; next_in = glob.follow ? 1e30f : 0.0f; }
+    else if (st == 0xfc && tp.running) { tp_stop(); stop_out = 0; }
+}
+static AC void midi_event(uint32_t e)
+{
+    unsigned st = e & 255U, a = (e >> 8) & 127U, b = (e >> 16) & 127U;
+    if (st >= 0xf8) { clock_event(st); return; }
+    unsigned type = st & 0xf0U, ch = st & 15U;
+    if (type == 0x90 && !b) type = 0x80;
+    if (type != 0x90 && type != 0x80) return;
+    unsigned v = glob.fixed ? 100U : b;
+    from_midi = 1;
+    if (ch == glob.in_drum && type == 0x90) { int l = map_lane(a); if (l >= 0) drum_trigger((unsigned)l, vel_of(v), -1); }
+    if (ch == glob.in_bass) {
+        /* Mono, last note wins; releasing it goes back to a note still held. */
+        unsigned i = 0, top = bass_nheld ? bass_held[bass_nheld - 1U] : 255U;
+        while (i < bass_nheld && bass_held[i] != a) ++i;
+        if (i < bass_nheld) { for (; i + 1U < bass_nheld; ++i) bass_held[i] = bass_held[i + 1U]; --bass_nheld; }
+        if (type == 0x90) {
+            if (bass_nheld == sizeof bass_held) { for (i = 0; i + 1U < bass_nheld; ++i) bass_held[i] = bass_held[i + 1U]; --bass_nheld; }
+            bass_held[bass_nheld++] = (uint8_t)a; bass_vel = (uint8_t)v;
+            bass_on(a, vel_of(v), top != 255U && live.synth.type != GKE_GTR);
+            boff_in = -1;
+        } else if (a == top) {
+            if (bass_nheld) { bass_on(bass_held[bass_nheld - 1U], vel_of(bass_vel), live.synth.type != GKE_GTR); boff_in = -1; }
+            else bass_off();
+        }
+    }
+    from_midi = 0;
+}
+static AC void midi_block(void)
+{
+    ++blocks;
+    unsigned r = mq_r;
+    for (unsigned work = 0; work < MQ && r != mq_w; ++work, ++r) { mq_fence(); midi_event(mq[r & (MQ - 1U)]); }
+    mq_fence(); mq_r = r;
+    /* The followed clock stopped: back to the song's tempo. */
+    if (clk_n && blocks * FM1_BLOCK_FRAMES - clk_at[(clk_n - 1U) % CLK_SPAN] > (uint32_t)(FS / 2)) { clk_n = 0; ext_bpm = 0; }
+    /* Sent drum notes end after 50 ms (at once when the settings changed). */
+    unsigned flush = out_flush; out_flush = 0;
+    for (unsigned l = 0; l < GK_LANES; ++l)
+        if (dout_left[l] > 0 && ((flush & 1U) || (dout_left[l] -= (float)FM1_BLOCK_FRAMES) <= 0)) {
+            dout_left[l] = 0;
+            groove_midi_gk(0, 0x80U | (sent_drum_ch & 15U), sent_lane_note[l], 0);
+        }
+    if (flush & 2U) out_bass_off();
+}
+unsigned gke_ext_tempo10(void) { float b = ext_bpm; return glob.follow && b > 0 ? (unsigned)(b * 10.0f + 0.5f) : 0U; }
+void gke_global_set(const struct gke_global *g)
+{
+    LOCK();
+    if (g->out_drum != glob.out_drum || g->out_bass != glob.out_bass || g->out_notes != glob.out_notes || g->map != glob.map)
+        out_flush = 3;   /* end the notes sent with the old settings */
+    unsigned lim = g->limiter != glob.limiter || g->ceiling != glob.ceiling;
+    glob = *g;
+    if (lim) live_dirty = 1;
+    UNLOCK();
+}
+
 /* --------------------------------------------------------------- render */
 static uint8_t designed;
 static AC void design_all(void)
@@ -1131,7 +1319,7 @@ static AC void design_all(void)
     strip_design(&st_drums, &live.drums);
     strip_design(&st_bass, &live.bass);
     for (unsigned l = 0; l < GK_LANES; ++l) comp_set(&lane_c[l], &live.lane[l].comp, 4, 1);
-    struct gke_comp lim = {1, -8, 20, 0.002f, 0.1f};
+    struct gke_comp lim = {glob.limiter, (float)glob.ceiling, 20, 0.002f, 0.1f};
     comp_set(&limiter, &lim, 0, 0);
     fx_design();
 }
@@ -1144,30 +1332,36 @@ AC void gke_render(int32_t *out)
         for (unsigned l = 0; l < GK_LANES; ++l) lane_buf[l][0][k] = lane_buf[l][1][k] = 0;
         for (unsigned f = 0; f < GKE_FX; ++f) send_buf[f][0][k] = send_buf[f][1][k] = 0;
     }
-    /* Auditions from the control task. */
+    midi_block();
+    /* Auditions from the control task (and out as MIDI notes). */
     if (hit_mask) {
         unsigned m = hit_mask; hit_mask = 0;
-        for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) drum_trigger(l, vel_of(hit_vel[l]), -1);
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) { drum_trigger(l, vel_of(hit_vel[l]), -1); out_drum(l, hit_vel[l]); }
     }
     if (note_req & 0x8000U) {
         unsigned r = note_req; note_req = 0;
-        if ((r >> 7) & 127U) { bass_on(r & 127U, vel_of((r >> 7) & 127U), 0); boff_in = -1; } else bass_off();
+        if ((r >> 7) & 127U) { bass_on(r & 127U, vel_of((r >> 7) & 127U), 0); out_bass_on(r & 127U, (r >> 7) & 127U, 0); boff_in = -1; }
+        else bass_off();
     }
+    unsigned timed = tp.running && !glob.follow;
+    if (timed && start_out && next_in <= (float)FM1_BLOCK_FRAMES) { start_out = 0; groove_midi_transport(0, 0xfa); }   /* Start, then this block's first pulse */
+    if (stop_out) { stop_out = 0; if (!glob.follow) groove_midi_transport(0, 0xfc); }
+    if (glob.follow) start_out = 0;
     float dfx_t = tp.mute_d ? 0.0f : 1.0f;
     dfx += (dfx_t - dfx) * minf(1.0f, tc_coef(0.01f) * FM1_BLOCK_FRAMES);
     unsigned pos = 0;
     while (pos < FM1_BLOCK_FRAMES) {
-        if (tp.running && next_in <= 0) step_boundary();
+        if (timed && next_in <= 0) step_boundary();
         if (pend.valid && pend.in <= 0) { pend.valid = 0; schedule_step(pend.scene, pend.slot, pend.step); }
         if (boff_in >= 0 && boff_in <= 0.5f) { boff_in = -1; bass_off(); }
         unsigned n = FM1_BLOCK_FRAMES - pos;
-        if (tp.running && next_in < (float)n) n = next_in < 1 ? 1U : (unsigned)(next_in + 0.999f);
+        if (timed && next_in < (float)n) n = next_in < 1 ? 1U : (unsigned)(next_in + 0.999f);
         if (pend.valid && pend.in < (float)n) n = pend.in < 1 ? 1U : (unsigned)(pend.in + 0.999f);
         if (boff_in > 0.5f && boff_in < (float)n) n = boff_in < 1 ? 1U : (unsigned)(boff_in + 0.999f);
         if (n > FM1_BLOCK_FRAMES - pos) n = FM1_BLOCK_FRAMES - pos;
         drums_render(pos, n);
         bass_render(pos, n);
-        if (tp.running) next_in -= (float)n;
+        if (timed) next_in -= (float)n;
         if (pend.valid) pend.in -= (float)n;
         if (boff_in > 0) boff_in -= (float)n;
         pos += n;
@@ -1192,6 +1386,7 @@ AC void gke_render(int32_t *out)
             if (live.bsend[f] > 0) { send_buf[f][0][k] += bL[k] * live.bsend[f]; send_buf[f][1][k] += bR[k] * live.bsend[f]; }
     }
     fx_render(mixL, mixR);
+    if (!glob.follow) groove_midi_clock(0, (unsigned)(live.bpm + 0.5f));   /* MIDI clock out (when on) */
     /* master -> pre (0.6) -> limiter (-8 dB, 20:1, 2 ms / 100 ms). */
     float m = live.master * 0.6f;
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
@@ -1253,23 +1448,20 @@ void gke_start(unsigned scene, unsigned slot)
 {
     if (scene >= GK_SCENES || slot >= GK_SLOTS) return;
     LOCK();
-    tp.scene = (uint8_t)scene; tp.slot = (uint8_t)slot; tp.step = 0;
-    if (is_var(slot)) tp.active_var = (uint8_t)slot;
-    tp.q_var = tp.q_fill = tp.q_outro = tp.q_scene = GK_NONE;
-    bass_slide = bass_tail = 0; pend.valid = 0;
-    next_in = 0.06f * FS;
-    const struct gk_pattern *p = pat(scene, slot);
-    tp.length = (uint8_t)(p ? len_of(p) : 16U);
-    tp.running = 1;
+    tp.scene = (uint8_t)scene;
+    tp_start(slot, glob.follow ? 1e30f : 0.06f * FS);   /* following: step 0 on the next pulse */
     UNLOCK();
 }
 void gke_stop(void)
 {
     LOCK();
+    unsigned gtr = live.synth.type == GKE_GTR;
     tp.running = 0; pend.valid = 0;
     tp.q_var = tp.q_fill = tp.q_outro = GK_NONE;
     if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
-    if (live.synth.type != GKE_GTR) note_req = 0x8000U;   /* synthOff */
+    if (!gtr) note_req = 0x8000U;   /* synthOff */
+    else out_flush |= 2U;           /* the guitar rings on; its MIDI note ends */
+    stop_out = 1;
     UNLOCK();
 }
 void gke_queue(unsigned which, unsigned value)

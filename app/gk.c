@@ -902,6 +902,22 @@ enum { GK_FIELDS_MAX = 320 };
 static int32_t staged[GK_FIELDS_MAX];
 static unsigned staged_count;
 static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NONE / 127 = none) */
+/* -------------------------------------------------------------- GLOBAL
+ * Device settings. The GK ones are saved with the working song (after its
+ * sound fields, marked GLOB, which older firmware skips); a song slot's copy
+ * is never loaded. Bluetooth, clock and MIDI Thru are the FM1's own settings. */
+static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8};
+enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 10 };
+static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
+                                         &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL};
+static const int8_t glob_lo[GLOB_N] = {0, 0, 0, 0, 0, 0, 0, 0, 0, -12}, glob_hi[GLOB_N] = {16, 16, 1, 1, 15, 15, 3, 1, 1, 0};
+static int32_t glob_get(unsigned i) { return glob_u8[i] ? *glob_u8[i] : glob.ceiling; }
+static void glob_set(unsigned i, int32_t v)
+{
+    v = v < glob_lo[i] ? glob_lo[i] : v > glob_hi[i] ? glob_hi[i] : v;
+    if (glob_u8[i]) *glob_u8[i] = (uint8_t)v; else glob.ceiling = (int8_t)v;
+}
+static void global_from_staged(unsigned from);
 struct fields_io { unsigned i; };
 static void fields_save(void *c, const struct gke_field *f)
 {
@@ -915,6 +931,7 @@ static void fields_load(void *c, const struct gke_field *f)
     if (io->i < staged_count && io->i < GK_FIELDS_MAX) gke_field_set(f, staged[io->i]);
     ++io->i;
 }
+static void fields_none(void *c, const struct gke_field *f) { (void)c; (void)f; }
 static void stage_current(void)
 {
     struct fields_io io = {0};
@@ -1013,8 +1030,11 @@ static void image2_body(void)
     stage_current();
     for (unsigned i = 0; i < GK_NAME; ++i) io_put((uint8_t)song_name[i]);
     io_put(song_slot); io_put(staged_kit); io_put(staged_bass);
-    io_put((uint8_t)staged_count); io_put((uint8_t)(staged_count >> 8));
+    unsigned total = staged_count + 2U + GLOB_N;   /* the sound fields, then the GLOBAL block */
+    io_put((uint8_t)total); io_put((uint8_t)(total >> 8));
     for (unsigned i = 0; i < staged_count; ++i) io_put32((uint32_t)staged[i]);
+    io_put32(GLOB_MAGIC); io_put32(GLOB_N);
+    for (unsigned i = 0; i < GLOB_N; ++i) io_put32((uint32_t)glob_get(i));
     const uint8_t *b = (const uint8_t *)store;
     for (unsigned i = 0; i < sizeof store;) {
         if (b[i]) { io_put(b[i++]); continue; }
@@ -1147,6 +1167,7 @@ static void storage_load(void)
         if (image_read(GROOVE_GK_OFFSET + b * GK_BANK_BYTES, &sequence, &x)) continue;
         if (best >= 0 && sequence <= saved_sequence) continue;
         image_apply(&x, last_extra);
+        if (last_extra == GK_EXTRA_V2) global_from_staged(gke_fields(&snd, fields_none, NULL));
         saved_sequence = sequence; storage_bank = (uint8_t)b; best = (int)b;
     }
 }
@@ -1162,6 +1183,179 @@ static void storage_save(void)
     saved_sequence = saved_sequence + 1U; storage_bank = (uint8_t)bank; dirty = 0;
 }
 
+
+static unsigned glob_follow_seen = 2;
+static void global_publish(void)
+{
+    glob.follow = groove_clock_mode() == GROOVE_CLOCK_MIDI;
+    glob_follow_seen = glob.follow;
+    gke_global_set(&glob);
+}
+/* After image2_read of the working song: its GLOB block, if any. */
+static void global_from_staged(unsigned from)
+{
+    for (unsigned i = from; i + 2U + GLOB_N <= staged_count; ++i)
+        if (staged[i] == GLOB_MAGIC && staged[i + 1U] == GLOB_N) {
+            for (unsigned k = 0; k < GLOB_N; ++k) glob_set(k, staged[i + 2U + k]);
+            return;
+        }
+}
+static void glob_step(unsigned i, int delta) { glob_set(i, glob_get(i) + (delta > 0 ? 1 : -1)); }
+static void put_channel(char out[8], unsigned ch)
+{
+    if (ch > 15) { strcpy(out, "OFF"); return; }
+    strcpy(out, "CH "); put_number(out + 3, (int)ch + 1);
+}
+static const char *port_name(unsigned port) { return port == FM1_MIDI_DIN ? "DIN" : port == FM1_MIDI_USB ? "USB" : "BT"; }
+/* MIDI Thru: 0 off, else 1 + the input it copies (to every other output). */
+static unsigned thru_value(void)
+{
+    unsigned ports = groove_midi_setting(0, 8), src = groove_midi_setting(0, 7);
+    return ports ? 1U + src : 0U;
+}
+static void midi_setting_to(unsigned parameter, unsigned want)
+{
+    unsigned cur = groove_midi_setting(0, parameter);
+    if (parameter == 8 && !(fm1_midi_output_ports() & 1U)) { want >>= 1; cur >>= 1; }   /* no DIN out: shifted */
+    if (want != cur) groove_settings_midi(0, parameter, (int)want - (int)cur);
+}
+static void thru_step(int delta)
+{
+    unsigned in = fm1_midi_input_ports(), opts[4], n = 0, cur = thru_value(), at = 0;
+    opts[n++] = 0;
+    for (unsigned p = 0; p < 3; ++p) if (in & (1U << p)) opts[n++] = 1U + p;
+    for (unsigned i = 0; i < n; ++i) if (opts[i] == cur) at = i;
+    int v = (int)at + (delta > 0 ? 1 : -1);
+    unsigned next = opts[v < 0 ? 0 : v >= (int)n ? n - 1U : (unsigned)v];
+    if (next == cur) return;
+    if (!next) { midi_setting_to(8, 0); return; }
+    midi_setting_to(7, next - 1U);
+    midi_setting_to(8, fm1_midi_output_ports() & ~(1U << (next - 1U)) & 7U);
+}
+static const char *const clock_src[4] = {"AUTO", "USB", "BT", "DIN"};
+static unsigned ble_pick;   /* BLUETOOTH: the scanned device K4 shows */
+const char *gk_global_view(unsigned page, struct gk_fx_view *v)
+{
+    static const char *const names[GK_GLO_PAGES] = {"MASTER", "MIDI IN", "MIDI OUT", "SYNC", "BLUETOOTH"};
+    static const char *const labels[GK_GLO_PAGES][4] = {
+        {"MASTER", "SWING", "LIMITER", "CEILING"}, {"DRUM CH", "BASS CH", "DRUM MAP", "VELOCITY"},
+        {"DRUM CH", "BASS CH", "NOTES OUT", "MIDI THRU"}, {"CLOCK", "CLOCK FROM", "CLOCK OUT", "START IN"},
+        {"BLUETOOTH", "BT AUDIO", "BLE MIDI", "HOST DEVICE"}};
+    memset(v, 0, sizeof *v);
+    if (page >= GK_GLO_PAGES) return "";
+    for (unsigned k = 0; k < 4; ++k) v->label[k] = labels[page][k];
+    if (page == GK_GLO_MASTER) {
+        put_pct(v->value[0], snd.master);
+        put_number(v->value[1], (int)gk_swing()); strcat(v->value[1], "%");
+        strcpy(v->value[2], glob.limiter ? "ON" : "OFF");
+        put_db(v->value[3], glob.ceiling);
+    } else if (page == GK_GLO_MIDI_IN) {
+        put_channel(v->value[0], glob.in_drum); put_channel(v->value[1], glob.in_bass);
+        strcpy(v->value[2], glob.map ? "C1-G1" : "GM");
+        strcpy(v->value[3], glob.fixed ? "FIXED" : "ON");
+    } else if (page == GK_GLO_MIDI_OUT) {
+        static const char *const notes[4] = {"OFF", "DRUMS", "BASS", "BOTH"};
+        put_channel(v->value[0], glob.out_drum); put_channel(v->value[1], glob.out_bass);
+        strcpy(v->value[2], notes[glob.out_notes & 3U]);
+        unsigned t = thru_value();
+        strcpy(v->value[3], t ? port_name(t - 1U) : "OFF");
+    } else if (page == GK_GLO_SYNC) {
+        strcpy(v->value[0], groove_clock_mode() == GROOVE_CLOCK_MIDI ? "EXT" : "INT");
+        strcpy(v->value[1], clock_src[groove_midi_setting(0, 6) & 3U]);
+        strcpy(v->value[2], groove_midi_setting(0, 5) ? "ON" : "OFF");
+        strcpy(v->value[3], glob.transport_in ? "ON" : "OFF");
+    } else {
+        unsigned flags = groove_settings_radio_flags(), host = groove_settings_role_value() == FM1_BLE_CENTRAL;
+        strcpy(v->value[0], flags & GROOVE_RADIO_ON ? "ON" : "OFF");
+        strcpy(v->value[1], flags & GROOVE_RADIO_AUDIO ? "ON" : "OFF");
+        strcpy(v->value[2], host ? "HOST" : "DEVICE");
+        struct fm1_ble_status st; fm1_ble_get_status(&st);
+        unsigned count = st.count > FM1_BLE_MAX_DEVICES ? FM1_BLE_MAX_DEVICES : st.count;
+        if (!host) strcpy(v->value[3], "-");
+        else if (!count) strcpy(v->value[3], "NONE");
+        else { if (ble_pick >= count) ble_pick = count - 1U; put_number(v->value[3], (int)ble_pick + 1); strcat(v->value[3], "/"); put_number(v->value[3] + strlen(v->value[3]), (int)count); }
+    }
+    return names[page];
+}
+void gk_global_knob(unsigned page, unsigned knob, int delta)
+{
+    if (!delta || page >= GK_GLO_PAGES || knob > 3) return;
+    static const int8_t map[GK_GLO_PAGES][4] = {{-1, -1, 8, 9}, {0, 1, 2, 3}, {4, 5, 6, -1}, {-1, -1, -1, 7}, {-1, -1, -1, -1}};
+    int f = map[page][knob];
+    if (page == GK_GLO_MASTER && knob == 0) {
+        float m = snd.master + (float)delta * 0.01f;
+        snd.master = m < 0 ? 0 : m > 1 ? 1 : m;
+        sound_publish(); mark_dirty(fm1_millis()); return;
+    }
+    if (page == GK_GLO_MASTER && knob == 1) { gk_swing_edit(delta); return; }
+    if (page == GK_GLO_MIDI_OUT && knob == 3) { thru_step(delta); return; }
+    if (page == GK_GLO_SYNC) {
+        if (knob == 0) groove_settings_clock(delta > 0 ? GROOVE_CLOCK_MIDI : GROOVE_CLOCK_INTERNAL);
+        else if (knob == 1) groove_settings_midi(0, 6, delta > 0 ? 1 : -1);   /* also sets the clock to EXT */
+        else if (knob == 2) groove_settings_midi(0, 5, delta > 0 ? 1 : -1);
+        if (knob < 3) { global_publish(); return; }
+    }
+    if (page == GK_GLO_BT) {
+        unsigned flags = groove_settings_radio_flags(), role = groove_settings_role_value();
+        if (knob == 0) flags = delta > 0 ? flags | GROOVE_RADIO_ON : flags & ~(unsigned)GROOVE_RADIO_ON;
+        else if (knob == 1) flags = delta > 0 ? flags | GROOVE_RADIO_AUDIO : flags & ~(unsigned)GROOVE_RADIO_AUDIO;
+        else if (knob == 2) role = delta > 0 ? FM1_BLE_CENTRAL : FM1_BLE_PERIPHERAL;
+        else { int v = (int)ble_pick + (delta > 0 ? 1 : -1); ble_pick = v < 0 ? 0U : (unsigned)v; return; }
+        (void)groove_settings_radio(flags, role);
+        return;
+    }
+    if (f < 0) return;
+    if (f == 9) glob_set(9, glob.ceiling + delta);   /* CEILING: 1 dB a detent */
+    else glob_step((unsigned)f, delta);
+    global_publish(); mark_dirty(fm1_millis());
+}
+void gk_global_status(unsigned page, char out[40])
+{
+    out[0] = 0;
+    if (page == GK_GLO_SYNC) {
+        unsigned t10 = gke_ext_tempo10();
+        if (groove_clock_mode() != GROOVE_CLOCK_MIDI) { strcpy(out, "INTERNAL "); put_number(out + strlen(out), (int)gk_tempo()); strcat(out, " BPM"); }
+        else if (!t10) strcpy(out, "WAITING FOR MIDI CLOCK");
+        else { strcpy(out, "FOLLOWING "); put_tenths(out + strlen(out), (int)t10, " BPM"); }
+    } else if (page == GK_GLO_BT) {
+        static const char *const states[] = {"OFF", "IDLE", "ADVERTISING", "SCANNING", "CONNECTING", "DISCOVERING", "CONNECTED", "READY", "DISCONNECTING"};
+        struct fm1_bluetooth_status bt; fm1_bluetooth_get_status(&bt);
+        struct fm1_ble_status st; fm1_ble_get_status(&st);
+        if (!(groove_settings_radio_flags() & GROOVE_RADIO_ON)) { strcpy(out, "BLUETOOTH OFF"); return; }
+        if (!bt.ready) { strcpy(out, "RADIO STARTING"); return; }
+        strcpy(out, "MIDI "); strcat(out, st.pending ? "APPLYING" : st.state <= FM1_BLE_DISCONNECTING ? states[st.state] : "?");
+        if (bt.audio_connected) strcat(out, bt.audio_playing ? "  AUDIO PLAYING" : "  AUDIO ON");
+    } else if (page == GK_GLO_MIDI_IN) {
+        strcpy(out, glob.map ? "LANES 1-8 ON C1..G1" : "GM: 36 BD 38 SD 42 CH 46 OH");
+    } else if (page == GK_GLO_MIDI_OUT) {
+        strcpy(out, "PORTS:");
+        unsigned ports = groove_midi_setting(0, 2);
+        for (unsigned p = 0; p < 3; ++p) if (ports & (1U << p)) { strcat(out, " "); strcat(out, port_name(p)); }
+    }
+}
+void gk_global_save(unsigned page)
+{
+    if (page != GK_GLO_BT || groove_settings_role_value() != FM1_BLE_CENTRAL) return;
+    struct fm1_ble_status st; fm1_ble_get_status(&st);
+    unsigned count = st.count > FM1_BLE_MAX_DEVICES ? FM1_BLE_MAX_DEVICES : st.count;
+    if (st.state == FM1_BLE_CONNECTED || st.state == FM1_BLE_READY) (void)fm1_ble_disconnect();
+    else if (count && st.state == FM1_BLE_IDLE) (void)fm1_ble_connect(ble_pick < count ? ble_pick : 0U);
+    else if (st.state == FM1_BLE_IDLE || st.state == FM1_BLE_ADVERTISING) { ble_pick = 0; (void)fm1_ble_scan(); }
+}
+const char *gk_ble_device_name(void)
+{
+    static struct fm1_ble_device d;
+    struct fm1_ble_status st; fm1_ble_get_status(&st);
+    if (groove_settings_role_value() != FM1_BLE_CENTRAL || !st.count || fm1_ble_get_device(ble_pick, &d)) return "";
+    d.name[sizeof d.name - 1U] = 0;
+    return d.name;
+}
+unsigned gk_tempo_display(unsigned *external)
+{
+    unsigned t10 = gke_ext_tempo10();
+    if (external) *external = t10 != 0;
+    return t10 ? (t10 + 5U) / 10U : gk_tempo();
+}
 /* --------------------------------------------------------- song slots */
 static uint32_t slot_at(unsigned n) { return GROOVE_GK_SONGS_OFFSET + n * GK_BANK_BYTES; }
 static void slots_scan(void)
@@ -1515,6 +1709,7 @@ void gk_init(void)
     storage_load();
     kit_bind();
     sound_publish();
+    global_publish();
 }
 /* GK is the instrument: nothing to take over any more. */
 void gk_enter(void) { active = 1; }
@@ -1526,6 +1721,7 @@ void gk_poll(uint32_t now)
     unsigned bank = groove_samples_status() == 2 ? groove_samples_size() ^ groove_samples_groups() << 24 : 0U;
     if (bank != bank_seen) { bank_seen = bank; kit_bind(); }
     if (!playing() && dirty && now - dirty_ms >= 1500U) storage_save();
+    if ((groove_clock_mode() == GROOVE_CLOCK_MIDI) != glob_follow_seen) global_publish();   /* the clock setting changed elsewhere */
 }
 int gk_play_toggle(void)
 {

@@ -116,6 +116,15 @@ unsigned gk_mod_targets(unsigned page);
 const char *gk_mod_target_name(unsigned page, unsigned target);
 void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
 void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);
+/* GLOBAL pages (GLO): device settings, kept apart from the songs (MASTER level and swing
+ * excepted: they are the song's). */
+enum { GK_GLO_MASTER, GK_GLO_MIDI_IN, GK_GLO_MIDI_OUT, GK_GLO_SYNC, GK_GLO_BT, GK_GLO_PAGES };
+const char *gk_global_view(unsigned page, struct gk_fx_view *view);   /* returns the page name */
+void gk_global_knob(unsigned page, unsigned knob, int delta);
+void gk_global_status(unsigned page, char out[40]);   /* the page's status line */
+void gk_global_save(unsigned page);                    /* SAVE on a page: BLUETOOTH scans / connects */
+unsigned gk_tempo_display(unsigned *external);
+const char *gk_ble_device_name(void);                 /* BLUETOOTH HOST: the device K4 picks, "" if none */         /* the tempo shown: the followed MIDI clock's when following */
 /* SYNTH pages (EDIT): the bass engine's settings, 4 knobs a page (MOOG 6 pages, ACID 2, FM 2, GUITAR 1). */
 unsigned gk_osc_pages(void);
 const char *gk_osc_engine(void);
