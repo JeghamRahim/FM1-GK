@@ -710,6 +710,13 @@ void gk_return_edit(unsigned fx, int delta)
     sound_publish(); mark_dirty(fm1_millis());
 }
 unsigned gk_comp_reduction(void) { return fx_target < 2 ? gke_reduction_db(fx_target) : 0U; }
+unsigned gk_comp_shape(float *th, float *ratio, float *knee)
+{
+    const struct gke_comp *c = target_comp();
+    *th = c->th; *ratio = c->on && c->ra > 1.0f ? c->ra : 1.0f;
+    *knee = fx_target < 2 ? 6.0f : 4.0f;   /* as gke's comp_set: tracks 6 dB, lanes 4 dB */
+    return *ratio > 1.001f;
+}
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {

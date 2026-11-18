@@ -1725,6 +1725,68 @@ static __attribute__((noinline)) void gk_sends_draw(void)
         text(4, 231, h, 1, DIM, BACK);
     }
 }
+/* COMP page: the transfer curve (input -60..0 dB across, output up), the threshold,
+ * the live gain reduction on the curve and as a meter, and K1-K4 beside it. */
+static float gk_comp_out(float in, float th, float ra, float w)
+{
+    float d = in - th;
+    if (2.0f * d < -w) return in;
+    if (w > 0 && 2.0f * d <= w) { float t = d + w * 0.5f; return in + (1.0f / ra - 1.0f) * t * t / (2.0f * w); }
+    return th + d / ra;
+}
+static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view, unsigned preset, unsigned reduction)
+{
+    enum { GX = 8, GY = 122, GS = 100 };
+    float th, ra, kn;
+    unsigned on = gk_comp_shape(&th, &ra, &kn);
+    text(8, 108, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(GK_FX_COMP, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
+    char gr[12] = "GR -"; size_t n = 4;
+    if (reduction >= 10U) gr[n++] = (char)('0' + reduction / 10U);
+    gr[n++] = (char)('0' + reduction % 10U); memcpy(gr + n, "dB", 3);
+    text(236 - 6 * (unsigned)strlen(gr), 108, gr, 1, reduction ? AMBER : DIM, BACK);
+    /* Frame, 12 dB grid, unity line. */
+    paint_fill(GX - 1, GY - 1, GS + 2, GS + 2, PANEL);
+    paint_fill(GX, GY, GS, GS, BACK);
+    for (unsigned d = 1; d < 5; ++d)
+        for (unsigned t = 0; t < GS; t += 4) { paint_fill(GX + d * GS / 5U, GY + t, 1, 1, PANEL); paint_fill(GX + t, GY + d * GS / 5U, 1, 1, PANEL); }
+    for (unsigned t = 0; t < GS; t += 3) paint_fill(GX + t, GY + GS - 1 - t, 1, 1, DIM);
+    /* Threshold. */
+    unsigned tx = GX + (unsigned)((th + 60.0f) / 60.0f * (GS - 1) + 0.5f);
+    for (unsigned t = 0; t < GS; t += 2) paint_fill(tx, GY + t, 1, 1, on ? AMBER : DIM);
+    /* Curve. */
+    int prev = -1;
+    for (unsigned x = 0; x < GS; ++x) {
+        float in = -60.0f + 60.0f * (float)x / (GS - 1);
+        float out = on ? gk_comp_out(in, th, ra, kn) : in;
+        int y = GY + GS - 1 - (int)((out + 60.0f) / 60.0f * (GS - 1) + 0.5f);
+        if (y < GY) y = GY;
+        if (y > GY + GS - 2) y = GY + GS - 2;
+        int lo = prev < 0 || y < prev ? y : prev, hi = prev < 0 || y > prev ? y : prev;
+        paint_fill(GX + x, (unsigned)lo, x + 1 < GS ? 2 : 1, (unsigned)(hi - lo + 2), on ? ACCENT : DIM);
+        prev = y;
+    }
+    /* Where the signal sits now: the input whose reduction is the meter's. */
+    if (on && reduction) {
+        float in = th + (float)reduction / (1.0f - 1.0f / ra);
+        if (in <= 0) {
+            unsigned px = GX + (unsigned)((in + 60.0f) / 60.0f * (GS - 1) + 0.5f);
+            int py = GY + GS - 1 - (int)((gk_comp_out(in, th, ra, kn) + 60.0f) / 60.0f * (GS - 1) + 0.5f);
+            if (px > GX + GS - 4) px = GX + GS - 4;
+            if (py < GY + 2) py = GY + 2;
+            paint_fill(px - 2, (unsigned)py - 2, 6, 6, AMBER);
+        }
+    }
+    /* Gain reduction meter, 0..20 dB down from the top. */
+    paint_fill(GX + GS + 4, GY, 6, GS, PANEL);
+    if (reduction) paint_fill(GX + GS + 4, GY, 6, reduction * GS / 20U, AMBER);
+    /* K1-K4. */
+    static const char *const labels[4] = {"K1 THRESHOLD", "K2 RATIO", "K3 ATTACK", "K4 RELEASE"};
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned y = GY + k * 26U;
+        text(128, y, labels[k], 1, DIM, BACK);
+        text(128, y + 9, view->value[k], 2, colors[k], BACK);
+    }
+}
 static __attribute__((noinline)) void gk_draw(void)
 {
     struct gk_status s;
@@ -1859,6 +1921,11 @@ static __attribute__((noinline)) void gk_draw(void)
         strcat(title, names[fx]);
         if (target[0]) { strcat(title, " "); strcat(title, target); }
         text(8, 88, title, 2, TEXT, BACK);
+        if (fx == GK_FX_COMP) {
+            gk_comp_draw(&view, preset, reduction);
+            text(8, 232, "OCT/FX: PAGE  ALGO: TRACK  HOME: PADS", 1, DIM, BACK);
+            return;
+        }
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
         if (fx == GK_FX_COMP) {
             /* Gain reduction meter, 0..20 dB. */

@@ -104,6 +104,8 @@ const char *gk_fx_preset_name(unsigned fx, unsigned preset);
 void gk_fx_knob(unsigned fx, unsigned knob, int delta);
 void gk_fx_view(unsigned fx, struct gk_fx_view *view);
 unsigned gk_comp_reduction(void);
+/* The COMP page's compressor (its target): threshold dB, ratio (1 = off), knee dB; returns on. */
+unsigned gk_comp_shape(float *th, float *ratio, float *knee);
 /* ENV page (target 0-7 a drum lane, 8 the bass) and LFO page (0 drums, 1 bass). */
 enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
 unsigned gk_mod_targets(unsigned page);
