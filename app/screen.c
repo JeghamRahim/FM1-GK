@@ -165,11 +165,13 @@ static unsigned gk_fx_page;
 /* FX pages in screen order: each FX slot's settings, then every sound's send to it
  * (GK_FX_SENDS | slot, slots as the web app's: REVERB DELAY CHORUS DIST), then the master bus. */
 /* Each slot has 3 SENDS pages (part << 2): drum lanes 1-4, lanes 5-8, the bass. */
-enum { GK_FX_SENDS = 0x10, GK_FX_SEQ = 20 };
+/* The EQ and COMP pages come twice: the drums', then the bass's (GK_FX_BASS). */
+enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 24 };
 #define GK_SENDS(slot) GK_FX_SENDS | (slot), GK_FX_SENDS | 4 | (slot), GK_FX_SENDS | 8 | (slot)
 static const uint8_t gk_fx_order[GK_FX_SEQ] = {
     GK_FX_REVERB, GK_SENDS(0), GK_FX_DELAY, GK_SENDS(1), GK_FX_CHORUS, GK_SENDS(2), GK_FX_DRIVE, GK_SENDS(3),
-    GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_EQ_CUT, GK_FX_COMP};
+    GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_EQ_CUT, GK_FX_COMP,
+    GK_FX_BASS | GK_FX_EQ, GK_FX_BASS | GK_FX_EQ_FREQ, GK_FX_BASS | GK_FX_EQ_CUT, GK_FX_BASS | GK_FX_COMP};
 /* Groove Keystone: SEQ on the GK page opens the step grid of one slot:
  * the 8 drum lanes as rows, or the bass as a piano roll (row 8). */
 static unsigned gk_seq_page, gk_seq_sel, gk_seq_row, gk_seq_pitch = 36, gk_seq_keys, gk_seq_vel = 100, gk_seq_len = 2;
@@ -205,6 +207,13 @@ static void gk_fx_goto(unsigned pg)
     gk_fx_page = pg;
     gk_sends_page = pg && (gk_fx_order[pg - 1U] & GK_FX_SENDS) ? (gk_fx_order[pg - 1U] & 3U) + 1U : 0U;
     gk_sends_part = gk_sends_page ? (gk_fx_order[pg - 1U] >> 2) & 3U : 0U;
+    if (pg && !gk_sends_page) {
+        /* The drums' or the bass's EQ / COMP page: point them at that track (a drum lane's
+         * compressor stays chosen on the drums' COMP page). */
+        unsigned e = gk_fx_order[pg - 1U];
+        if (e & GK_FX_BASS) gk_fx_target_set(1);
+        else if ((e & 15U) >= GK_FX_EQ && (gk_fx_target() == 1 || (e & 15U) != GK_FX_COMP)) gk_fx_target_set(0);
+    }
 }
 /* "FX n/11 " */
 static void gk_fx_title(char *t, unsigned pg)
@@ -1981,30 +1990,35 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_fx_page && !gk_sends_page) {
         /* FX page: name, preset, four knobs. */
-        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOWS", "EQ HIGHS", "EQ HI CUT", "COMP"};
-        unsigned fx = gk_fx_order[gk_fx_page - 1U], preset = gk_fx_preset(fx);
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOWS", "EQ HIGHS", "HI CUT", "COMP"};
+        unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U, preset = gk_fx_preset(fx);
         unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
         if (reduction > 20U) reduction = 20U;
         struct gk_fx_view view; gk_fx_view(fx, &view);
         const char *target = gk_fx_target_name(fx);
-        uint32_t sig = signature(fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
+        uint32_t sig = signature(gk_fx_page * 7919U + fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
         if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
-        char title[32]; gk_fx_title(title, gk_fx_page);
+        /* Title: the track and the page ("BASS EQ LOWS", "DRUMS COMP", a lane: "COMP KICK"),
+         * the page number small on the right. */
+        char title[32] = "";
+        unsigned lane = fx == GK_FX_COMP && gk_fx_target() >= 2;
+        if (fx >= GK_FX_EQ && !lane) { strcat(title, target); strcat(title, " "); }
         strcat(title, names[fx]);
-        if (target[0] && (fx < GK_FX_EQ || fx > GK_FX_EQ_CUT)) { strcat(title, " "); strcat(title, target); }   /* EQ: in the graph */
+        if (lane) { strcat(title, " "); strcat(title, target); }
         text(8, 88, title, 2, TEXT, BACK);
+        char pg[12]; gk_fx_title(pg, gk_fx_page); pg[strlen(pg) - 1U] = 0;
+        text(234 - 6 * (unsigned)strlen(pg), 92, pg, 1, DIM, BACK);
         if (fx >= GK_FX_EQ && fx <= GK_FX_EQ_CUT) {
             gk_eq_draw(&view, fx, preset);
-            text(229 - 6 * (unsigned)strlen(target), 109, target, 1, AMBER, BACK);
-            text(8, 232, "OCT/FX: PAGE  ALGO: TRACK  HOME: PADS", 1, DIM, BACK);
+            text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
             return;
         }
         if (fx == GK_FX_COMP) {
             gk_comp_draw(&view, preset, reduction);
-            text(8, 232, "OCT/FX: PAGE  ALGO: TRACK  HOME: PADS", 1, DIM, BACK);
+            text(8, 232, gk_fx_target() == 1 ? "OCT/FX: PAGE   HOME: PADS" : "OCT/FX: PAGE  ALGO: LANE  HOME: PADS", 1, DIM, BACK);
             return;
         }
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
@@ -3042,8 +3056,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 }
                 goto controls_done;
             }
-            unsigned fx = gk_fx_order[gk_fx_page - 1U];
-            if (e[1]) gk_fx_target_step(fx, e[1]);                          /* ALGORITHM: drums, bass or a lane */
+            unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U;
+            if (e[1]) gk_fx_target_step(fx, e[1]);                          /* ALGORITHM: the drums' COMP page: the track or a lane */
             if (e[6]) gk_fx_preset_step(fx, e[6]);
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
             goto controls_done;

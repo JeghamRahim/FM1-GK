@@ -343,10 +343,18 @@ static struct gke_comp *target_comp(void)
 }
 void gk_fx_target_step(unsigned fx, int delta)
 {
-    if (!delta || fx < GK_FX_EQ) return;
-    int n = fx == GK_FX_COMP ? 2 + GK_LANES : 2, v = (int)fx_target + (delta > 0 ? 1 : -1);
-    if (fx != GK_FX_COMP && fx_target >= 2) v = delta > 0 ? 1 : 0;
-    fx_target = (uint8_t)(v < 0 ? 0 : v >= n ? n - 1 : v);
+    /* The drums' COMP page: the drum track, then lanes 1-8 (the bass has its own pages). */
+    if (!delta || fx != GK_FX_COMP || fx_target == 1) return;
+    int i = fx_target ? (int)fx_target - 1 : 0;
+    i += delta > 0 ? 1 : -1;
+    i = i < 0 ? 0 : i > GK_LANES ? GK_LANES : i;
+    gk_fx_target_set(i ? (unsigned)i + 1U : 0U);
+}
+unsigned gk_fx_target(void) { return fx_target; }
+void gk_fx_target_set(unsigned target)
+{
+    if (target >= 2 + GK_LANES || target == fx_target) return;
+    fx_target = (uint8_t)target;
     eq_choice = comp_choice = GK_NONE;
 }
 const char *gk_fx_target_name(unsigned fx)

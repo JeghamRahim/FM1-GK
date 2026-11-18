@@ -129,6 +129,9 @@ void gk_return_text(unsigned fx, char out[8]); /* "-6.5dB", "-INF", "OFF" */
 void gk_return_edit(unsigned fx, int delta); /* also turns the FX on */                  /* compressor gain reduction (drum or bass track), dB */
 /* EQ / EQ FREQ / COMP pages work on a target: drum track, bass track, or (COMP) a drum lane. */
 void gk_fx_target_step(unsigned fx, int delta);
+/* The EQ / COMP pages' target: 0 drums, 1 bass, 2.. drum lane 1..; set by the page shown. */
+unsigned gk_fx_target(void);
+void gk_fx_target_set(unsigned target);
 const char *gk_fx_target_name(unsigned fx);
 /* GK page knobs: 0 drum level, 1 bass level (0..100), 2 bass cutoff (Hz). */
 void gk_track_knob(unsigned which, int delta);
