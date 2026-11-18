@@ -3042,7 +3042,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (gk_mod_page) {
             /* ENV / LFO page: OCT chooses the lane or track, K1-K4 its settings. */
             unsigned n = gk_mod_targets(gk_mod_page), *t = &gk_mod_target[gk_mod_page];
-            if (oct_step) { int v = (int)*t + oct_step; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
+            if (oct_step) { int v = (int)*t - oct_step;   /* OCT + : the next target */ *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
             if (*t >= n) *t = 0;
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_mod_knob(gk_mod_page, *t, k, e[2 + k]);
             goto controls_done;
