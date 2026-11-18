@@ -1855,6 +1855,21 @@ __attribute__((export_name("sim_gk_fx"))) const char *sim_gk_fx(unsigned fx)
     k = put_s(put_s(k, "|"), gk_fx_target_name(fx));
     return sim_text;
 }
+/* Workbench menus: which 0 a bass preset, 1 a drum kit. Name of entry i, or NULL past the end. */
+__attribute__((export_name("sim_gk_name"))) const char *sim_gk_name(unsigned which, unsigned i)
+{
+    if (i >= gk_sound_count(which ? 1U : 0U)) return NULL;
+    return which ? gk_kit_name(i) : gk_bass_name(i);
+}
+/* Choose a bass preset (which 0) or drum kit (which 1), as ALGORITHM / PRESETS do. */
+__attribute__((export_name("sim_gk_choose"))) int sim_gk_choose(unsigned which, unsigned i)
+{
+    if (i >= gk_sound_count(which ? 1U : 0U)) return -1;
+    sound_choose(which ? GK_NONE : i, which ? i : GK_NONE, fm1_millis());
+    return 0;
+}
+/* Load song slot n (an empty slot starts a new song): 0 done, 1 playing, <0 error. */
+__attribute__((export_name("sim_gk_song_load"))) int sim_gk_song_load(unsigned n) { return gk_song_load(n); }
 /* "name|slot|n0|n1|...|n7" (empty slots: -). */
 __attribute__((export_name("sim_gk_songs"))) const char *sim_gk_songs(void)
 {

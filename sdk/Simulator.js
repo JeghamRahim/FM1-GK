@@ -90,12 +90,21 @@
             break;
           }
           case 'tick': for(let i=0;i<Math.min(32,message.blocks>>>0);i++)c.sim_render();break;
+          /* Groove Keystone: the workbench menus list GK's bass presets, drum kits and song slots. */
+          case 'gk-lists':
+            data={bass:[],kits:[]};
+            for(const [which,list] of [[0,data.bass],[1,data.kits]])
+              for(let i=0;i<64;i++){const at=c.sim_gk_name(which,i);if(!at)break;list.push(this.cText(at,24));}
+            break;
+          case 'gk-sound': result=c.sim_gk_choose(message.which,message.index); break;
+          case 'gk-song': data=c.sim_gk_song_load(message.index); break;
           default: throw Error('未知仿真操作');
         }
         if(result)throw Error(result===-8?'内存不足，当前项目保持不变':'当前音源或参数不支持此操作');
         return data;
       }
       projectRevision(){return this.c.sim_edit_revision()+':'+this.c.sim_project_revision();}
+      cText(at,max){return label(new Uint8Array(this.c.memory.buffer,at,max));}
       frame(force=false) {
         const c=this.c,message={type:'frame',state:new Uint8Array(c.memory.buffer,c.sim_state(),225).slice()};
         const name=new Uint8Array(c.memory.buffer,c.sim_project_name(),12),position=c.sim_preset_position();
@@ -118,6 +127,10 @@
         message.screen=this.screen;
         message.workspace={name:String.fromCharCode(...name).trim(),slot:position&255,factory:(position&768)===768,dirty:!!c.sim_project_dirty(),revision:this.projectRevision()};
         message.countIn=c.sim_count_in();
+        if(c.sim_gk_songs){
+          const songs=this.cText(c.sim_gk_songs(),1024).split('|'),sound=c.sim_gk_sound();
+          message.gk={name:songs[0],slot:Number(songs[1]),slots:songs.slice(2),bass:sound&255,kit:(sound>>8)&255,playing:!!(c.sim_gk_status()&16)};
+        }
         const revision=c.sim_frame_revision();
         if(force||revision!==this.lastFrame){
           const changed=c.sim_frame_changes(),bands=force||this.lastFrame<0?32767:changed;
@@ -206,6 +219,8 @@
   const $ = id=>document.getElementById(id), sources=['DX7','303','808','PSG','PLUCK','SAMPLER'];
   const storageKey='fm1.simulator.flash.v4',pending=new Map();
   let context,node,gain,analyser,meterData,state,workspace,preview,wasm,ready=false,starting=false,audioOn=false,handoff=false,sequence=0,selectedFile,fileRevision=0,voices=[],midiInput,midiAccess,midiConnecting=false,presetBusy=false;
+  /* Groove Keystone: the menus show GK's song slots, DRUMS / BASS and its kits / bass presets. */
+  let gkLists=null,gkState=null,gkTrack=0;
   const waiting=[],wakingKeys=new Map();let startTask,wakingPlay,muted=false;
   const say=text=>{FM1I18n.text($('sim-status'),text);};
   const image=$('sim-screen').getContext('2d'),pixels=image.createImageData(240,240);
@@ -234,6 +249,11 @@
     $('sim-preset-next').disabled||=!!workspace?.factory&&workspace.slot===15;
     $('sim-factory-load').disabled||=$('sim-factory').value==='';
     $('sim-factory-export').disabled=!ready||$('sim-factory').value==='';
+    if(gkLists&&gkState){
+      const slot=gkState.slot<8?gkState.slot:-1;
+      $('sim-preset-prev').disabled=!ready||presetBusy||slot<=0;$('sim-preset-next').disabled=!ready||presetBusy||slot>=7;
+      $('sim-factory-export').disabled=true;
+    }
     for(const id of ['sim-save-device','sim-read-device'])$(id).disabled=!ready||syncDevice.busy||!navigator.requestMIDIAccess;
   }
   let syncDevice={mode:'offline',epoch:0,busy:false},deviceSnapshot,deviceSnapshotKind;
@@ -321,6 +341,7 @@
     if(message.id){const item=pending.get(message.id);if(item){clearTimeout(item.timer);pending.delete(message.id);message.error?item.reject(Error(message.error)):item.resolve(message.data);}return;}
     if(message.error){say(message.error);return;}
     if(message.type!=='frame')return;
+    if(message.gk){const old=gkState;gkState=message.gk;if(gkLists&&(!old||JSON.stringify(old)!==JSON.stringify(gkState)))gkRender();}
     const before=state;state=message.state;
     const contextChanged=!before||before[1]!==state[1]||before[0]!==state[0]||before[8+before[0]*20]!==state[8+state[0]*20];
     const fm=state[8+state[0]*20]===0;
@@ -349,7 +370,7 @@
     if(contextChanged){
       for(const button of document.querySelectorAll('[data-sim-page]'))button.setAttribute('aria-pressed',String(Number(button.dataset.simPage)===state[1]||(Number(button.dataset.simPage)===15&&state[1]===5)));
       const presetUse={0:'换整套预设',1:'选步进',3:fm?'开关 FM 包络':[2,5].includes(state[8+state[0]*20])?'选择鼓／采样声部':'此页不使用',4:'此页不使用',5:'换当前轨音色／鼓声部',8:'选保存槽位',10:'切换轨道发送／共用细调',12:'选步进',13:'选步进',15:'换当前轨音色',16:'选整套预设',17:'此页不使用'};
-      FM1I18n.text($('sim-context'),'面板 PRESETS 旋钮：'+(presetUse[state[1]]||'以屏幕下方标签为准')+'。网页“内置预设”始终切换整套项目。');
+      if(!gkState)FM1I18n.text($('sim-context'),'面板 PRESETS 旋钮：'+(presetUse[state[1]]||'以屏幕下方标签为准')+'。网页“内置预设”始终切换整套项目。');
     }
     updateScreenControls(message.screen,contextChanged);
     if(message.pixels)for(let band=0,source=0;band<15;){
@@ -365,9 +386,9 @@
     const oldWorkspace=workspace;
     if(message.workspace){
       workspace=message.workspace;
-      if(!oldWorkspace||workspace.name!==oldWorkspace.name)$('sim-current-project').textContent=workspace.name||'UNTITLED';
+      if(!gkState&&(!oldWorkspace||workspace.name!==oldWorkspace.name))$('sim-current-project').textContent=workspace.name||'UNTITLED';
       if(!oldWorkspace||workspace.dirty!==oldWorkspace.dirty)FM1I18n.text($('sim-project-note'),workspace.dirty?'工作区有修改':'工作区未修改');
-      if(!oldWorkspace||workspace.slot!==oldWorkspace.slot||workspace.factory!==oldWorkspace.factory)$('sim-factory').value=workspace.factory?String(workspace.slot):'';
+      if(!gkState&&(!oldWorkspace||workspace.slot!==oldWorkspace.slot||workspace.factory!==oldWorkspace.factory))$('sim-factory').value=workspace.factory?String(workspace.slot):'';
       renderSync();
     }
     const count=Math.min(4,Math.ceil(message.countIn/4));
@@ -379,7 +400,7 @@
       FM1I18n.text($('sim-play-control'),state[14]?'暂停':'播放');
       $('sim-play-control').setAttribute('aria-pressed',String(!!state[14]));
     }
-    if(selectionChanged){$('sim-track').value=state[0];$('sim-source').value=state[8+state[0]*20];}
+    if(selectionChanged&&!gkState){$('sim-track').value=state[0];$('sim-source').value=state[8+state[0]*20];}
     for(let t=0;t<8;t++){
       const at=8+t*20,{button,source,level,dots}=ui.tracks[t];
       if(!before||before[0]!==state[0])button.classList.toggle('selected',state[0]===t);
@@ -534,7 +555,9 @@
       (await request('factories')).forEach((name,index)=>{
         const option=document.createElement('option');option.value=index;option.textContent=String(index+1).padStart(2,'0')+' · '+name;$('sim-factory').append(option);
       });
-      $('sim-factory').value=workspace?.factory?String(workspace.slot):'';availability();
+      $('sim-factory').value=workspace?.factory?String(workspace.slot):'';
+      if(gkState){gkLists=await request('gk-lists');gkSetup();}
+      availability();
       say('已就绪，点琴键或播放即可试听。');
       const blockFrames=preview.c.sim_block_frames();
       let last=performance.now(),frames=0;
@@ -754,13 +777,61 @@
     say('已打开'+FM1I18n.sourceText(button)+'；用面板旋钮调整，HOME 返回。');
   });
   $('sim-volume').oninput=()=>setVolume(Number($('sim-volume').value));
-  $('sim-track').onchange=()=>action(()=>select(Number($('sim-track').value),6));
+  $('sim-track').onchange=()=>action(async()=>{
+    if(gkLists){gkTrack=Number($('sim-track').value)?1:0;gkRender();return;}
+    await select(Number($('sim-track').value),6);
+  });
   $('sim-source').onchange=()=>action(async()=>{
+    if(gkLists){
+      const index=Number($('sim-source').value);
+      await request('gk-sound',{which:gkTrack?0:1,index});
+      say((gkTrack?'Bass preset ':'Drum kit ')+$('sim-source').selectedOptions[0].textContent+'.');return;
+    }
     const track=Number($('sim-track').value),source=Number($('sim-source').value);
     if(confirm(FM1I18n.t('切换音源将重置此轨的音色；鼓与旋律之间切换还会清空此轨步进。继续吗？')))await select(track,source);
     else $('sim-source').value=String(state[8+track*20]);
   });
   $('sim-project-export').onclick=()=>action(async()=>{save(FM1Web.projectFile(await request('export')),'FM1-simulation.fm1');say('已导出仿真工作区项目。');});
+  function gkLabel(id,source){
+    const label=$(id).closest('label');let span=label.querySelector('.gk-label');
+    if(!span){for(const n of [...label.childNodes])if(n.nodeType===3)n.remove();span=document.createElement('span');span.className='gk-label';label.prepend(span);}
+    FM1I18n.text(span,source);
+  }
+  function gkOptions(select,names,placeholder){
+    const key=JSON.stringify([names,placeholder]);if(select.dataset.gk===key)return;select.dataset.gk=key;select.replaceChildren();
+    if(placeholder){const o=document.createElement('option');o.value='';o.disabled=true;FM1I18n.text(o,placeholder);select.append(o);}
+    names.forEach((name,i)=>{const o=document.createElement('option');o.value=i;o.textContent=name;select.append(o);});
+  }
+  function gkSetup(){
+    gkLabel('sim-factory','Song slot');gkLabel('sim-track','Track');gkLabel('sim-source','Sound');
+    FM1I18n.attr($('sim-factory'),'aria-label','GK song slot: choose one to load it');
+    FM1I18n.attr($('sim-track'),'aria-label','GK track: drums or bass');
+    FM1I18n.attr($('sim-source'),'aria-label','GK drum kit or bass preset');
+    FM1I18n.attr($('sim-preset-prev'),'aria-label','Previous song slot');FM1I18n.attr($('sim-preset-next'),'aria-label','Next song slot');
+    const help=$('sim-context');if(help)FM1I18n.text(help,'Groove Keystone: Song slot loads one of the 8 GK songs (stop first); Track and Sound pick the drum kit or the bass preset.');
+    gkRender();
+  }
+  function gkRender(){
+    if(!gkLists||!gkState)return;
+    const g=gkState;
+    gkOptions($('sim-factory'),g.slots.map((n,i)=>(i+1)+' · '+(n==='-'?'(empty)':n)),'Choose a song slot…');
+    $('sim-factory').value=g.slot<8?String(g.slot):'';
+    gkOptions($('sim-track'),['DRUMS','BASS']);$('sim-track').value=String(gkTrack);
+    gkOptions($('sim-source'),gkTrack?gkLists.bass:gkLists.kits);$('sim-source').value=String(gkTrack?g.bass:g.kit);
+    $('sim-current-project').textContent=g.name||'UNTITLED';
+    availability();
+  }
+  async function gkSong(index){
+    if(presetBusy||!gkState||index<0||index>7)return gkRender();
+    if(gkState.playing){say('Stop playback before loading a song.');return gkRender();}
+    const empty=gkState.slots[index]==='-';
+    if(!confirm(empty?'Start a new empty song in slot '+(index+1)+'? Unsaved changes are lost.':'Load song slot '+(index+1)+' ('+gkState.slots[index]+')? Unsaved changes are lost.'))return gkRender();
+    presetBusy=true;availability();
+    try{
+      const r=await request('gk-song',{index});
+      say(r===0?(empty?'New song in slot '+(index+1)+'.':'Loaded song slot '+(index+1)+'.'):r===1?'Stop playback before loading a song.':'Could not read song slot '+(index+1)+'.');
+    }finally{presetBusy=false;availability();}
+  }
   async function loadPreset(index){
     if(presetBusy||!Number.isInteger(index)||index<0||index>=16)return;
     presetBusy=true;availability();
@@ -771,9 +842,9 @@
     }finally{presetBusy=false;availability();}
   }
   $('sim-factory-load').onclick=()=>action(()=>loadPreset(Number($('sim-factory').value)));
-  $('sim-factory').onchange=()=>action(()=>loadPreset(Number($('sim-factory').value)));
-  $('sim-preset-prev').onclick=()=>action(()=>loadPreset(workspace?.factory?Math.max(0,workspace.slot-1):0));
-  $('sim-preset-next').onclick=()=>action(()=>loadPreset(workspace?.factory?Math.min(15,workspace.slot+1):0));
+  $('sim-factory').onchange=()=>action(()=>gkLists?gkSong(Number($('sim-factory').value)):loadPreset(Number($('sim-factory').value)));
+  $('sim-preset-prev').onclick=()=>action(()=>gkLists?gkSong(Math.max(0,(gkState.slot<8?gkState.slot:1)-1)):loadPreset(workspace?.factory?Math.max(0,workspace.slot-1):0));
+  $('sim-preset-next').onclick=()=>action(()=>gkLists?gkSong(Math.min(7,gkState.slot<8?gkState.slot+1:0)):loadPreset(workspace?.factory?Math.min(15,workspace.slot+1):0));
   $('sim-factory-export').onclick=()=>action(async()=>{
     const index=Number($('sim-factory').value),data=await request('factory',{index});
     save(FM1Web.projectFile(data),'FM1-'+String(index+1).padStart(2,'0')+'-'+String.fromCharCode(...data.slice(3836,3848)).trim()+'.fm1');
