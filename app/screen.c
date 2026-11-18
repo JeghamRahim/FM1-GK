@@ -165,11 +165,11 @@ static unsigned gk_fx_page;
 /* FX pages in screen order: each FX slot's settings, then every sound's send to it
  * (GK_FX_SENDS | slot, slots as the web app's: REVERB DELAY CHORUS DIST), then the master bus. */
 /* Each slot has 3 SENDS pages (part << 2): drum lanes 1-4, lanes 5-8, the bass. */
-enum { GK_FX_SENDS = 0x10, GK_FX_SEQ = 19 };
+enum { GK_FX_SENDS = 0x10, GK_FX_SEQ = 20 };
 #define GK_SENDS(slot) GK_FX_SENDS | (slot), GK_FX_SENDS | 4 | (slot), GK_FX_SENDS | 8 | (slot)
 static const uint8_t gk_fx_order[GK_FX_SEQ] = {
     GK_FX_REVERB, GK_SENDS(0), GK_FX_DELAY, GK_SENDS(1), GK_FX_CHORUS, GK_SENDS(2), GK_FX_DRIVE, GK_SENDS(3),
-    GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_COMP};
+    GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_EQ_CUT, GK_FX_COMP};
 /* Groove Keystone: SEQ on the GK page opens the step grid of one slot:
  * the 8 drum lanes as rows, or the bass as a piano roll (row 8). */
 static unsigned gk_seq_page, gk_seq_sel, gk_seq_row, gk_seq_pitch = 36, gk_seq_keys, gk_seq_vel = 100, gk_seq_len = 2;
@@ -1778,9 +1778,10 @@ static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, 
         unsigned x = GX + (unsigned)(r * (float)(GW - 1));
         if (x < GX + 2) x = GX + 2;
         if (x > GX + GW - 4) x = GX + GW - 4;
-        uint16_t col = colors[b == 4 ? 3 : b];
+        /* This page's bands in their gain knob's colour (K2, K4; the high cut K1), the others dim. */
+        unsigned pg = fx - GK_FX_EQ;
+        uint16_t col = b == 4 ? (pg == 2 ? colors[0] : DIM) : b / 2U == pg ? colors[b % 2U ? 3 : 1] : DIM;
         if (b == 4) { paint_fill(x, mid - 5, 2, 11, col); continue; }
-        if (fx == GK_FX_EQ_FREQ && b == 3) col = DIM;   /* K4 there is the high cut */
         int y = (int)mid - (int)(g[b] * (float)(GH / 2U) / 15.0f);
         if (y < GY + 2) y = GY + 2;
         if (y > GY + GH - 4) y = GY + GH - 4;
@@ -1790,9 +1791,10 @@ static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, 
     /* K1-K4: label left, value right, in 2 x 2 tiles. */
     for (unsigned k = 0; k < 4; ++k) {
         unsigned x = 4 + (k % 2U) * 118U, y = 168 + (k / 2U) * 30U;
-        paint_fill(x, y, 114, 28, PANEL);
+        paint_fill(x, y, 114, 28, view->label[k] ? PANEL : BACK);
+        if (!view->label[k]) continue;
         char label[16] = "K1 "; label[1] = (char)('1' + k);
-        strncat(label, view->label[k] ? view->label[k] : "", 12);
+        strncat(label, view->label[k], 12);
         text(x + 4, y + 3, label, 1, DIM, PANEL);
         unsigned w = 12U * (unsigned)strlen(view->value[k]);
         text(x + 110 - (w > 106 ? 106 : w), y + 11, view->value[k], 2, colors[k], PANEL);
@@ -1979,7 +1981,7 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_fx_page && !gk_sends_page) {
         /* FX page: name, preset, four knobs. */
-        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ", "EQ FREQ", "COMP"};
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOWS", "EQ HIGHS", "EQ HI CUT", "COMP"};
         unsigned fx = gk_fx_order[gk_fx_page - 1U], preset = gk_fx_preset(fx);
         unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
         if (reduction > 20U) reduction = 20U;
@@ -1992,9 +1994,9 @@ static __attribute__((noinline)) void gk_draw(void)
         paint_fill(0, 82, 240, 158, BACK);
         char title[32]; gk_fx_title(title, gk_fx_page);
         strcat(title, names[fx]);
-        if (target[0] && fx != GK_FX_EQ && fx != GK_FX_EQ_FREQ) { strcat(title, " "); strcat(title, target); }   /* EQ: in the graph */
+        if (target[0] && (fx < GK_FX_EQ || fx > GK_FX_EQ_CUT)) { strcat(title, " "); strcat(title, target); }   /* EQ: in the graph */
         text(8, 88, title, 2, TEXT, BACK);
-        if (fx == GK_FX_EQ || fx == GK_FX_EQ_FREQ) {
+        if (fx >= GK_FX_EQ && fx <= GK_FX_EQ_CUT) {
             gk_eq_draw(&view, fx, preset);
             text(229 - 6 * (unsigned)strlen(target), 109, target, 1, AMBER, BACK);
             text(8, 232, "OCT/FX: PAGE  ALGO: TRACK  HOME: PADS", 1, DIM, BACK);

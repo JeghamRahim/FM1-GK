@@ -723,13 +723,19 @@ unsigned gk_comp_shape(float *th, float *ratio, float *knee)
     *knee = fx_target < 2 ? 6.0f : 4.0f;   /* as gke's comp_set: tracks 6 dB, lanes 4 dB */
     return *ratio > 1.001f;
 }
+/* The EQ pages' knobs: band | what << 4. */
+enum { EQK_FREQ, EQK_GAIN, EQK_SLOPE, EQK_NONE = 0xff };
+static const uint8_t eq_knob[3][4] = {
+    {0, 0 | EQK_GAIN << 4, 1, 1 | EQK_GAIN << 4},
+    {2, 2 | EQK_GAIN << 4, 3, 3 | EQK_GAIN << 4},
+    {GKE_HC, GKE_HC | EQK_SLOPE << 4, EQK_NONE, EQK_NONE}};
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {
         {"SIZE", "DAMP", "RETURN", "BASS SEND"}, {"TIME", "FEEDBACK", "RETURN", "BASS SEND"},
         {"DRIVE", "TONE", "RETURN", "BASS SEND"}, {"RATE", "DEPTH", "RETURN", "BASS SEND"},
-        {"LOW", "LO MID", "HI MID", "HIGH"}, {"LOW FREQ", "LO MID FREQ", "HI MID FREQ", "HI CUT"},
-        {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
+        {"LOW FREQ", "LOW", "LO MID FREQ", "LO MID"}, {"HI MID FREQ", "HI MID", "HIGH FREQ", "HIGH"},
+        {"HI CUT", "SLOPE", NULL, NULL}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
     if (fx >= GK_FX_PAGES) return;
     for (unsigned k = 0; k < 4; ++k) view->label[k] = labels[fx][k];
@@ -753,10 +759,13 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
     }
     const struct gke_track *t = target_track();
     for (unsigned k = 0; k < 4; ++k) {
-        if (fx == GK_FX_EQ) { put_db(view->value[k], (int)(t->eq[k].g + (t->eq[k].g < 0 ? -0.5f : 0.5f))); continue; }
-        unsigned b = k == 3 ? GKE_HC : k;
-        if (b == GKE_HC && t->eq[b].f >= 19990.0f) strcpy(view->value[k], "OFF");
-        else put_hz(view->value[k], t->eq[b].f);
+        unsigned m = eq_knob[fx - GK_FX_EQ][k], b = m & 15U;
+        if (m == EQK_NONE) continue;
+        const struct gke_eq *e = &t->eq[b];
+        if (m >> 4 == EQK_GAIN) put_db(view->value[k], (int)(e->g + (e->g < 0 ? -0.5f : 0.5f)));
+        else if (m >> 4 == EQK_SLOPE) strcpy(view->value[k], e->slope24 ? "24dB" : "12dB");
+        else if (b == GKE_HC && e->f >= 19990.0f) strcpy(view->value[k], "OFF");
+        else put_hz(view->value[k], e->f);
     }
 }
 static float stepf(float v, int delta, float step, float lo, float hi)
@@ -792,9 +801,11 @@ void gk_fx_knob(unsigned fx, unsigned knob, int delta)
         comp_choice = GK_NONE;
     } else {
         struct gke_track *t = target_track();
-        if (fx == GK_FX_EQ) t->eq[knob].g = stepf(t->eq[knob].g, delta, 0.5f, -15, 15);
+        unsigned m = eq_knob[fx - GK_FX_EQ][knob], b = m & 15U;
+        if (m == EQK_NONE) return;
+        if (m >> 4 == EQK_GAIN) t->eq[b].g = stepf(t->eq[b].g, delta, 0.5f, -15, 15);
+        else if (m >> 4 == EQK_SLOPE) t->eq[b].slope24 = delta > 0;
         else {
-            unsigned b = knob == 3 ? GKE_HC : knob;
             float f = t->eq[b].f;
             for (int s = delta; s > 0; --s) f *= 1.05946309f;
             for (int s = delta; s < 0; ++s) f /= 1.05946309f;
