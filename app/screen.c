@@ -164,10 +164,14 @@ static unsigned seq_page, arp_page;
 static unsigned gk_fx_page;
 /* FX pages in screen order: each FX slot's settings, then every sound's send to it
  * (GK_FX_SENDS | slot, slots as the web app's: REVERB DELAY CHORUS DIST), then the master bus. */
-enum { GK_FX_SENDS = 0x10, GK_FX_SEQ = 11 };
-static const uint8_t gk_fx_order[GK_FX_SEQ] = {GK_FX_REVERB, GK_FX_SENDS | 0, GK_FX_DELAY, GK_FX_SENDS | 1,
-                                               GK_FX_CHORUS, GK_FX_SENDS | 2, GK_FX_DRIVE, GK_FX_SENDS | 3,
-                                               GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_COMP};
+/* Each slot has 2 SENDS pages: the first 5 sounds (GK_FX_SENDS_B clear), then the other 4. */
+enum { GK_FX_SENDS = 0x10, GK_FX_SENDS_B = 0x04, GK_FX_SEQ = 15, GK_SENDS_SPLIT = 5 };
+static const uint8_t gk_fx_order[GK_FX_SEQ] = {
+    GK_FX_REVERB, GK_FX_SENDS | 0, GK_FX_SENDS | GK_FX_SENDS_B | 0,
+    GK_FX_DELAY,  GK_FX_SENDS | 1, GK_FX_SENDS | GK_FX_SENDS_B | 1,
+    GK_FX_CHORUS, GK_FX_SENDS | 2, GK_FX_SENDS | GK_FX_SENDS_B | 2,
+    GK_FX_DRIVE,  GK_FX_SENDS | 3, GK_FX_SENDS | GK_FX_SENDS_B | 3,
+    GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_COMP};
 /* Groove Keystone: SEQ on the GK page opens the step grid of one slot:
  * the 8 drum lanes as rows, or the bass as a piano roll (row 8). */
 static unsigned gk_seq_page, gk_seq_sel, gk_seq_row, gk_seq_pitch = 36, gk_seq_keys, gk_seq_vel = 100, gk_seq_len = 2;
@@ -196,12 +200,16 @@ static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the 
 /* HOME cycles the pads (0), TRACKS (1), the drum kit list (2), the bass preset list (3). */
 static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* SEQ: last drum lane */
 static unsigned gk_osc_page;   /* EDIT: SYNTH page 1.. (0 off) */
-static unsigned gk_sends_page, gk_sends_row;   /* FX: on a SENDS page 1-4 (reverb delay chorus dist), the sound chosen */
+static unsigned gk_sends_page, gk_sends_half, gk_sends_row;   /* FX: on a SENDS page 1-4 (reverb delay chorus dist), which half, the sound chosen */
 /* FX page 1..GK_FX_SEQ, or 0: the pads. */
 static void gk_fx_goto(unsigned pg)
 {
     gk_fx_page = pg;
     gk_sends_page = pg && (gk_fx_order[pg - 1U] & GK_FX_SENDS) ? (gk_fx_order[pg - 1U] & 3U) + 1U : 0U;
+    gk_sends_half = gk_sends_page && (gk_fx_order[pg - 1U] & GK_FX_SENDS_B) ? 1U : 0U;
+    unsigned lo = gk_sends_half ? GK_SENDS_SPLIT : 0U, hi = gk_sends_half ? GK_LANES : GK_SENDS_SPLIT - 1U;
+    if (gk_sends_row < lo) gk_sends_row = lo;
+    if (gk_sends_row > hi) gk_sends_row = hi;
 }
 /* "FX n/11 " */
 static void gk_fx_title(char *t, unsigned pg)
@@ -210,7 +218,8 @@ static void gk_fx_title(char *t, unsigned pg)
     char *q = t + 3;
     if (pg >= 10U) *q++ = (char)('0' + pg / 10U);
     *q++ = (char)('0' + pg % 10U);
-    strcpy(q, "/11 ");
+    *q++ = '/'; *q++ = (char)('0' + GK_FX_SEQ / 10U); *q++ = (char)('0' + GK_FX_SEQ % 10U);
+    strcpy(q, " ");
 }
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
 static uint32_t gk_hit_ms[2];
@@ -1663,38 +1672,44 @@ static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, un
         text(4, 231, "OCT/ALGO/PRESETS CHOOSE  HOME NEXT", 1, DIM, BACK);
     }
 }
-/* SENDS pages (FX): every sound's send to one FX slot, and its return. */
+/* SENDS pages (FX): the sends of 5 (then 4) sounds to one FX slot, and its return. */
 static __attribute__((noinline)) void gk_sends_draw(void)
 {
     static const char *const names[4] = {"REVERB", "DELAY", "CHORUS", "DIST"};
-    unsigned fx = gk_sends_page - 1U;
+    unsigned fx = gk_sends_page - 1U, first = gk_sends_half ? GK_SENDS_SPLIT : 0U, last = gk_sends_half ? GK_LANES : GK_SENDS_SPLIT - 1U;
     int ret = gk_return_value(fx);
-    if (!(paint_rendering && (paint_top >= 104 || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != (0x5e00U | fx)) {
-        cache->title_cache = 0x5e00U | fx;
+    uint32_t tsig = 0x5e00U | fx | gk_sends_half << 4;
+    if (!(paint_rendering && (paint_top >= 104 || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != tsig) {
+        cache->title_cache = tsig;
         paint_fill(0, 84, 240, 20, BACK);
-        char t[24] = ""; strcat(t, names[fx]); strcat(t, " SENDS");
+        char t[24] = ""; strcat(t, names[fx]); strcat(t, gk_sends_half ? " SENDS 2" : " SENDS 1");
         text(8, 86, t, 2, TEXT, BACK);
         char pg[12]; gk_fx_title(pg, gk_fx_page);
+        pg[strlen(pg) - 1U] = 0;
         text(234 - 6 * (unsigned)strlen(pg), 90, pg, 1, DIM, BACK);
     }
-    for (unsigned r = 0; r <= GK_LANES; ++r) {
-        unsigned y = 106 + r * 13U;
-        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 13 <= paint_top)) continue;
+    for (unsigned r = first; r <= last; ++r) {
+        unsigned y = 106 + (r - first) * 24U;
+        if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 24 <= paint_top)) continue;
         const char *name = gk_mod_target_name(GK_MOD_ENV, r);
         int v = gk_send_value(fx, r);
         unsigned sel = r == gk_sends_row;
-        uint32_t sig = ((uint32_t)v | (uint32_t)sel << 8 | fx << 9) * 31U + (uint32_t)(uintptr_t)name;
+        uint32_t sig = ((uint32_t)v | (uint32_t)sel << 8 | fx << 9 | gk_sends_half << 11) * 31U + (uint32_t)(uintptr_t)name;
         if (sig == cache->tile_cache[r]) continue;
         cache->tile_cache[r] = sig;
         uint16_t bg = sel ? PANEL : BACK;
-        paint_fill(0, y, 240, 13, bg);
+        paint_fill(0, y, 240, 24, bg);
         char line[16] = {(char)(r < GK_LANES ? '1' + r : 'B'), ' ', 0};
-        strncat(line, name, 11);
-        text(6, y + 3, line, 1, sel ? AMBER : TEXT, bg);
-        paint_fill(92, y + 4, 108, 5, sel ? BACK : PANEL);
-        paint_fill(92, y + 4, (unsigned)(v < 0 ? 0 : v > 100 ? 100 : v) * 108U / 100U, 5, colors[fx]);
+        strncat(line, name, 5);
+        text(4, y + 4, line, 2, sel ? AMBER : TEXT, bg);
+        paint_fill(92, y + 8, 100, 8, sel ? BACK : PANEL);
+        paint_fill(92, y + 8, (unsigned)(v < 0 ? 0 : v > 100 ? 100 : v), 8, colors[fx]);
         char n[6]; gk_int(n, v);
-        text(208, y + 3, n, 1, v ? TEXT : DIM, bg);
+        text(236 - 12 * (unsigned)strlen(n), y + 4, n, 2, v ? TEXT : DIM, bg);
+    }
+    if (gk_sends_half && cache->tile_cache[15] != 0x5e0fU && !(paint_rendering && (paint_top >= 226 || paint_top + PAINT_ROWS <= 202))) {
+        cache->tile_cache[15] = 0x5e0fU;   /* the 4-sound page: clear the 5th row */
+        paint_fill(0, 202, 240, 24, BACK);
     }
     if (cache->hint_cache != (0x5e100U | (uint32_t)(ret + 1) << 2 | fx)) {
         cache->hint_cache = 0x5e100U | (uint32_t)(ret + 1) << 2 | fx;
@@ -2865,7 +2880,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             }
             if (gk_sends_page) {
                 /* SENDS page: ALGORITHM chooses the sound, K1 its send, K4 the FX return. */
-                if (e[1]) { int v = (int)gk_sends_row + (e[1] > 0 ? 1 : -1); gk_sends_row = (unsigned)(v < 0 ? 0 : v > GK_LANES ? GK_LANES : v); }
+                if (e[1]) {
+                    int lo = gk_sends_half ? GK_SENDS_SPLIT : 0, hi = gk_sends_half ? GK_LANES : GK_SENDS_SPLIT - 1;
+                    int v = (int)gk_sends_row + (e[1] > 0 ? 1 : -1);
+                    gk_sends_row = (unsigned)(v < lo ? lo : v > hi ? hi : v);
+                }
                 if (e[2]) gk_send_edit(gk_sends_page - 1U, gk_sends_row, e[2]);
                 if (e[5]) gk_return_edit(gk_sends_page - 1U, e[5]);
                 goto controls_done;
