@@ -249,7 +249,8 @@ void gke_defaults(struct gke_sound *s)
     s->bass.lfo = (struct gke_lfo){0, GKE_LFO_CUTOFF, 3, 0};
     s->bsend[0] = 0.06f; s->bsend[1] = 0.08f; s->bsend[2] = 0.15f; s->bsend[3] = 0;
     /* fx:[{on,p:[.45,.4,.75]},{on,p:[5,.3,.6]},{on,p:[.5,.4,.8]},{on,p:[.5,.6,.5]}], reverb hall pd .015, delay tone 4500 */
-    static const float fp[GKE_FX][3] = {{0.45f, 0.4f, 0.75f}, {5, 0.3f, 0.6f}, {0.5f, 0.4f, 0.8f}, {0.5f, 0.6f, 0.5f}};
+    /* Returns (p[2]) start at -12 dB, as a mixer's return faders (the web app's: .75 .6 .8 .5). */
+    static const float fp[GKE_FX][3] = {{0.45f, 0.4f, 0.2511886f}, {5, 0.3f, 0.2511886f}, {0.5f, 0.4f, 0.2511886f}, {0.5f, 0.6f, 0.2511886f}};
     for (unsigned i = 0; i < GKE_FX; ++i) {
         s->fx[i].on = 1; s->fx[i].preset = 255;
         for (unsigned k = 0; k < 3; ++k) s->fx[i].p[k] = fp[i][k];
