@@ -2074,7 +2074,7 @@ static __attribute__((noinline)) void gk_draw(void)
             text(x + 6, y + 5, label, 1, DIM, PANEL);
             text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
         }
-        text(8, 232, "EDIT: NEXT PAGE   HOME: PADS", 1, DIM, BACK);
+        text(8, 232, "OCT/EDIT: PAGE   HOME: PADS", 1, DIM, BACK);
         return;
     }
     if (gk_mod_page) {
@@ -3036,6 +3036,16 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* SYNTH page: K1-K4 its 4 settings. */
             unsigned n = gk_osc_pages();
             if (gk_osc_page > n) gk_osc_page = n;   /* a preset of another engine */
+            if (oct_step) {
+                /* OCT + / -: next / previous SYNTH page. */
+                int v = (int)gk_osc_page - oct_step;
+                v = v < 1 ? 1 : v > (int)n ? (int)n : v;
+                if ((unsigned)v != gk_osc_page) {
+                    gk_osc_page = (unsigned)v;
+                    memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
+                }
+                goto controls_done;
+            }
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_osc_knob(gk_osc_page - 1U, k, e[2 + k]);
             goto controls_done;
         }
