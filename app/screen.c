@@ -15,7 +15,7 @@ enum {
     GREEN = 0x07e0,
     AMBER = 0xfd20
 };
-enum { GK_PINK = 0xfb56, GK_VIOLET = 0xa2df, GK_YELLOW = 0xffe0, GK_BLUE = 0x3bdf };   /* GK pad colours */
+enum { GK_PINK = 0xfb56, GK_VIOLET = 0xa2df, GK_YELLOW = 0xffe0, GK_BLUE = 0x3bdf, GK_ORANGE = 0xfbe0 };   /* GK pad colours */
 /* Five columns per glyph, bit 0 at the top. Digits followed by uppercase. */
 static const uint8_t font[36][5] = {
     {0x3e, 0x51, 0x49, 0x45, 0x3e}, {0, 0x42, 0x7f, 0x40, 0},       {0x42, 0x61, 0x51, 0x49, 0x46},
@@ -2259,10 +2259,10 @@ static __attribute__((noinline)) void gk_draw(void)
         unsigned row = pad / 4U, col = pad % 4U, x = 4 + col * 58U, y = 84 + row * 38U;
         if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 36 <= paint_top)) continue;
         /* Each kind of pad has its colour: an outline, and the whole pad while it plays
-         * (intro pink, outro violet, variation green, mute yellow, scene blue; fills amber). */
-        uint16_t kind = pad < 2 ? GK_PINK : pad < 4 ? GK_VIOLET : pad < 8 ? GREEN : pad < 12 ? AMBER : pad < 14 ? GK_YELLOW : GK_BLUE;
+         * (intro pink, outro violet, variation green, fill orange, mute yellow, scene blue). */
+        uint16_t kind = pad < 2 ? GK_PINK : pad < 4 ? GK_VIOLET : pad < 8 ? GREEN : pad < 12 ? GK_ORANGE : pad < 14 ? GK_YELLOW : GK_BLUE;
         uint16_t on_ink = kind == GK_BLUE || kind == GK_VIOLET ? TEXT : BACK;
-        uint16_t fill = BACK, ink = DIM, edge = pad >= 8 && pad < 12 ? PANEL : kind;
+        uint16_t fill = BACK, ink = DIM, edge = kind;
         if (pad < 12) {
             unsigned sl = gk_pad_slots[pad], has = (s.content[s.scene] >> sl) & 1U;
             unsigned queued = sl == s.q_var || sl == s.q_fill || sl == s.q_outro;
