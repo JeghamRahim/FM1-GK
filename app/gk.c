@@ -253,19 +253,34 @@ int gk_seq_grid(unsigned sc, unsigned sl, unsigned grid)
 /* Clipboard: one whole slot (drums and bass, bars, grid). It lives in RAM only, so it
  * survives loading another song until the FM-1 is switched off. */
 static struct gk_pattern clip;
-static uint8_t clip_ok;
-int gk_seq_copy(unsigned sc, unsigned sl)
+static uint8_t clip_ok, clip_part;   /* part: 0 the whole slot, 1 drums, 2 bass */
+unsigned gk_seq_clip_part(void) { return clip_part; }
+int gk_seq_copy(unsigned sc, unsigned sl, unsigned part)
 {
-    if (sc >= GK_SCENES || sl >= GK_SLOTS) return -1;
-    clip = store[sc][sl]; clip_ok = 1;
+    if (sc >= GK_SCENES || sl >= GK_SLOTS || part > 2) return -1;
+    clip = store[sc][sl]; clip_ok = 1; clip_part = (uint8_t)part;
     return 0;
 }
+/* The whole slot replaces the slot. Drums or bass alone replace only that part and keep
+ * the slot's bars and grid: a shorter copy repeats to fill it, a longer one is cut. */
 int gk_seq_paste(unsigned sc, unsigned sl)
 {
     if (!clip_ok) return -2;
     struct gk_pattern *p = edit_begin(sc, sl);
     if (!p) return -1;
-    *p = clip;
+    if (clip_part == 0) { *p = clip; return edited(sc, sl); }
+    unsigned n = cells_of(p), from = cells_of(&clip), end = bars_of(p) * GK_TICKS_BAR;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned j = i % from;
+        if (clip_part == 1) { p->drum[i] = clip.drum[j]; p->dvel[i] = clip.dvel[j]; }
+        else {
+            p->note[i] = clip.note[j]; p->bvel[i] = clip.bvel[j]; p->bflag[i] = clip.bflag[j]; p->blen[i] = clip.blen[j];
+            if (p->note[i] && gk_cell_tick(i) + p->blen[i] > end) p->blen[i] = (uint8_t)(end - gk_cell_tick(i));
+        }
+    }
+    for (unsigned i = n; i < GK_STEPS; ++i)   /* nothing past the slot's end */
+        if (clip_part == 1) p->drum[i] = p->dvel[i] = 0;
+        else p->note[i] = p->bvel[i] = p->bflag[i] = p->blen[i] = 0;
     return edited(sc, sl);
 }
 int gk_seq_bars(unsigned sc, unsigned sl, unsigned bars)

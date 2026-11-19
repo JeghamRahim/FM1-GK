@@ -1551,6 +1551,7 @@ static __attribute__((noinline)) void gk_seq_draw(void)
     uint32_t sig = signature(0x5e9U + gk_seq_sel * 131U + gk_seq_row * 7U + gk_seq_pitch * 977U + gk_seq_keys * 31U +
                              (uint32_t)(play + 1) * 7919U + showing * 3U + gk_seq_vel * 13U + gk_seq_len * 17U +
                              (uint32_t)(gk_seq_cursor + 1) * 101U + gk_seq_curmode * 50021U, p, sizeof *p);
+    if (showing) sig = signature(sig, gk_seq_msg, strlen(gk_seq_msg));   /* a new message on the same pattern */
     if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
     if (sig == cache->hint_cache) return;
     cache->hint_cache = sig;
@@ -3079,22 +3080,34 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 /* EDIT (not in cursor mode): a tap copies the slot, held 0.6 s pastes over it. */
                 static unsigned edit_held, edit_long;
                 static uint32_t edit_ms;
-                static char msg[32];
+                static char msg[40];
+                /* Taps on the same slot within 3 s step what is copied: WHOLE SLOT > DRUMS > BASS;
+                 * another slot, or a paste, starts again at WHOLE SLOT. */
+                static unsigned part, part_sel, seen_sel;
+                static uint32_t part_ms;
+                if (gk_seq_sel != seen_sel) { seen_sel = gk_seq_sel; part_sel = 0; }
                 if ((pressed & BUTTON(EDIT)) && !gk_seq_curmode) { edit_held = 1; edit_long = 0; edit_ms = now; }
                 if (!gk_seq_curmode && edit_held && !edit_long && (controls->buttons & BUTTON(EDIT)) && now - edit_ms >= 600U) {
                     edit_long = 1;
                     int r = gk_seq_paste(sc, sl);
+                    part_sel = 0;
                     if (r == -2) gk_seq_msg = "NOTHING COPIED YET: TAP EDIT";
                     else if (r == 0) {
                         strcpy(msg, "PASTED INTO SC1 "); msg[14] = (char)('1' + sc); strcat(msg, gk_slot_name(sl));
+                        unsigned cp = gk_seq_clip_part(); if (cp) strcat(msg, cp == 1 ? " DRUMS" : " BASS");
                         gk_seq_msg = msg; gk_seq_cursor = -1;
                     }
                     if (r != -1) gk_seq_msg_ms = now;   /* -1: the song is full (shown below) */
                 }
                 if (edit_held && !(controls->buttons & BUTTON(EDIT))) {
-                    if (!edit_long && !gk_seq_curmode && gk_seq_copy(sc, sl) == 0) {
-                        strcpy(msg, "COPIED SC1 "); msg[9] = (char)('1' + sc); strcat(msg, gk_slot_name(sl));
-                        gk_seq_msg = msg; gk_seq_msg_ms = now;
+                    if (!edit_long && !gk_seq_curmode) {
+                        part = part_sel == gk_seq_sel + 1U && now - part_ms < 3000U ? (part + 1U) % 3U : 0U;
+                        part_sel = gk_seq_sel + 1U; part_ms = now;
+                        if (gk_seq_copy(sc, sl, part) == 0) {
+                            static const char *const parts[3] = {"", " DRUMS", " BASS"};
+                            strcpy(msg, "COPIED SC1 "); msg[9] = (char)('1' + sc); strcat(msg, gk_slot_name(sl)); strcat(msg, parts[part]);
+                            gk_seq_msg = msg; gk_seq_msg_ms = now;
+                        }
                     }
                     edit_held = 0;
                 }
