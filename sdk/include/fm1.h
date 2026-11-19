@@ -104,6 +104,10 @@ struct fm1_audio_stats {
     uint32_t blocks, short_intervals, overruns, peak_ticks;
 };
 void fm1_audio_stats_read(struct fm1_audio_stats *stats);
+/* Audio interrupt load since the last call (control task), in 1/1000 of the
+ * block's deadline: the average and the busiest block. Returns the blocks
+ * measured; 0 = nothing measured (stopped, or the simulator). */
+unsigned fm1_audio_load(unsigned *average, unsigned *peak);
 
 /* Panel API: control task only. */
 #define FM1_SCREEN_WIDTH 240U

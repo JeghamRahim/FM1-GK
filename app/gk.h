@@ -144,7 +144,10 @@ void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
 void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);
 /* GLOBAL pages (GLO): device settings, kept apart from the songs (MASTER level and swing
  * excepted: they are the song's). */
-enum { GK_GLO_MASTER, GK_GLO_MIDI_IN, GK_GLO_MIDI_OUT, GK_GLO_SYNC, GK_GLO_BT, GK_GLO_PAGES };
+enum { GK_GLO_MASTER, GK_GLO_MIDI_IN, GK_GLO_MIDI_OUT, GK_GLO_SYNC, GK_GLO_BT, GK_GLO_CPU, GK_GLO_PAGES };
+/* CPU page: the audio engine's load in 1/1000 of each block's time (now, and
+ * the highest since the reset), glitches (late blocks) since the reset. 0 = not measured. */
+unsigned gk_cpu_read(unsigned *now, unsigned *peak, unsigned *glitches);
 const char *gk_global_view(unsigned page, struct gk_fx_view *view);   /* returns the page name */
 void gk_global_knob(unsigned page, unsigned knob, int delta);
 void gk_global_status(unsigned page, char out[40]);   /* the page's status line */

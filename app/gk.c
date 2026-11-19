@@ -1400,15 +1400,36 @@ void gk_arp_knob(unsigned knob, int delta)
     else glob_step(f, delta);
     global_publish(); mark_dirty(fm1_millis());
 }
+/* CPU page: the audio interrupt's load, read every 300 ms (readable numbers). */
+static unsigned cpu_now, cpu_peak, cpu_ok;
+static uint32_t cpu_ms, cpu_over0;
+static void cpu_reset(void)
+{
+    struct fm1_audio_stats st; fm1_audio_stats_read(&st);
+    cpu_over0 = st.overruns; cpu_peak = 0;
+}
+unsigned gk_cpu_read(unsigned *now, unsigned *peak, unsigned *glitches)
+{
+    uint32_t t = fm1_millis();
+    if (t - cpu_ms >= 300U || !cpu_ms) {
+        unsigned avg = 0, max = 0;
+        cpu_ok = fm1_audio_load(&avg, &max) != 0;
+        if (cpu_ok) { cpu_now = avg; if (max > cpu_peak) cpu_peak = max; }
+        cpu_ms = t ? t : 1U;
+    }
+    struct fm1_audio_stats st; fm1_audio_stats_read(&st);
+    *now = cpu_now; *peak = cpu_peak; *glitches = st.overruns - cpu_over0;
+    return cpu_ok;
+}
 static const char *const clock_src[4] = {"AUTO", "USB", "BT", "DIN"};
 static unsigned ble_pick;   /* BLUETOOTH: the scanned device K4 shows */
 const char *gk_global_view(unsigned page, struct gk_fx_view *v)
 {
-    static const char *const names[GK_GLO_PAGES] = {"MASTER", "MIDI IN", "MIDI OUT", "SYNC", "BLUETOOTH"};
+    static const char *const names[GK_GLO_PAGES] = {"MASTER", "MIDI IN", "MIDI OUT", "SYNC", "BLUETOOTH", "CPU"};
     static const char *const labels[GK_GLO_PAGES][4] = {
         {"MASTER", "SWING", "LIMITER", "CEILING"}, {"DRUM CH", "BASS CH", "DRUM MAP", "VELOCITY"},
         {"DRUM CH", "BASS CH", "NOTES OUT", "MIDI THRU"}, {"CLOCK", "CLOCK FROM", "CLOCK OUT", "START IN"},
-        {"BLUETOOTH", "BT AUDIO", "BLE MIDI", "HOST DEVICE"}};
+        {"BLUETOOTH", "BT AUDIO", "BLE MIDI", "HOST DEVICE"}, {"LOAD", "PEAK", "GLITCHES", "RESET"}};
     memset(v, 0, sizeof *v);
     if (page >= GK_GLO_PAGES) return "";
     for (unsigned k = 0; k < 4; ++k) v->label[k] = labels[page][k];
@@ -1432,6 +1453,14 @@ const char *gk_global_view(unsigned page, struct gk_fx_view *v)
         strcpy(v->value[1], clock_src[groove_midi_setting(0, 6) & 3U]);
         strcpy(v->value[2], groove_midi_setting(0, 5) ? "ON" : "OFF");
         strcpy(v->value[3], glob.transport_in ? "ON" : "OFF");
+    } else if (page == GK_GLO_CPU) {
+        unsigned now, peak, glitches;
+        if (gk_cpu_read(&now, &peak, &glitches)) {
+            put_number(v->value[0], (int)(now + 5U) / 10); strcat(v->value[0], "%");
+            put_number(v->value[1], (int)(peak + 5U) / 10); strcat(v->value[1], "%");
+        } else { strcpy(v->value[0], "--"); strcpy(v->value[1], "--"); }
+        put_number(v->value[2], (int)(glitches > 99999U ? 99999U : glitches));
+        strcpy(v->value[3], "TURN");
     } else {
         unsigned flags = groove_settings_radio_flags(), host = groove_settings_role_value() == FM1_BLE_CENTRAL;
         strcpy(v->value[0], flags & GROOVE_RADIO_ON ? "ON" : "OFF");
@@ -1448,7 +1477,7 @@ const char *gk_global_view(unsigned page, struct gk_fx_view *v)
 void gk_global_knob(unsigned page, unsigned knob, int delta)
 {
     if (!delta || page >= GK_GLO_PAGES || knob > 3) return;
-    static const int8_t map[GK_GLO_PAGES][4] = {{-1, -1, 8, 9}, {0, 1, 2, 3}, {4, 5, 6, -1}, {-1, -1, -1, 7}, {-1, -1, -1, -1}};
+    static const int8_t map[GK_GLO_PAGES][4] = {{-1, -1, 8, 9}, {0, 1, 2, 3}, {4, 5, 6, -1}, {-1, -1, -1, 7}, {-1, -1, -1, -1}, {-1, -1, -1, -1}};
     int f = map[page][knob];
     if (page == GK_GLO_MASTER && knob == 0) {
         float m = snd.master + (float)delta * 0.01f;
@@ -1457,6 +1486,7 @@ void gk_global_knob(unsigned page, unsigned knob, int delta)
     }
     if (page == GK_GLO_MASTER && knob == 1) { gk_swing_edit(delta); return; }
     if (page == GK_GLO_MIDI_OUT && knob == 3) { thru_step(delta); return; }
+    if (page == GK_GLO_CPU) { if (knob == 3) cpu_reset(); return; }
     if (page == GK_GLO_SYNC) {
         if (knob == 0) groove_settings_clock(delta > 0 ? GROOVE_CLOCK_MIDI : GROOVE_CLOCK_INTERNAL);
         else if (knob == 1) groove_settings_midi(0, 6, delta > 0 ? 1 : -1);   /* also sets the clock to EXT */
@@ -1493,6 +1523,9 @@ void gk_global_status(unsigned page, char out[40])
         if (!bt.ready) { strcpy(out, "RADIO STARTING"); return; }
         strcpy(out, "MIDI "); strcat(out, st.pending ? "APPLYING" : st.state <= FM1_BLE_DISCONNECTING ? states[st.state] : "?");
         if (bt.audio_connected) strcat(out, bt.audio_playing ? "  AUDIO PLAYING" : "  AUDIO ON");
+    } else if (page == GK_GLO_CPU) {
+        unsigned now, peak, glitches;
+        strcpy(out, gk_cpu_read(&now, &peak, &glitches) ? "AUDIO ENGINE: SHARE OF EACH BLOCK" : "MEASURED ON THE FM-1 ONLY");
     } else if (page == GK_GLO_MIDI_IN) {
         strcpy(out, glob.map ? "LANES 1-8 ON C1..G1" : "GM: 36 BD 38 SD 42 CH 46 OH");
     } else if (page == GK_GLO_MIDI_OUT) {

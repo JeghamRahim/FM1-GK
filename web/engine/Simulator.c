@@ -179,6 +179,16 @@ int fm1_midi_send(const uint8_t *data, size_t bytes)
 }
 EXPORT("sim_midi_capture") void sim_midi_capture(unsigned enable)
 { capture_on = enable != 0; capture_read = capture_write = 0; }
+/* The browser has no audio deadline to measure: the load is what a test sets (0 blocks = none). */
+static unsigned sim_load_avg, sim_load_peak, sim_load_n;
+EXPORT("sim_cpu_load") void sim_cpu_load(unsigned average, unsigned peak, unsigned blocks)
+{ sim_load_avg = average; sim_load_peak = peak; sim_load_n = blocks; }
+unsigned fm1_audio_load(unsigned *average, unsigned *peak)
+{
+    if (average) *average = sim_load_avg;
+    if (peak) *peak = sim_load_peak;
+    return sim_load_n;
+}
 EXPORT("sim_midi_ports") void sim_midi_ports(unsigned ready, unsigned busy)
 { midi_ready = ready & 6; midi_busy = busy & 6; }
 /* Encoded result: port in bits 8..9, byte count in bits 0..7; data in sim_file. */

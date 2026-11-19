@@ -2080,7 +2080,18 @@ static __attribute__((noinline)) void gk_draw(void)
         char pn[8] = "GLO 1/5"; pn[4] = (char)('1' + pg); pn[6] = (char)('0' + GK_GLO_PAGES);
         text(234 - 6 * (unsigned)strlen(pn), 92, pn, 1, DIM, BACK);
         text(8, 114, status, 1, ACCENT, BACK);
-        if (*dev) text(8, 128, dev, 1, TEXT, BACK);
+        if (pg == GK_GLO_CPU) {
+            /* The load as a bar (green, amber past 60 %, then the deadline in red),
+             * a mark at the peak. */
+            unsigned now, peak, glitches, ok = gk_cpu_read(&now, &peak, &glitches);
+            paint_fill(8, 126, 224, 12, PANEL);
+            if (ok) {
+                unsigned w = (now > 1000U ? 1000U : now) * 224U / 1000U, pk = (peak > 1000U ? 1000U : peak) * 224U / 1000U;
+                paint_fill(8, 126, w, 12, now >= 850U ? 0xf800 : now >= 600U ? AMBER : GREEN);
+                if (pk) paint_fill(8 + pk - 1U, 124, 2, 16, TEXT);
+            }
+            paint_fill(8 + 224U * 6U / 10U, 139, 1, 3, DIM); paint_fill(8 + 224U * 85U / 100U, 139, 1, 3, DIM);
+        } else if (*dev) text(8, 128, dev, 1, TEXT, BACK);
         else if (pg == GK_GLO_MASTER) text(8, 128, "LEVEL, SWING: THIS SONG", 1, DIM, BACK);
         for (unsigned k = 0; k < 4; ++k) {
             unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
@@ -2091,6 +2102,7 @@ static __attribute__((noinline)) void gk_draw(void)
             text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
         }
         const char *hint = "OCT/GLO: PAGE   HOME: PADS";
+        if (pg == GK_GLO_CPU) hint = "K4: RESET PEAK + GLITCHES";
         if (pg == GK_GLO_BT) hint = groove_settings_role_value() == FM1_BLE_CENTRAL ? "SAVE: SCAN/CONNECT  HOME: PADS" : "K3 HOST: FIND DEVICES";
         text(8, 232, hint, 1, DIM, BACK);
         return;
