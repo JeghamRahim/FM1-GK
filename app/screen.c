@@ -1638,7 +1638,7 @@ static __attribute__((noinline)) void gk_seq_draw(void)
     } else {
         if (bass) {
             char nn[6]; gk_note_name(nn, gk_seq_pitch);
-            strcpy(k, "PITCH "); strcat(k, nn); strcat(k, "  K1 VEL  K4 LEN ");
+            strcpy(k, "PITCH "); strcat(k, nn); strcat(k, "  K1 VEL  LEN ");
             char d[4] = {(char)('0' + gk_seq_len / 10U), (char)('0' + gk_seq_len % 10U), 0, 0};
             strcat(k, gk_seq_len < 10 ? d + 1 : d);
         } else {
@@ -1649,7 +1649,7 @@ static __attribute__((noinline)) void gk_seq_draw(void)
         text(4, 218, k, 1, TEXT, BACK);
     }
     text(4, 230, gk_seq_curmode ? "K1<> K2 UP/DN EDIT +/- K3 LEN K4 NUDGE"
-                 : bass ? "PRST PITCH K2 GRID K3 BARS SEL CURSOR" : "ALGO LANE K2 GRID K3 BARS SEL CURSOR", 1, DIM, BACK);
+                 : bass ? "SELECT SCENE K4 SLOT PRST PITCH SEL CUR" : "SELECT SCENE K4 SLOT ALGO LANE SEL CUR", 1, DIM, BACK);
 }
 /* TRACKS view (HOME): the drum track and the bass track: sound, level, pan,
  * reverb send, mute. A track's light flashes when it plays. */
@@ -3052,8 +3052,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (gk_seq_page) {
             /* SEQ page: white keys = steps of the key window, OCT = window (bass roll:
              * transposes the selected note),
-             * ENV / LFO = previous / next slot, ALGORITHM = lane (or BASS), PRESETS = bass pitch,
-             * K1 velocity, K2 grid, K3 bars, K4 bass length. */
+             * SELECT = scene, K4 = slot (ENV / LFO also step it), ALGORITHM = lane (or BASS),
+             * PRESETS = bass pitch, K1 velocity, K2 grid, K3 bars. */
             unsigned sc = gk_seq_sel / GK_SLOTS, sl = gk_seq_sel % GK_SLOTS;
             const struct gk_pattern *p = gk_seq_pattern(sc, sl);
             if (!p) goto controls_done;
@@ -3127,7 +3127,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     at = bass ? gk_seq_bass_at(vw, c, gk_seq_pitch) : -1;
                 }
                 if (e[4]) {   /* K3: note length */
-                    if (bass && at >= 0) gk_seq_bass_edit(sc, sl, (unsigned)at, e[4], 0);
+                    if (bass && at >= 0) {
+                        gk_seq_bass_edit(sc, sl, (unsigned)at, e[4], 0);
+                        int v = (int)gk_seq_len + e[4];   /* new notes take the length set last */
+                        gk_seq_len = (unsigned)(v < 1 ? 1 : v > 16 ? 16 : v);
+                    }
                     else { gk_seq_msg = bass ? "NO NOTE UNDER THE CURSOR" : "DRUM HITS HAVE NO LENGTH"; gk_seq_msg_ms = now; }
                 }
                 if (e[5]) {   /* K4: nudge the note left / right; the cursor follows */
@@ -3152,12 +3156,30 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     else gk_seq_bass_toggle(sc, sl, st, gk_seq_pitch, gk_seq_len, gk_seq_vel);
                     gk_seq_cursor = (int)st;
                 }
-            if (e[0]) gk_tempo_edit(e[0]);                                  /* SELECT: tempo, everywhere */
+            /* SELECT: the scene (the same slot in it). */
+            unsigned sel_before = gk_seq_sel;
+            if (e[0]) {
+                int v = (int)sc + (e[0] > 0 ? 1 : -1);
+                v = v < 0 ? 0 : v >= GK_SCENES ? GK_SCENES - 1 : v;
+                gk_seq_sel = (unsigned)v * GK_SLOTS + sl;
+            }
+            /* K4 (not in cursor mode): the slot in the pads' order, INTRO 1 > INTRO 2 > OUTRO 1 >
+             * OUTRO 2 > VAR 1-4 > FILL 1-4. */
+            if (e[5] && !gk_seq_curmode) {
+                unsigned at = 0;
+                while (at < 11U && gk_pad_slots[at] != sl) ++at;
+                int v = (int)at + e[5];
+                v = v < 0 ? 0 : v > 11 ? 11 : v;
+                gk_seq_sel = sc * GK_SLOTS + gk_pad_slots[v];
+            }
             int slot_step = !!(pressed & BUTTON(LFO)) - !!(pressed & BUTTON(ENV));
             if (slot_step) {
                 int v = (int)gk_seq_sel + slot_step, n = GK_SCENES * GK_SLOTS;
                 gk_seq_sel = (unsigned)(v < 0 ? 0 : v >= n ? n - 1 : v);
+            }
+            if (gk_seq_sel != sel_before) {
                 gk_seq_keys = 0; gk_seq_cursor = -1;
+                goto controls_done;   /* the other knobs act on the new slot from the next turn */
             }
             if (e[1]) {
                 int v = (int)gk_seq_row + e[1];
@@ -3197,11 +3219,6 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 p = gk_seq_pattern(sc, sl);
                 if (gk_seq_keys >= gk_seq_windows(p)) gk_seq_keys = gk_seq_windows(p) - 1U;
                 gk_seq_cursor = -1;
-            }
-            if (e[5] && !gk_seq_curmode) {
-                int v = (int)gk_seq_len + e[5];
-                gk_seq_len = (unsigned)(v < 1 ? 1 : v > 16 ? 16 : v);
-                if (gk_seq_cursor >= 0 && gk_seq_row >= GK_LANES) gk_seq_bass_edit(sc, sl, (unsigned)gk_seq_cursor, e[5], 0);
             }
             if (gk_full_ms() != full_before) { gk_seq_msg = "SONG MEMORY FULL: NOT ADDED"; gk_seq_msg_ms = now; }
             goto controls_done;
