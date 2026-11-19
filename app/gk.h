@@ -106,6 +106,7 @@ void gk_status_read(struct gk_status *s);
 int gk_pad(unsigned pad);
 /* PLAY: start from the active variation, or stop. */
 int gk_play_toggle(void);
+int gk_play_slot(unsigned scene, unsigned slot);   /* PLAY on the SEQ page: start that scene and slot, or stop */
 /* LED bits for the 16 white keys (bit = pad index). */
 uint32_t gk_pad_leds(unsigned blink);
 const char *gk_slot_name(unsigned slot);

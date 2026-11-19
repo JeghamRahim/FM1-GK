@@ -1951,6 +1951,13 @@ int gk_play_toggle(void)
     if (t.running) gke_stop(); else gke_start(t.scene, t.active_var);
     return 0;
 }
+int gk_play_slot(unsigned scene, unsigned slot)
+{
+    struct gke_transport t; gke_transport_read(&t);
+    if (t.running) gke_stop();
+    else if (scene < GK_SCENES && slot < GK_SLOTS) gke_start(scene, slot);
+    return 0;
+}
 int gk_pad(unsigned pad)
 {
     if (pad >= 16) return 0;

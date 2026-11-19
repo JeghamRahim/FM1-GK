@@ -1963,12 +1963,15 @@ static __attribute__((noinline)) void gk_draw(void)
     unsigned song_rx = s.song_event && frame_time - s.song_ms < 1500U && s.song_slot < GK_SONGS;
     if (song_rx && !receiving) receiving = 2;
     unsigned ext = 0, tempo = gk_tempo_display(&ext);   /* the musical tempo, or the followed MIDI clock's */
-    /* Header: GK, scene, tempo, storage. */
-    uint32_t sig = tempo | (uint32_t)s.scene << 10 | (uint32_t)(s.q_scene != GK_NONE) << 11 |
+    /* Header: GK, scene, tempo, storage. Stopped on the SEQ page it shows the scene and
+     * slot being edited: the ones PLAY starts. */
+    unsigned h_scene = s.scene, h_slot = s.slot;
+    if (gk_seq_page && !s.playing) { h_scene = gk_seq_sel / GK_SLOTS; h_slot = gk_seq_sel % GK_SLOTS; }
+    uint32_t sig = tempo | (uint32_t)h_scene << 10 | (uint32_t)(s.q_scene != GK_NONE) << 11 |
                    (uint32_t)(s.q_scene != GK_NONE && blink) << 12 | (uint32_t)receiving << 13 |
                    (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 | (uint32_t)(receiving == 2) << 27 |
                    (uint32_t)(uint8_t)s.storage << 19;
-    sig = sig * 31U + s.slot * 7U + s.playing + ext * 0x9e3779b9U;
+    sig = sig * 31U + h_slot * 7U + s.playing + ext * 0x9e3779b9U;
     if (!(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
         cache->header_cache = sig;
         paint_fill(0, 0, 240, 29, BACK);
@@ -1986,10 +1989,10 @@ static __attribute__((noinline)) void gk_draw(void)
             /* "GK SC 1 / VAR 1": the scene (blinking to a queued one) and the playing slot. */
             text(8, 8, "GK", 2, AMBER, BACK);
             unsigned queued = s.q_scene != GK_NONE && blink;
-            char sc[5] = {'S', 'C', ' ', (char)('1' + (queued ? s.q_scene : s.scene)), 0};
+            char sc[5] = {'S', 'C', ' ', (char)('1' + (queued ? s.q_scene : h_scene)), 0};
             text(42, 8, sc, 2, queued ? ACCENT : TEXT, BACK);
             text(92, 8, "/", 2, DIM, BACK);
-            text(106, 8, gk_slot_name(s.slot), 2, s.playing ? AMBER : TEXT, BACK);
+            text(106, 8, gk_slot_name(h_slot), 2, s.playing ? AMBER : TEXT, BACK);
         }
         number(196, 8, (int)tempo, 3, 2, TEXT, BACK);
         text(196, 0, s.storage < 0 ? "NO SAV" : s.storage ? "SAVING" : ext ? "EXT   " : "BPM   ", 1, s.storage < 0 ? AMBER : ext ? ACCENT : DIM, BACK);
@@ -3047,7 +3050,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
             goto controls_done;
         }
-        if ((pressed & BUTTON(PLAY)) && gk_play_toggle() < 0) { retry_reset = 1; return 0; }
+        /* PLAY: on the SEQ page it starts the scene and slot being edited. */
+        if ((pressed & BUTTON(PLAY)) &&
+            (gk_seq_page ? gk_play_slot(gk_seq_sel / GK_SLOTS, gk_seq_sel % GK_SLOTS) : gk_play_toggle()) < 0) { retry_reset = 1; return 0; }
         const int16_t *e = controls->encoders;
         if (gk_seq_page) {
             /* SEQ page: white keys = steps of the key window, OCT = window (bass roll:
