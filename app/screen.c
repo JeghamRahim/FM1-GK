@@ -185,15 +185,16 @@ static unsigned gk_seq_curmode;
 static int gk_seq_cursor_last = -1;   /* where the cursor was when cursor mode was left */   /* SEL: a cursor on the grid (K1 steps, K2 rows, EDIT add/delete, K3 length, K4 nudge) */
 static uint32_t gk_seq_msg_ms;
 static const char *gk_seq_msg;
+static struct gk_view gk_v;   /* the SEQ page's slot on its grid (gk_seq_view) */
 static unsigned gk_seq_window(const struct gk_pattern *p)   /* steps under the 16 white keys */
 {
     return p && p->grid ? 12U : 16U;
 }
-/* The bass note sounding at `step` if it has this pitch: its start step, or -1. */
-static int gk_seq_bass_at(const struct gk_pattern *p, unsigned step, unsigned pitch)
+/* The bass note sounding at `step` if it has this pitch (on the grid): its start step, or -1. */
+static int gk_seq_bass_at(const struct gk_view *v, unsigned step, unsigned pitch)
 {
-    for (int s = (int)step; s >= 0; --s)
-        if (p->note[s]) return p->note[s] == pitch && step - (unsigned)s <= (unsigned)(p->bflag[s] >> 2) ? s : -1;
+    for (int s = (int)step; s >= 0 && s < (int)v->len; --s)
+        if (v->note[s]) return v->note[s] == pitch && step - (unsigned)s < v->blen[s] ? s : -1;
     return -1;
 }
 static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the pattern */
@@ -1344,8 +1345,9 @@ static void leds(const struct groove_view *v, unsigned visible)
         if (p) {
             unsigned w = gk_seq_window(p), first = gk_seq_keys * w, len = p->bars * gk_grid_steps(p->grid);
             int play = gk_seq_play_step(sc, sl);
+            gk_seq_view(sc, sl, &gk_v);
             for (unsigned i = 0; i < w && first + i < len; ++i) {
-                unsigned st = first + i, on = gk_seq_row < GK_LANES ? (p->drum[st] >> gk_seq_row) & 1U : p->note[st] == gk_seq_pitch;
+                unsigned st = first + i, on = gk_seq_row < GK_LANES ? (gk_v.drum[st] >> gk_seq_row) & 1U : gk_v.note[st] == gk_seq_pitch;
                 if ((int)st == play) on ^= 1U;
                 if (on) bits |= 1U << white_keys[i];
             }
@@ -1544,12 +1546,14 @@ static __attribute__((noinline)) void gk_seq_draw(void)
     if (sig == cache->hint_cache) return;
     cache->hint_cache = sig;
     paint_fill(0, 82, 240, 158, BACK);
-    static const char *const grids[3] = {"1/16", "1/16T", "1/8T"};
+    gk_seq_view(sc, sl, &gk_v);
+    const struct gk_view *v = &gk_v;
+    static const char *const grids[GK_GRIDS] = {"1/16", "1/16T", "1/8T", "ALLTRIPLETS"};
     char line[40] = "SEQ SC1 ";
     line[6] = (char)('1' + sc);
     strcat(line, gk_slot_name(sl));
     text(4, 84, line, 1, TEXT, BACK);
-    char right[24]; strcpy(right, grids[p->grid < 3 ? p->grid : 0]);
+    char right[24]; strcpy(right, grids[p->grid < GK_GRIDS ? p->grid : 0]);
     strcat(right, "  BAR 1/1"); size_t rn = strlen(right);
     right[rn - 3] = (char)('1' + bar); right[rn - 1] = (char)('0' + p->bars);
     text(236 - 6U * (unsigned)strlen(right), 84, right, 1, ACCENT, BACK);
@@ -1569,17 +1573,16 @@ static __attribute__((noinline)) void gk_seq_draw(void)
             uint16_t ink = black ? 0x0861 : PANEL;
             if (sel) ink = 0x3186;
             if (!bass) {
-                if ((p->drum[st] >> r) & 1U) {
-                    unsigned v = p->dvel[st] ? p->dvel[st] : 100U;
-                    ink = sel ? ACCENT : v >= 110U ? AMBER : v < 70U ? DIM : TEXT;
+                if ((v->drum[st] >> r) & 1U) {
+                    unsigned dv = v->dvel[st] ? v->dvel[st] : 100U;
+                    ink = sel ? ACCENT : dv >= 110U ? AMBER : dv < 70U ? DIM : TEXT;
                 }
             } else {
                 /* A note covers its start step and its length. */
                 for (unsigned b = 0; b <= c + bar_first && b < len; ++b) {
                     unsigned at = c + bar_first - b;
-                    if (p->note[at]) {
-                        unsigned n = (p->bflag[at] >> 2) + 1U;
-                        if (p->note[at] == value && b < n) ink = b ? (sel ? 0x0410 : DIM) : (sel ? ACCENT : TEXT);
+                    if (v->note[at]) {
+                        if (v->note[at] == value && b < v->blen[at]) ink = b ? (sel ? 0x0410 : DIM) : (sel ? ACCENT : TEXT);
                         break;
                     }
                 }
@@ -1590,6 +1593,18 @@ static __attribute__((noinline)) void gk_seq_draw(void)
                 paint_fill(x, y, cw - 1U, 1, AMBER); paint_fill(x, y + rh - 2U, cw - 1U, 1, AMBER);
                 paint_fill(x, y, 1, rh - 1U, AMBER); paint_fill(x + cw - 2U, y, 1, rh - 1U, AMBER);
             }
+        }
+        /* Notes off this grid (other grids' notes): thin marks where they play,
+         * green, the bass ones as long as they last. */
+        unsigned bw = cw * spb, t0 = bar * GK_TICKS_BAR;
+        for (unsigned k = 0; k < v->off; ++k) {
+            unsigned t = v->offs[k].tick, on = bass ? v->offs[k].note == value : (v->offs[k].drum >> r) & 1U;
+            unsigned span = bass ? v->offs[k].blen : 1U;
+            if (!on || t + span <= t0 || t >= t0 + GK_TICKS_BAR) continue;
+            unsigned a = t > t0 ? t - t0 : 0, z = t + span - t0 > GK_TICKS_BAR ? GK_TICKS_BAR : t + span - t0;
+            unsigned xa = x0 + a * bw / GK_TICKS_BAR, xz = x0 + z * bw / GK_TICKS_BAR, mw = bw / 24U > 2U ? bw / 24U - 1U : 2U;
+            if (!bass || xz < xa + mw) xz = xa + mw;
+            paint_fill(xa, y + 2U, xz - xa, rh - 5U, t >= t0 ? GREEN : 0x0320);
         }
     }
     unsigned bottom = y0 + rows * rh;
@@ -1929,7 +1944,6 @@ static __attribute__((noinline)) void gk_draw(void)
             line[11] = (char)('1' + (s.rx_scene & 1U));
             memcpy(line + 13, gk_slot_name(s.rx_slot), strlen(gk_slot_name(s.rx_slot)) + 1);
             text(8, 11, line, 1, GREEN, BACK);
-            if (s.rx_quantized) text(8, 20, "TRIPLETS MOVED TO 1/16", 1, DIM, BACK);
         } else {
             /* "GK SC 1 / VAR 1": the scene (blinking to a queued one) and the playing slot. */
             text(8, 8, "GK", 2, AMBER, BACK);
@@ -2948,6 +2962,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             if (!p) goto controls_done;
             unsigned w = gk_seq_window(p), len = p->bars * gk_grid_steps(p->grid);
             unsigned bass = gk_seq_row >= GK_LANES;
+            uint32_t full_before = gk_full_ms();
+            gk_seq_view(sc, sl, &gk_v);
+            const struct gk_view *vw = &gk_v;
             if (pressed & BUTTON(SCL)) {
                 /* SEL: cursor mode on (on the first note: earliest step, top row) or off. */
                 if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
@@ -2960,11 +2977,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     gk_seq_cursor = 0;
                     if (!bass) gk_seq_row = 0;
                     for (unsigned st = 0; st < len; ++st) {
-                        if (!bass && p->drum[st]) {
-                            unsigned l = 0; while (!((p->drum[st] >> l) & 1U)) ++l;
+                        if (!bass && vw->drum[st]) {
+                            unsigned l = 0; while (!((vw->drum[st] >> l) & 1U)) ++l;
                             gk_seq_row = l; gk_seq_cursor = (int)st; break;
                         }
-                        if (bass && p->note[st]) { gk_seq_pitch = p->note[st]; gk_seq_cursor = (int)st; break; }
+                        if (bass && vw->note[st]) { gk_seq_pitch = vw->note[st]; gk_seq_cursor = (int)st; break; }
                     }
                     gk_seq_keys = (unsigned)gk_seq_cursor / w;
                 }
@@ -2973,7 +2990,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* Bass roll with a note selected (under the cursor, or the last one entered):
              * OCT +/- transposes it a semitone, and the selection follows it. */
             int sel_note = paging && bass && gk_seq_cursor >= 0 && gk_seq_cursor < (int)len
-                         ? gk_seq_bass_at(p, (unsigned)gk_seq_cursor, gk_seq_pitch) : -1;
+                         ? gk_seq_bass_at(vw, (unsigned)gk_seq_cursor, gk_seq_pitch) : -1;
             if (sel_note >= 0) {
                 unsigned n = gk_seq_bass_transpose(sc, sl, (unsigned)sel_note, paging);
                 if (n) gk_seq_pitch = n;
@@ -3004,12 +3021,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     }
                 }
                 unsigned c = (unsigned)gk_seq_cursor;
-                int at = bass ? gk_seq_bass_at(p, c, gk_seq_pitch) : -1;
+                int at = bass ? gk_seq_bass_at(vw, c, gk_seq_pitch) : -1;
                 if (pressed & BUTTON(EDIT)) {   /* EDIT: add a note here, or delete the one here */
                     if (!bass) gk_seq_drum_toggle(sc, sl, gk_seq_row, c, gk_seq_vel);
                     else if (at >= 0) gk_seq_bass_toggle(sc, sl, (unsigned)at, gk_seq_pitch, 1, 0);
                     else gk_seq_bass_toggle(sc, sl, c, gk_seq_pitch, gk_seq_len, gk_seq_vel);
-                    at = bass ? gk_seq_bass_at(p, c, gk_seq_pitch) : -1;
+                    gk_seq_view(sc, sl, &gk_v);
+                    at = bass ? gk_seq_bass_at(vw, c, gk_seq_pitch) : -1;
                 }
                 if (e[4]) {   /* K3: note length */
                     if (bass && at >= 0) gk_seq_bass_edit(sc, sl, (unsigned)at, e[4], 0);
@@ -3025,7 +3043,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                         if (bass) at = to;
                         moved = 1;
                     }
-                    if (!moved) { gk_seq_msg = (bass ? at < 0 : !((p->drum[c] >> gk_seq_row) & 1U)) ? "NO NOTE UNDER THE CURSOR" : "CAN'T MOVE THERE"; gk_seq_msg_ms = now; }
+                    if (!moved) { gk_seq_msg = (bass ? at < 0 : !((vw->drum[c] >> gk_seq_row) & 1U)) ? "NO NOTE UNDER THE CURSOR" : "CAN'T MOVE THERE"; gk_seq_msg_ms = now; }
                     gk_seq_keys = (unsigned)gk_seq_cursor / w;
                 }
             }
@@ -3062,11 +3080,18 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 }
             }
             if (e[3] && !gk_seq_curmode) {
+                /* The grid changes the steps, not the notes: the cursor keeps its time. */
                 int g = (int)p->grid + (e[3] > 0 ? 1 : -1);
-                if (g >= 0 && g <= 2 && gk_seq_grid(sc, sl, (unsigned)g) < 0) {
-                    gk_seq_msg = g == 1 ? "1/16T NEEDS 1 OR 2 BARS" : "1/8T NEEDS 1, 2 OR 4 BARS"; gk_seq_msg_ms = now;
+                unsigned from = gk_grid_steps(p->grid);
+                if (g >= 0 && g < GK_GRIDS && gk_seq_grid(sc, sl, (unsigned)g) == 0) {
+                    p = gk_seq_pattern(sc, sl);
+                    unsigned to = gk_grid_steps(p->grid), nw = gk_seq_window(p);
+                    if (gk_seq_cursor >= 0) gk_seq_cursor = (int)((unsigned)gk_seq_cursor * to / from);
+                    if (gk_seq_cursor_last >= 0) gk_seq_cursor_last = (int)((unsigned)gk_seq_cursor_last * to / from);
+                    gk_seq_keys = gk_seq_cursor >= 0 ? (unsigned)gk_seq_cursor / nw : gk_seq_keys * w * to / from / nw;
+                    if (gk_seq_keys >= gk_seq_windows(p)) gk_seq_keys = gk_seq_windows(p) - 1U;
+                    if (p->grid == GK_GRID_ALLT) { gk_seq_msg = "ALLTRIPLETS: ALL NOTES PLAY AS 1/16T"; gk_seq_msg_ms = now; }
                 }
-                gk_seq_keys = 0; gk_seq_cursor = -1;
             }
             if (e[4] && !gk_seq_curmode) {
                 int b = (int)p->bars + (e[4] > 0 ? 1 : -1);
@@ -3081,6 +3106,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 gk_seq_len = (unsigned)(v < 1 ? 1 : v > 16 ? 16 : v);
                 if (gk_seq_cursor >= 0 && gk_seq_row >= GK_LANES) gk_seq_bass_edit(sc, sl, (unsigned)gk_seq_cursor, e[5], 0);
             }
+            if (gk_full_ms() != full_before) { gk_seq_msg = "SONG MEMORY FULL: NOT ADDED"; gk_seq_msg_ms = now; }
             goto controls_done;
         }
         {

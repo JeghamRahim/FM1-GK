@@ -18,7 +18,8 @@
 #include <stdint.h>
 
 enum {
-    GK_SCENES = 2, GK_SLOTS = 12, GK_STEPS = 64, GK_LANES = 8,
+    GK_SCENES = 2, GK_SLOTS = 12, GK_LANES = 8,
+    GK_TICKS_BAR = 48, GK_CELLS_BAR = 32, GK_STEPS = 4 * GK_CELLS_BAR,  /* cells: every 1/16 and 1/16T position */
     GK_BASS_TRACK = 0, GK_DRUM_TRACK = 7,
     GK_NONE = 255
 };
@@ -27,16 +28,39 @@ enum { GK_I1, GK_I2, GK_V1, GK_V2, GK_V3, GK_V4, GK_F1, GK_F2, GK_F3, GK_F4, GK_
 /* The 16 pads, in white-key order (4 rows of 4), as in the web app. */
 enum { GK_PAD_MUTE_BASS = 12, GK_PAD_MUTE_DRUMS = 13, GK_PAD_SCENE1 = 14, GK_PAD_SCENE2 = 15 };
 
-/* One slot's pattern. Steps run at the pattern's grid (16, 24 or 12 per bar).
- * drum: lane bits; dvel: one velocity per step (0 = 100).
- * bflag: bit0 accent, bit1 slide, bits 2..7 length-1 in steps. */
+/* One slot's pattern, 1-4 bars. Timing is kept in ticks, 48 per bar; a note
+ * can start on any 1/16 or 1/16T position (1/8T is part of 1/16T), so
+ * straight and triplet notes live together. Those positions are the
+ * pattern's cells, 32 per bar (8 per beat: ticks 0 2 3 4 6 8 9 10 of 12).
+ * The grid is only how the SEQ page edits it (the steps under the keys and
+ * the cursor); changing it moves nothing. GK_GRID_ALLT is the other way:
+ * every note plays (and shows) on the nearest 1/16T position, as if the
+ * whole pattern were converted; back on another grid they return.
+ * drum: lane bits; dvel: velocity (0 = 100); bflag: bit0 accent, bit1 slide;
+ * blen: bass note length in ticks. */
+enum { GK_GRID_16, GK_GRID_16T, GK_GRID_8T, GK_GRID_ALLT, GK_GRIDS };
 struct gk_pattern {
-    uint8_t bars, grid;                 /* grid 0 1/16, 1 1/16T, 2 1/8T */
+    uint8_t bars, grid;
     uint8_t drum[GK_STEPS], dvel[GK_STEPS];
-    uint8_t note[GK_STEPS], bvel[GK_STEPS], bflag[GK_STEPS];
+    uint8_t note[GK_STEPS], bvel[GK_STEPS], bflag[GK_STEPS], blen[GK_STEPS];
 };
-unsigned gk_grid_steps(unsigned grid);               /* steps per bar */
-unsigned gk_grid_valid(unsigned grid, unsigned bars); /* the FM1 can play it */
+unsigned gk_cell_tick(unsigned cell);                /* tick in the pattern */
+int gk_tick_cell(unsigned tick);                     /* its cell, or -1 */
+unsigned gk_play_tick(const struct gk_pattern *p, unsigned cell);  /* where it sounds (AllTriplets: snapped) */
+unsigned gk_grid_steps(unsigned grid);               /* steps per bar of the edit grid */
+unsigned gk_grid_valid(unsigned grid, unsigned bars);
+unsigned gk_step_tick(unsigned grid, unsigned step); /* tick of an edit step */
+/* The SEQ page's view of a pattern on its edit grid: the notes on the grid
+ * as steps, and the others (off the grid) by tick. */
+enum { GK_VIEW_STEPS = 4 * 24 };
+struct gk_view {
+    uint8_t bars, grid, spb; uint8_t len;   /* steps per bar, steps */
+    uint8_t drum[GK_VIEW_STEPS], dvel[GK_VIEW_STEPS], note[GK_VIEW_STEPS], bvel[GK_VIEW_STEPS];
+    uint8_t blen[GK_VIEW_STEPS];            /* note length in steps (rounded, at least 1) */
+    uint8_t off;                            /* off-grid cells: */
+    struct { uint8_t tick, drum, dvel, note, blen; } offs[GK_STEPS];  /* tick in the pattern, length in ticks */
+};
+void gk_seq_view(unsigned scene, unsigned slot, struct gk_view *v);
 /* SEQ page: read and edit any slot (scene, slot). Edits are saved and heard at once. */
 const struct gk_pattern *gk_seq_pattern(unsigned scene, unsigned slot);
 int gk_seq_play_step(unsigned scene, unsigned slot);  /* step playing in it, or -1 */
@@ -48,9 +72,12 @@ void gk_seq_bass_edit(unsigned scene, unsigned slot, unsigned step, int length_d
 int gk_seq_drum_move(unsigned scene, unsigned slot, unsigned lane, unsigned step, int dir);  /* new step or -1 */
 int gk_seq_bass_move(unsigned scene, unsigned slot, unsigned step, int dir);
 unsigned gk_seq_bass_transpose(unsigned scene, unsigned slot, unsigned step, int semitones);  /* new note, 0 none */
-int gk_seq_grid(unsigned scene, unsigned slot, unsigned grid);  /* 0, or -1 if those bars can't use it */
+int gk_seq_grid(unsigned scene, unsigned slot, unsigned grid);  /* 0, or -1 */
 int gk_seq_bars(unsigned scene, unsigned slot, unsigned bars);  /* 0, or -1 */
-/* Musical tempo and swing (triplet patterns run the engine faster, swing off). */
+/* fm1_millis() of the last edit or received pattern refused because the song
+ * would no longer fit its Flash image (0 = never). */
+uint32_t gk_full_ms(void);
+/* Musical tempo and swing (swing bends the 1/16 offbeats only). */
 unsigned gk_tempo(void);
 void gk_tempo_edit(int delta);
 unsigned gk_swing(void);
@@ -64,7 +91,6 @@ struct gk_status {
     uint8_t rx_scene, rx_slot;      /* last received pattern, GK_NONE if none */
     uint32_t rx_ms;                 /* fm1_millis() of the last reception */
     int8_t storage;                 /* 0 ok, 1 saving pending, <0 unavailable */
-    uint8_t rx_quantized;           /* last reception had triplets moved to sixteenths */
     uint8_t bass, kit;              /* GK sound choices, GK_NONE = the project's own */
     uint32_t sound_ms;              /* fm1_millis() of the last sound change */
     uint8_t song_event, song_slot;  /* song saved (1) / loaded (2) over SysEx, and the slot */

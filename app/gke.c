@@ -1105,35 +1105,55 @@ static AC void fx_render(float *outL, float *outR)
 
 /* ------------------------------------------------------------ sequencer
  * scheduleStep / barEnd / tick of the web app, sample-accurate. */
-static struct { uint8_t valid, scene, slot, step; float in; } pend;   /* a swung step waits */
+static struct { uint8_t valid, scene, slot, step; float in; } pend;   /* a swung tick waits */
 static float boff_in = -1;                                          /* scheduled synthOff */
 GI unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
-GI unsigned spb_of(const struct gk_pattern *p) { return p->grid == 1 ? 24U : p->grid == 2 ? 12U : 16U; }
-GI unsigned len_of(const struct gk_pattern *p) { unsigned b = p->bars >= 1 && p->bars <= 4 ? p->bars : 1U; return b * spb_of(p); }
-GI float sd_of(const struct gk_pattern *p) { return FS * 240.0f / maxf(eff_bpm(), 20.0f) / (float)spb_of(p); }
+/* The engine steps in ticks, 48 per bar; notes sit on cells (see gk.h). */
+static AD const int8_t tick_cells[12] = {0, -1, 1, 2, 3, -1, 4, -1, 5, 6, 7, -1};
+GI int cell_of(unsigned t) { int k = tick_cells[t % 12U]; return k < 0 ? -1 : (int)(t / 12U * 8U) + k; }
+GI unsigned len_of(const struct gk_pattern *p) { unsigned b = p->bars >= 1 && p->bars <= 4 ? p->bars : 1U; return b * GK_TICKS_BAR; }
+GI float sd_of(void) { return FS * 240.0f / maxf(eff_bpm(), 20.0f) / (float)GK_TICKS_BAR; }
+/* The cells that play on tick t: its own, and on AllTriplets the straight 16th before it. */
+GI int play_cell(const struct gk_pattern *p, unsigned t, unsigned which)
+{
+    if (p->grid != GK_GRID_ALLT) return which ? -1 : cell_of(t);
+    if (t & 1U) return -1;
+    return which ? (t % 6U == 4U ? cell_of(t - 1U) : -1) : cell_of(t);
+}
+GI int note_on_tick(const struct gk_pattern *p, unsigned t)
+{
+    for (unsigned w = 0; w < 2; ++w) { int c = play_cell(p, t, w); if (c >= 0 && p->note[c]) return c; }
+    return -1;
+}
 GI const struct gk_pattern *pat(unsigned sc, unsigned sl) { return pats && sc < GK_SCENES && sl < GK_SLOTS ? &pats[sc][sl] : NULL; }
-static AC void schedule_step(unsigned sc, unsigned sl, unsigned i)
+static AC void schedule_step(unsigned sc, unsigned sl, unsigned t)
 {
     const struct gk_pattern *p = pat(sc, sl);
     if (!p) return;
     unsigned len = len_of(p);
-    float sd = sd_of(p);
-    if (!tp.mute_d && p->drum[i]) {
-        float vel = vel_of(p->dvel[i] ? p->dvel[i] : 100U);
-        unsigned v = p->dvel[i] ? p->dvel[i] : 100U;
-        for (unsigned l = 0; l < GK_LANES; ++l) if ((p->drum[i] >> l) & 1U) { drum_trigger(l, vel, -1); out_drum(l, v); }
+    float sd = sd_of();
+    for (unsigned w = 0; w < 2 && !tp.mute_d; ++w) {
+        int c = play_cell(p, t, w);
+        if (c < 0 || !p->drum[c]) continue;
+        unsigned v = p->dvel[c] ? p->dvel[c] : 100U;
+        float vel = vel_of(v);
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((p->drum[c] >> l) & 1U) { drum_trigger(l, vel, -1); out_drum(l, v); }
     }
     unsigned synth = live.synth.type != GKE_GTR;
     if (tp.mute_b) { if (bass_slide && synth) bass_off(); bass_slide = 0; bass_tail = 0; return; }
-    if (p->note[i]) {
-        unsigned flags = p->bflag[i], ln = (flags >> 2) + 1U, ni = i + ln, slide = (flags >> 1) & 1U;
-        unsigned nx = ni < len && p->note[ni];
+    int c = note_on_tick(p, t);
+    if (c >= 0) {
+        unsigned flags = p->bflag[c], ln = p->blen[c] ? p->blen[c] : 1U, slide = (flags >> 1) & 1U;
+        unsigned nx = t + ln < len && note_on_tick(p, t + ln) >= 0;
         slide = slide && nx;
-        unsigned v = p->bvel[i] ? p->bvel[i] : (flags & 1U) ? 127U : 95U;
-        float dur = slide ? sd * ((float)ln + 0.05f) : sd * ((float)ln - 1.0f + live.gate);
-        if (synth) { bass_on(p->note[i], vel_of(v), bass_slide); boff_in = slide ? -1.0f : dur; }
-        else { bass_on(p->note[i], vel_of(v), 0); boff_in = slide ? dur + sd * 0.6f : dur; }
-        out_bass_on(p->note[i], v, synth && bass_slide);
+        /* The gate shortens the note's last step: a 1/16 (3 ticks) or a 1/16T (2). */
+        unsigned u = t % 3U == 0 ? 3U : 2U;
+        if (u > ln) u = ln;
+        unsigned v = p->bvel[c] ? p->bvel[c] : (flags & 1U) ? 127U : 95U;
+        float dur = slide ? sd * ((float)ln + 0.05f * (float)u) : sd * ((float)(ln - u) + live.gate * (float)u);
+        if (synth) { bass_on(p->note[c], vel_of(v), bass_slide); boff_in = slide ? -1.0f : dur; }
+        else { bass_on(p->note[c], vel_of(v), 0); boff_in = slide ? dur + sd * (float)u * 0.6f : dur; }
+        out_bass_on(p->note[c], v, synth && bass_slide);
         bass_slide = (uint8_t)slide; bass_tail = (uint8_t)(ln - 1U);
     } else if (bass_tail > 0) --bass_tail;
     else { if (bass_slide && synth) bass_off(); bass_slide = 0; }
@@ -1155,14 +1175,15 @@ static AC void step_boundary(void)
     if (!p) { tp.running = 0; return; }
     unsigned i = tp.step, len = len_of(p);
     if (i >= len) i = 0;
-    float sd = sd_of(p), sw = (i & 1U) && spb_of(p) == 16 ? live.swing * sd * 0.66f : 0;
+    /* Swing delays the straight offbeat 16ths only (AllTriplets has none). */
+    float sd = sd_of(), sw = i % 6U == 3U && p->grid != GK_GRID_ALLT ? live.swing * 3.0f * sd * 0.66f : 0;
     if (sw > 0) { pend.valid = 1; pend.scene = tp.scene; pend.slot = tp.slot; pend.step = (uint8_t)i; pend.in = sw; }
     else schedule_step(tp.scene, tp.slot, i);
     next_in += sd;
     if (++i >= len) { i = 0; bar_end(); }
     tp.step = (uint8_t)i;
     const struct gk_pattern *q = pat(tp.scene, tp.slot);
-    tp.length = (uint8_t)(q ? len_of(q) : 16U);
+    tp.length = (uint8_t)(q ? len_of(q) : GK_TICKS_BAR);
 }
 
 /* ----------------------------------------------------------------- MIDI
@@ -1216,7 +1237,7 @@ static AC void tp_start(unsigned slot, float first_in)
     bass_slide = bass_tail = 0; pend.valid = 0;
     next_in = first_in;
     const struct gk_pattern *p = pat(tp.scene, slot);
-    tp.length = (uint8_t)(p ? len_of(p) : 16U);
+    tp.length = (uint8_t)(p ? len_of(p) : GK_TICKS_BAR);
     tp.running = 1; start_out = 1; pulse_acc = 0;
 }
 static AC void tp_stop(void)
@@ -1226,11 +1247,7 @@ static AC void tp_stop(void)
     if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
     bass_off(); stop_out = 1;
 }
-GI unsigned pulses_per_step(void)
-{
-    const struct gk_pattern *p = pat(tp.scene, tp.slot);
-    return p ? 96U / spb_of(p) : 6U;   /* 24 per beat: 1/16 6, 1/16T 4, 1/8T 8 */
-}
+GI unsigned pulses_per_step(void) { return 96U / GK_TICKS_BAR; }   /* 24 per beat: 2 per tick */
 static AC void clock_event(unsigned st)
 {
     uint32_t now = blocks * FM1_BLOCK_FRAMES;
@@ -1402,7 +1419,7 @@ void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS])
     pats = patterns;
     struct gke_sound s; gke_defaults(&s);
     tp.running = 0; tp.scene = 0; tp.slot = tp.active_var = GK_V1;
-    tp.q_var = tp.q_fill = tp.q_outro = tp.q_scene = GK_NONE; tp.length = 16;
+    tp.q_var = tp.q_fill = tp.q_outro = tp.q_scene = GK_NONE; tp.length = GK_TICKS_BAR;
     gke_publish(&s);
 }
 void gke_publish(const struct gke_sound *s)

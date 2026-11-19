@@ -14,7 +14,7 @@
 #endif
 
 /* ------------------------------------------------------------------ data */
-enum { GK_PATTERN_BYTES = 2 + 5 * GK_STEPS };
+enum { GK_PATTERN_BYTES = 2 + 6 * GK_STEPS };
 _Static_assert(sizeof(struct gk_pattern) == GK_PATTERN_BYTES, "gk pattern layout");
 static struct gk_pattern store[GK_SCENES][GK_SLOTS];
 
@@ -25,26 +25,34 @@ static const char *const slot_names[GK_SLOTS + 1] = {
 static const uint8_t pad_slot[12] = {GK_I1, GK_I2, GK_O1, GK_O2, GK_V1, GK_V2, GK_V3, GK_V4,
                                      GK_F1, GK_F2, GK_F3, GK_F4};
 static uint8_t active;
-static uint8_t rx_scene = GK_NONE, rx_slot = GK_NONE, rx_quantized;
+static uint8_t rx_scene = GK_NONE, rx_slot = GK_NONE;
 static uint32_t rx_ms;
 
 static unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
 static unsigned is_intro(unsigned s) { return s <= GK_I2; }
 static unsigned is_outro(unsigned s) { return s == GK_O1 || s == GK_O2; }
-/* Steps per bar of each grid: 1/16, 1/16T, 1/8T. */
-static const uint8_t grid_steps[3] = {16, 24, 12};
-unsigned gk_grid_steps(unsigned grid) { return grid < 3 ? grid_steps[grid] : 16U; }
-/* The GK engine plays every grid natively; a pattern holds at most 64 steps
- * (1/16: 1-4 bars, 1/16T: 1-2 bars, 1/8T: 1-4 bars). */
-unsigned gk_grid_valid(unsigned grid, unsigned bars)
+/* Steps per bar of each edit grid: 1/16, 1/16T, 1/8T, AllTriplets (1/16T). */
+static const uint8_t grid_steps[GK_GRIDS] = {16, 24, 12, 24};
+unsigned gk_grid_steps(unsigned grid) { return grid < GK_GRIDS ? grid_steps[grid] : 16U; }
+/* Every grid plays 1-4 bars. */
+unsigned gk_grid_valid(unsigned grid, unsigned bars) { return bars >= 1 && bars <= 4 && grid < GK_GRIDS; }
+unsigned gk_step_tick(unsigned grid, unsigned step) { return step * GK_TICKS_BAR / gk_grid_steps(grid); }
+/* Cells: 8 per beat at these ticks (of 12). */
+static const uint8_t cell_ticks[8] = {0, 2, 3, 4, 6, 8, 9, 10};
+static const int8_t tick_cells[12] = {0, -1, 1, 2, 3, -1, 4, -1, 5, 6, 7, -1};
+unsigned gk_cell_tick(unsigned c) { return c / 8U * 12U + cell_ticks[c % 8U]; }
+int gk_tick_cell(unsigned t) { int k = tick_cells[t % 12U]; return k < 0 || t >= GK_STEPS / 8U * 12U ? -1 : (int)(t / 12U * 8U) + k; }
+/* AllTriplets: the straight offbeat 16ths (ticks 3, 9 of a beat) play on the next 1/16T. */
+unsigned gk_play_tick(const struct gk_pattern *p, unsigned c)
 {
-    return bars >= 1 && bars <= 4 && grid < 3 && bars * grid_steps[grid] <= GK_STEPS;
+    unsigned t = gk_cell_tick(c);
+    return p->grid == GK_GRID_ALLT && (t & 1U) ? t + 1U : t;
 }
-static unsigned steps_of(const struct gk_pattern *p)
-{
-    unsigned bars = p->bars ? p->bars : 1U;
-    return bars * (gk_grid_valid(p->grid, bars) ? grid_steps[p->grid] : 16U);
-}
+static unsigned bars_of(const struct gk_pattern *p) { return p->bars >= 1 && p->bars <= 4 ? p->bars : 1U; }
+static unsigned cells_of(const struct gk_pattern *p) { return bars_of(p) * GK_CELLS_BAR; }
+/* Edit steps in the pattern (its grid). */
+static unsigned steps_of(const struct gk_pattern *p) { return bars_of(p) * gk_grid_steps(p->grid); }
+static unsigned unit_of(const struct gk_pattern *p) { return GK_TICKS_BAR / gk_grid_steps(p->grid); }   /* ticks per step */
 const char *gk_slot_name(unsigned s) { return s <= GK_SILENT ? slot_names[s] : ""; }
 static unsigned pattern_empty(const struct gk_pattern *p)
 {
@@ -83,131 +91,203 @@ void gk_swing_edit(int delta)
     sound_publish(); mark_dirty(fm1_millis());
 }
 
-/* ------------------------------------------------------------ SEQ edits */
+/* ------------------------------------------------------------ SEQ edits
+ * The SEQ page works in steps of the pattern's grid; each step is a cell.
+ * On AllTriplets a step also holds the straight 16th just before it (it
+ * plays there), so a step reads and edits both cells. */
 static void mark_dirty(uint32_t now);
+static unsigned song_fits(void);
 const struct gk_pattern *gk_seq_pattern(unsigned sc, unsigned sl) { return pattern_of(sc, sl); }
-/* After an edit: the engine reads the store itself. */
-static void edited(unsigned sc, unsigned sl) { (void)sc; (void)sl; mark_dirty(fm1_millis()); }
+static struct gk_pattern undo;          /* the pattern before the edit in progress */
+static uint32_t full_ms;                /* fm1_millis() of the last edit refused: the song is full */
+static struct gk_pattern *edit_begin(unsigned sc, unsigned sl)
+{
+    if (sc >= GK_SCENES || sl >= GK_SLOTS) return NULL;
+    undo = store[sc][sl];
+    return &store[sc][sl];
+}
+/* After an edit: the engine reads the store itself. A song that no longer
+ * fits its Flash image takes the edit back (-1). */
+static int edited(unsigned sc, unsigned sl)
+{
+    if (!song_fits()) { store[sc][sl] = undo; full_ms = fm1_millis(); if (!full_ms) full_ms = 1; return -1; }
+    mark_dirty(fm1_millis());
+    return 0;
+}
+uint32_t gk_full_ms(void) { return full_ms; }
+static void cell_clear(struct gk_pattern *p, unsigned c) { p->drum[c] = p->dvel[c] = p->note[c] = p->bvel[c] = p->bflag[c] = p->blen[c] = 0; }
+/* The step's own cell, and on AllTriplets the 16th that plays on it (or -1). */
+static int step_cell(const struct gk_pattern *p, unsigned step)
+{
+    if (step >= steps_of(p)) return -1;
+    return gk_tick_cell(gk_step_tick(p->grid, step));
+}
+static int step_also(const struct gk_pattern *p, unsigned step)
+{
+    if (p->grid != GK_GRID_ALLT || step >= steps_of(p)) return -1;
+    unsigned t = gk_step_tick(p->grid, step);
+    return t % 6U == 4U ? gk_tick_cell(t - 1U) : -1;
+}
+/* The cell holding the drum lane / a bass note at this step, or -1. */
+static int drum_cell(const struct gk_pattern *p, unsigned step, unsigned lane)
+{
+    int c = step_cell(p, step), d = step_also(p, step);
+    if (c >= 0 && (p->drum[c] >> lane & 1U)) return c;
+    if (d >= 0 && (p->drum[d] >> lane & 1U)) return d;
+    return -1;
+}
+static int note_cell(const struct gk_pattern *p, unsigned step)
+{
+    int c = step_cell(p, step), d = step_also(p, step);
+    if (c >= 0 && p->note[c]) return c;
+    if (d >= 0 && p->note[d]) return d;
+    return -1;
+}
+static unsigned clamp_len(int t) { return (unsigned)(t < 1 ? 1 : t > 4 * GK_TICKS_BAR ? 4 * GK_TICKS_BAR : t); }
 void gk_seq_drum_toggle(unsigned sc, unsigned sl, unsigned lane, unsigned step, unsigned velocity)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || lane >= GK_LANES || step >= steps_of(p)) return;
-    p->drum[step] ^= (uint8_t)(1U << lane);
-    if (p->drum[step] >> lane & 1U) p->dvel[step] = (uint8_t)(velocity < 1 ? 1 : velocity > 127 ? 127 : velocity);
-    else if (!p->drum[step]) p->dvel[step] = 0;
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p || lane >= GK_LANES || step_cell(p, step) < 0) return;
+    int c = drum_cell(p, step, lane);
+    if (c >= 0) {
+        /* Off: from every cell of the step. */
+        int d = step_also(p, step), e = step_cell(p, step);
+        int cs[2] = {e, d};
+        for (unsigned k = 0; k < 2; ++k)
+            if (cs[k] >= 0) { p->drum[cs[k]] &= (uint8_t)~(1U << lane); if (!p->drum[cs[k]]) p->dvel[cs[k]] = 0; }
+    } else {
+        c = step_cell(p, step);
+        p->drum[c] |= (uint8_t)(1U << lane);
+        p->dvel[c] = (uint8_t)(velocity < 1 ? 1 : velocity > 127 ? 127 : velocity);
+    }
     edited(sc, sl);
 }
 void gk_seq_drum_velocity(unsigned sc, unsigned sl, unsigned step, int delta)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || step >= steps_of(p) || !p->drum[step]) return;
-    int v = (p->dvel[step] ? p->dvel[step] : 100) + delta;
-    p->dvel[step] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p) return;
+    int c = step_cell(p, step);
+    if (c < 0 || !p->drum[c]) c = step_also(p, step);
+    if (c < 0 || !p->drum[c]) return;
+    int v = (p->dvel[c] ? p->dvel[c] : 100) + delta;
+    p->dvel[c] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
     edited(sc, sl);
 }
 void gk_seq_bass_toggle(unsigned sc, unsigned sl, unsigned step, unsigned note, unsigned length, unsigned velocity)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || step >= steps_of(p) || note < 1 || note > 127) return;
-    if (p->note[step] == note) { p->note[step] = 0; p->bvel[step] = 0; p->bflag[step] = 0; }
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p || step_cell(p, step) < 0 || note < 1 || note > 127) return;
+    int c = note_cell(p, step);
+    if (c >= 0 && p->note[c] == note) { p->note[c] = 0; p->bvel[c] = 0; p->bflag[c] = 0; p->blen[c] = 0; }
     else {
-        if (length < 1) length = 1;
-        if (length > 64) length = 64;
-        p->note[step] = (uint8_t)note; p->bvel[step] = (uint8_t)(velocity > 127 ? 127 : velocity);
-        p->bflag[step] = (uint8_t)((length - 1U) << 2);
+        if (c >= 0) { p->note[c] = 0; p->bvel[c] = 0; p->bflag[c] = 0; p->blen[c] = 0; }
+        c = step_cell(p, step);
+        p->note[c] = (uint8_t)note; p->bvel[c] = (uint8_t)(velocity > 127 ? 127 : velocity);
+        p->bflag[c] = 0; p->blen[c] = (uint8_t)clamp_len((int)((length < 1 ? 1 : length) * unit_of(p)));
     }
     edited(sc, sl);
 }
 void gk_seq_bass_edit(unsigned sc, unsigned sl, unsigned step, int length_delta, int velocity_delta)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || step >= steps_of(p) || !p->note[step]) return;
-    int n = (int)(p->bflag[step] >> 2) + 1 + length_delta;
-    n = n < 1 ? 1 : n > 64 ? 64 : n;
-    int v = (p->bvel[step] ? p->bvel[step] : 95) + velocity_delta;
-    p->bvel[step] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
-    p->bflag[step] = (uint8_t)((p->bflag[step] & 3U) | (unsigned)(n - 1) << 2);
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p) return;
+    int c = note_cell(p, step);
+    if (c < 0) return;
+    /* Lengths move in whole steps of the grid. */
+    int u = (int)unit_of(p), steps = ((int)p->blen[c] + u / 2) / u;
+    if (steps < 1) steps = 1;
+    steps += length_delta;
+    p->blen[c] = (uint8_t)clamp_len((steps < 1 ? 1 : steps) * u);
+    int v = (p->bvel[c] ? p->bvel[c] : 95) + velocity_delta;
+    p->bvel[c] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
     edited(sc, sl);
 }
 /* Transpose the bass note starting at step by semitones (kept in C1..C5).
  * Returns the new note, or 0 if there is none there. */
 unsigned gk_seq_bass_transpose(unsigned sc, unsigned sl, unsigned step, int semitones)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || step >= steps_of(p) || !p->note[step]) return 0;
-    int n = (int)p->note[step] + semitones;
-    p->note[step] = (uint8_t)(n < 24 ? 24 : n > 72 ? 72 : n);
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p) return 0;
+    int c = note_cell(p, step);
+    if (c < 0) return 0;
+    int n = (int)p->note[c] + semitones;
+    p->note[c] = (uint8_t)(n < 24 ? 24 : n > 72 ? 72 : n);
     edited(sc, sl);
-    return p->note[step];
+    return store[sc][sl].note[c];
 }
 /* Nudge one drum hit (one lane) or one bass note by a step. Returns the new
  * step, or -1 if there is nothing to move, the pattern ends or the step is taken. */
 int gk_seq_drum_move(unsigned sc, unsigned sl, unsigned lane, unsigned step, int dir)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || lane >= GK_LANES || step >= steps_of(p) || !(p->drum[step] >> lane & 1U)) return -1;
-    int to = (int)step + (dir < 0 ? -1 : 1);
-    if (to < 0 || to >= (int)steps_of(p) || (p->drum[to] >> lane & 1U)) return -1;
-    unsigned v = p->dvel[step] ? p->dvel[step] : 100U;
-    p->drum[step] &= (uint8_t)~(1U << lane);
-    if (!p->drum[step]) p->dvel[step] = 0;
-    if (!p->drum[to]) p->dvel[to] = (uint8_t)v;
-    p->drum[to] |= (uint8_t)(1U << lane);
-    edited(sc, sl);
-    return to;
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p || lane >= GK_LANES) return -1;
+    int c = drum_cell(p, step, lane), to = (int)step + (dir < 0 ? -1 : 1);
+    if (c < 0 || to < 0 || to >= (int)steps_of(p) || drum_cell(p, (unsigned)to, lane) >= 0) return -1;
+    int t = step_cell(p, (unsigned)to);
+    unsigned v = p->dvel[c] ? p->dvel[c] : 100U;
+    p->drum[c] &= (uint8_t)~(1U << lane);
+    if (!p->drum[c]) p->dvel[c] = 0;
+    if (!p->drum[t]) p->dvel[t] = (uint8_t)v;
+    p->drum[t] |= (uint8_t)(1U << lane);
+    return edited(sc, sl) ? -1 : to;
 }
 int gk_seq_bass_move(unsigned sc, unsigned sl, unsigned step, int dir)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || step >= steps_of(p) || !p->note[step]) return -1;
-    int to = (int)step + (dir < 0 ? -1 : 1);
-    if (to < 0 || to >= (int)steps_of(p) || p->note[to]) return -1;
-    p->note[to] = p->note[step]; p->bvel[to] = p->bvel[step]; p->bflag[to] = p->bflag[step];
-    p->note[step] = 0; p->bvel[step] = 0; p->bflag[step] = 0;
-    edited(sc, sl);
-    return to;
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p) return -1;
+    int c = note_cell(p, step), to = (int)step + (dir < 0 ? -1 : 1);
+    if (c < 0 || to < 0 || to >= (int)steps_of(p) || note_cell(p, (unsigned)to) >= 0) return -1;
+    int t = step_cell(p, (unsigned)to);
+    p->note[t] = p->note[c]; p->bvel[t] = p->bvel[c]; p->bflag[t] = p->bflag[c]; p->blen[t] = p->blen[c];
+    p->note[c] = 0; p->bvel[c] = 0; p->bflag[c] = 0; p->blen[c] = 0;
+    return edited(sc, sl) ? -1 : to;
 }
-static void relayout(unsigned sc, unsigned sl) { (void)sc; (void)sl; }
-/* Re-place every step on a new grid (nearest step) or a new bar count. */
-static void regrid(struct gk_pattern *p, unsigned grid, unsigned bars)
-{
-    static struct gk_pattern old;
-    old = *p;
-    unsigned from = gk_grid_steps(old.grid), to = gk_grid_steps(grid), len = bars * to, old_len = steps_of(&old);
-    memset(p->drum, 0, sizeof p->drum); memset(p->dvel, 0, sizeof p->dvel);
-    memset(p->note, 0, sizeof p->note); memset(p->bvel, 0, sizeof p->bvel); memset(p->bflag, 0, sizeof p->bflag);
-    p->grid = (uint8_t)grid; p->bars = (uint8_t)bars;
-    for (unsigned i = 0; i < old_len; ++i) {
-        unsigned at = (i * to + from / 2U) / from;
-        if (at >= len) continue;
-        if (old.drum[i]) { p->drum[at] |= old.drum[i]; if (old.dvel[i] > p->dvel[at]) p->dvel[at] = old.dvel[i]; }
-        if (old.note[i] && !p->note[at]) {
-            unsigned n = ((old.bflag[i] >> 2) + 1U) * to + from / 2U; n /= from;
-            if (n < 1) n = 1;
-            p->note[at] = old.note[i]; p->bvel[at] = old.bvel[i];
-            p->bflag[at] = (uint8_t)((old.bflag[i] & 3U) | (n - 1U) << 2);
-        }
-    }
-}
+/* The grid only changes how the pattern is edited (and, for AllTriplets, played). */
 int gk_seq_grid(unsigned sc, unsigned sl, unsigned grid)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
-    if (!p || grid > 2 || !gk_grid_valid(grid, p->bars)) return -1;
-    if (grid != p->grid) { regrid(p, grid, p->bars); edited(sc, sl); relayout(sc, sl); }
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p || grid >= GK_GRIDS) return -1;
+    if (grid != p->grid) { p->grid = (uint8_t)grid; edited(sc, sl); }
     return 0;
 }
 int gk_seq_bars(unsigned sc, unsigned sl, unsigned bars)
 {
-    struct gk_pattern *p = sc < GK_SCENES && sl < GK_SLOTS ? &store[sc][sl] : NULL;
+    struct gk_pattern *p = edit_begin(sc, sl);
     if (!p || !gk_grid_valid(p->grid, bars)) return -1;
     if (bars != p->bars) {
-        /* Steps past the new end are cleared; new bars start empty. */
-        unsigned len = bars * gk_grid_steps(p->grid);
-        for (unsigned i = len; i < GK_STEPS; ++i) { p->drum[i] = p->dvel[i] = p->note[i] = p->bvel[i] = p->bflag[i] = 0; }
+        /* Cells past the new end are cleared; new bars start empty; notes end at the pattern end. */
+        for (unsigned i = bars * GK_CELLS_BAR; i < GK_STEPS; ++i) cell_clear(p, i);
+        for (unsigned i = 0; i < bars * GK_CELLS_BAR; ++i)
+            if (p->note[i] && gk_cell_tick(i) + p->blen[i] > bars * GK_TICKS_BAR) p->blen[i] = (uint8_t)(bars * GK_TICKS_BAR - gk_cell_tick(i));
         p->bars = (uint8_t)bars;
-        edited(sc, sl); relayout(sc, sl);
+        return edited(sc, sl);
     }
     return 0;
+}
+/* The pattern as the SEQ page shows it: steps of its grid, and the cells off it. */
+void gk_seq_view(unsigned sc, unsigned sl, struct gk_view *v)
+{
+    memset(v, 0, sizeof *v);
+    const struct gk_pattern *p = pattern_of(sc, sl);
+    v->bars = 1; v->spb = 16; v->len = 16;
+    if (!p) return;
+    unsigned spb = gk_grid_steps(p->grid), u = GK_TICKS_BAR / spb, cells = cells_of(p);
+    v->bars = (uint8_t)bars_of(p); v->grid = p->grid; v->spb = (uint8_t)spb; v->len = (uint8_t)(v->bars * spb);
+    for (unsigned c = 0; c < cells; ++c) {
+        if (!p->drum[c] && !p->note[c]) continue;
+        unsigned t = gk_play_tick(p, c);
+        if (t % u == 0 && t / u < v->len) {
+            unsigned s = t / u;
+            if (p->drum[c]) { v->drum[s] |= p->drum[c]; unsigned dv = p->dvel[c] ? p->dvel[c] : 100U; if (dv > (v->dvel[s] ? v->dvel[s] : 0U)) v->dvel[s] = (uint8_t)dv; }
+            if (p->note[c] && !v->note[s]) {
+                unsigned n = (p->blen[c] + u / 2U) / u;
+                v->note[s] = p->note[c]; v->bvel[s] = p->bvel[c]; v->blen[s] = (uint8_t)(n < 1 ? 1 : n);
+            }
+        } else if (v->off < GK_STEPS) {
+            v->offs[v->off].tick = (uint8_t)t; v->offs[v->off].drum = p->drum[c]; v->offs[v->off].dvel = p->dvel[c];
+            v->offs[v->off].note = p->note[c]; v->offs[v->off].blen = p->blen[c]; ++v->off;
+        }
+    }
 }
 
 /* -------------------------------------------------------------- sounds */
@@ -969,8 +1049,8 @@ static const uint16_t extra_sizes[GK_EXTRA_PARTS] = {
     sizeof(struct gk_extras) - sizeof(struct gk_sound2_record), sizeof(struct gk_extras)};
 _Static_assert(sizeof(struct gk_extras) == sizeof(struct gk_sound_record) + sizeof(struct gk_master_record) +
                sizeof(struct gk_chorus_record) + sizeof(struct gk_name_record) + sizeof(struct gk_sound2_record), "GK extras are packed");
-_Static_assert(sizeof(struct gk_record) + sizeof store + sizeof(struct gk_extras) <= GK_BANK_BYTES,
-               "GK song image fits two sectors");
+/* Before cells: 1/16 1/16T 1/8T patterns of at most 64 steps (GKS1, GKS2 images). */
+enum { OLD_STEPS = 64, OLD_PATTERN = 2 + 5 * OLD_STEPS, OLD_STORE = GK_SCENES * GK_SLOTS * OLD_PATTERN };
 static uint32_t saved_sequence, dirty_ms;
 static uint8_t dirty, storage_bank;
 static int8_t storage_state;
@@ -994,12 +1074,15 @@ static void extras_defaults(struct gk_extras *x)
     x->snd.bass = x->snd.kit = GK_NONE; memset(x->snd.fx, GK_NONE, sizeof x->snd.fx);
     gk_master_defaults(&x->mr.m); gk_chorus_defaults(&x->cr.c);
 }
-/* v2 image ("GKS2"), written when it fits (always, unless the patterns are
- * very full): header, name, song slot, kit (web number), bass preset, field
- * count (u16), the fields (int32), then the patterns with zero runs packed
- * (00 n = n zero bytes). Else a v1 image ("GKS1"): header, the patterns,
- * then the extras parts. Both are streamed through a 256-byte buffer. */
-enum { GK_MAGIC2 = 0x32534b47U /* "GKS2" */, GK_EXTRA_V2 = 0xffffU };
+/* Images. v3 ("GKS3", written now): header, name, song slot, kit (web
+ * number), bass preset, field count (u16), the fields (int32), then the 24
+ * patterns: bars, grid, cell count, and per used cell: cell, drum lanes,
+ * bass note, then velocity if drums, then velocity, flags, length if a note.
+ * v2 ("GKS2") is the same with the old 64-step patterns, zero runs packed
+ * (00 n = n zero bytes); v1 ("GKS1"): header, the old patterns, then the
+ * extras parts. Old patterns are moved onto cells as they are read. All are
+ * streamed through a 256-byte buffer. */
+enum { GK_MAGIC2 = 0x32534b47U /* "GKS2" */, GK_MAGIC3 = 0x33534b47U /* "GKS3" */, GK_EXTRA_V2 = 0xffffU };
 static struct {
     uint32_t at, n, end, crc; unsigned fill, pos; int err; uint8_t dry; uint8_t buf[256];
 } io;
@@ -1024,8 +1107,60 @@ static int io_get(void)
     return io.buf[io.pos++];
 }
 static uint32_t io_get32(void) { uint32_t v = 0; for (unsigned i = 0; i < 4; ++i) v |= (uint32_t)io_get() << (8 * i); return v; }
-/* The v2 body from store, snd, song_name and song_slot. */
-static void image2_body(void)
+/* An old pattern (OLD_PATTERN bytes: bars, grid, drum, dvel, note, bvel, bflag) onto cells. */
+static void old_convert(const uint8_t *o, struct gk_pattern *p)
+{
+    static const uint8_t per_bar[3] = {16, 24, 12};
+    pattern_clear(p);
+    unsigned bars = o[0], grid = o[1] < 3 ? o[1] : 0U, spb = per_bar[grid];
+    if (bars < 1 || bars > 4) return;
+    p->bars = (uint8_t)bars; p->grid = (uint8_t)grid;
+    const uint8_t *drum = o + 2, *dvel = drum + OLD_STEPS, *note = dvel + OLD_STEPS, *bvel = note + OLD_STEPS, *bflag = bvel + OLD_STEPS;
+    for (unsigned i = 0; i < bars * spb && i < OLD_STEPS; ++i) {
+        int c = gk_tick_cell(i * GK_TICKS_BAR / spb);
+        if (c < 0) continue;
+        p->drum[c] = drum[i]; p->dvel[c] = drum[i] ? dvel[i] : 0;
+        if (note[i]) {
+            p->note[c] = note[i]; p->bvel[c] = bvel[i]; p->bflag[c] = bflag[i] & 3U;
+            p->blen[c] = (uint8_t)clamp_len((int)(((bflag[i] >> 2) + 1U) * GK_TICKS_BAR / spb));
+        }
+    }
+}
+static struct { uint8_t b[OLD_PATTERN]; unsigned fill, k; } old_in;   /* v1/v2: one old pattern at a time */
+static void old_put(uint8_t c)
+{
+    old_in.b[old_in.fill++] = c;
+    if (old_in.fill == OLD_PATTERN) { old_convert(old_in.b, &scratch[0][0] + old_in.k); ++old_in.k; old_in.fill = 0; }
+}
+static void pattern_put(const struct gk_pattern *p)
+{
+    unsigned n = 0, cells = cells_of(p);
+    for (unsigned c = 0; c < cells; ++c) n += p->drum[c] || p->note[c];
+    io_put((uint8_t)bars_of(p)); io_put(p->grid < GK_GRIDS ? p->grid : 0); io_put((uint8_t)n);
+    for (unsigned c = 0; c < cells; ++c) {
+        if (!p->drum[c] && !p->note[c]) continue;
+        io_put((uint8_t)c); io_put(p->drum[c]); io_put(p->note[c]);
+        if (p->drum[c]) io_put(p->dvel[c]);
+        if (p->note[c]) { io_put(p->bvel[c]); io_put(p->bflag[c]); io_put(p->blen[c]); }
+    }
+}
+static int pattern_get(struct gk_pattern *p)
+{
+    pattern_clear(p);
+    unsigned bars = (unsigned)io_get(), grid = (unsigned)io_get(), n = (unsigned)io_get();
+    if (!gk_grid_valid(grid, bars)) return -1;
+    p->bars = (uint8_t)bars; p->grid = (uint8_t)grid;
+    for (unsigned i = 0; i < n && !io.err; ++i) {
+        unsigned c = (unsigned)io_get();
+        if (c >= bars * GK_CELLS_BAR) return -1;
+        p->drum[c] = (uint8_t)io_get(); p->note[c] = (uint8_t)io_get();
+        if (p->drum[c]) p->dvel[c] = (uint8_t)io_get();
+        if (p->note[c]) { p->bvel[c] = (uint8_t)io_get(); p->bflag[c] = (uint8_t)(io_get() & 3); p->blen[c] = (uint8_t)clamp_len(io_get()); }
+    }
+    return 0;
+}
+/* The v3 body from store, snd, song_name and song_slot. */
+static void image3_body(void)
 {
     stage_current();
     for (unsigned i = 0; i < GK_NAME; ++i) io_put((uint8_t)song_name[i]);
@@ -1035,16 +1170,18 @@ static void image2_body(void)
     for (unsigned i = 0; i < staged_count; ++i) io_put32((uint32_t)staged[i]);
     io_put32(GLOB_MAGIC); io_put32(GLOB_N);
     for (unsigned i = 0; i < GLOB_N; ++i) io_put32((uint32_t)glob_get(i));
-    const uint8_t *b = (const uint8_t *)store;
-    for (unsigned i = 0; i < sizeof store;) {
-        if (b[i]) { io_put(b[i++]); continue; }
-        unsigned run = 0;
-        while (i < sizeof store && !b[i] && run < 255) { ++i; ++run; }
-        io_put(0); io_put((uint8_t)run);
-    }
+    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+        for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_put(&store[sc][sl]);
     io_flush();
 }
-static int image2_read(uint32_t at, const struct gk_record *r, struct gk_extras *x)
+/* The working song fits one image (a dry run). */
+static unsigned song_fits(void)
+{
+    io.at = 0; io.n = 0; io.crc = ~0U; io.fill = 0; io.err = 0; io.dry = 1;
+    image3_body();
+    return io.n <= GK_BANK_BYTES - sizeof(struct gk_record);
+}
+static int image23_read(uint32_t at, const struct gk_record *r, struct gk_extras *x)
 {
     if (r->bytes > GK_BANK_BYTES - sizeof *r) return -1;
     io.at = at; io.n = 0; io.end = r->bytes; io.crc = ~0U; io.fill = io.pos = 0; io.err = 0;
@@ -1057,38 +1194,49 @@ static int image2_read(uint32_t at, const struct gk_record *r, struct gk_extras 
         uint32_t v = io_get32();
         if (i < GK_FIELDS_MAX) staged[staged_count++] = (int32_t)v;
     }
-    uint8_t *b = (uint8_t *)scratch;
-    for (unsigned i = 0; i < sizeof scratch && !io.err;) {
-        uint8_t c = (uint8_t)io_get();
-        if (c) { b[i++] = c; continue; }
-        unsigned run = (unsigned)io_get();
-        if (!run || i + run > sizeof scratch) return -1;
-        memset(b + i, 0, run); i += run;
+    if (r->magic == GK_MAGIC3) {
+        for (unsigned k = 0; k < GK_SCENES * GK_SLOTS && !io.err; ++k)
+            if (pattern_get(&scratch[0][0] + k)) return -1;
+    } else {
+        old_in.fill = old_in.k = 0;
+        for (unsigned i = 0; i < OLD_STORE && !io.err;) {
+            uint8_t c = (uint8_t)io_get();
+            if (c) { old_put(c); ++i; continue; }
+            unsigned run = (unsigned)io_get();
+            if (!run || i + run > OLD_STORE) return -1;
+            for (unsigned j = 0; j < run; ++j) old_put(0);
+            i += run;
+        }
     }
     if (io.err || io.pos != io.fill || io.n != io.end || ~io.crc != r->crc) return -1;
     return 0;
 }
-/* Reads and checks an image into scratch and *x (v2: and staged). 0 = valid. */
-static unsigned last_extra;   /* bytes of extras in the image read last, GK_EXTRA_V2 for v2 */
+/* Reads and checks an image into scratch and *x (v2, v3: and staged). 0 = valid. */
+static unsigned last_extra;   /* bytes of extras in the image read last, GK_EXTRA_V2 for v2 and v3 */
 static int image_read(uint32_t at, uint32_t *sequence, struct gk_extras *x)
 {
     struct gk_record r;
     extras_defaults(x);
     if (fm1_flash_read(at, &r, sizeof r)) return -1;
-    if (r.magic == GK_MAGIC2) {
-        if (image2_read(at, &r, x)) return -1;
+    if (r.magic == GK_MAGIC2 || r.magic == GK_MAGIC3) {
+        if (image23_read(at, &r, x)) return -1;
         x->nm.name[GK_NAME - 1] = 0;
         if (sequence) *sequence = r.sequence;
         last_extra = GK_EXTRA_V2;
         return 0;
     }
-    if (r.magic != GK_MAGIC || r.bytes < sizeof store) return -1;
-    uint32_t extra = r.bytes - sizeof store; unsigned known = 0;
+    if (r.magic != GK_MAGIC || r.bytes < OLD_STORE) return -1;
+    uint32_t extra = r.bytes - OLD_STORE; unsigned known = 0;
     for (unsigned i = 0; i < GK_EXTRA_PARTS; ++i) known |= extra == extra_sizes[i];
     if (!known) return -1;
-    if (fm1_flash_read(at + sizeof r, scratch, sizeof scratch)) return -1;
-    if (extra && fm1_flash_read(at + sizeof r + sizeof scratch, x, extra)) return -1;
-    uint32_t crc = groove_crc32(~0U, scratch, sizeof scratch);
+    uint32_t crc = ~0U;
+    old_in.fill = old_in.k = 0;
+    for (unsigned k = 0; k < GK_SCENES * GK_SLOTS; ++k) {
+        if (fm1_flash_read(at + sizeof r + k * OLD_PATTERN, old_in.b, OLD_PATTERN)) return -1;
+        crc = groove_crc32(crc, old_in.b, OLD_PATTERN);
+        old_convert(old_in.b, &scratch[0][0] + k);
+    }
+    if (extra && fm1_flash_read(at + sizeof r + OLD_STORE, x, extra)) return -1;
     if (extra) crc = groove_crc32(crc, x, extra);
     if (~crc != r.crc) return -1;
     x->nm.name[GK_NAME - 1] = 0;
@@ -1098,25 +1246,16 @@ static int image_read(uint32_t at, uint32_t *sequence, struct gk_extras *x)
 }
 static int image_write(uint32_t at, uint32_t sequence, const struct gk_extras *x)
 {
-    /* Dry run: does v2 fit? */
-    io.at = at; io.n = 0; io.crc = ~0U; io.fill = 0; io.err = 0; io.dry = 1;
-    image2_body();
-    int v2 = io.n <= GK_BANK_BYTES - sizeof(struct gk_record);
-    struct gk_record rec = {GK_MAGIC, sequence, sizeof store + sizeof *x,
-                            ~groove_crc32(groove_crc32(~0U, store, sizeof store), x, sizeof *x)};
+    (void)x;
+    /* Edits that would not fit are refused, so this only fails on a bad sector. */
+    if (!song_fits()) return -11;
     int r = fm1_flash_erase(at);
     if (!r) r = fm1_flash_erase(at + 4096);
     if (r) return r;
-    if (v2) {
-        io.n = 0; io.crc = ~0U; io.fill = 0; io.err = 0; io.dry = 0;
-        image2_body();
-        if (io.err) return io.err;
-        rec = (struct gk_record){GK_MAGIC2, sequence, io.n, ~io.crc};
-    } else {
-        r = fm1_flash_write(at + sizeof rec, store, sizeof store);
-        if (!r) r = fm1_flash_write(at + sizeof rec + sizeof store, x, sizeof *x);
-        if (r) return r;
-    }
+    io.at = at; io.n = 0; io.crc = ~0U; io.fill = 0; io.err = 0; io.dry = 0;
+    image3_body();
+    if (io.err) return io.err;
+    struct gk_record rec = {GK_MAGIC3, sequence, io.n, ~io.crc};
     return fm1_flash_write(at, &rec, sizeof rec); /* header last = commit */
 }
 /* scratch and *x become the working song (RAM only). */
@@ -1125,7 +1264,7 @@ static void image_apply(const struct gk_extras *x, unsigned extra)
     memcpy(store, scratch, sizeof store);
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
-            if (store[sc][sl].bars < 1 || !gk_grid_valid(store[sc][sl].grid, store[sc][sl].bars)) pattern_clear(&store[sc][sl]);
+            if (!gk_grid_valid(store[sc][sl].grid, store[sc][sl].bars)) pattern_clear(&store[sc][sl]);
     /* Presets first (every image has them), then the saved settings over them. */
     const struct gk_sound_record *r = &x->snd;
     gke_defaults(&snd);
@@ -1449,30 +1588,25 @@ static void ack(unsigned sc, unsigned sl, unsigned status)
     const uint8_t body[4] = {3, (uint8_t)sc, (uint8_t)sl, (uint8_t)status};
     reply(body, 4);
 }
-/* Decode a v1 dump body (after the command byte). 0 ok, 2 bad data. */
+/* Decode a v1 dump body (after the command byte). 0 ok, 2 bad data,
+ * 4 no room (the song would not fit its Flash image; the slot is kept). */
 static int decode(const uint8_t *b, unsigned n)
 {
     if (n < 8) return 2;
     unsigned sc = b[0], sl = b[1], grid = b[2], bars = b[3];
     if (sc >= GK_SCENES || sl >= GK_SLOTS || grid > 2 || bars < 1 || bars > 4) return 2;
-    static const uint8_t per_bar[3] = {16, 24, 12};
-    unsigned spb = per_bar[grid], len = bars * spb, k = 4;
+    unsigned spb = gk_grid_steps(grid), len = bars * spb, k = 4;
     unsigned hits = (unsigned)b[k] << 7 | b[k + 1]; k += 2;
     if (k + hits * 5U + 2U > n) return 2;
     static struct gk_pattern p;
-    pattern_clear(&p); p.bars = (uint8_t)bars;
-    /* Triplet grids the FM1 can play are kept; others move to the nearest 1/16. */
-    unsigned native = gk_grid_valid(grid, bars), quantized = 0;
-    p.grid = (uint8_t)(native ? grid : 0U);
-    unsigned room = native ? len : bars * 16U;
-#define GK_POS(i) (native ? (i) : ((i) * 16U + spb / 2U) / spb)
+    pattern_clear(&p); p.bars = (uint8_t)bars; p.grid = (uint8_t)grid;
+    /* Every grid lands on cells exactly. */
     for (unsigned h = 0; h < hits; ++h, k += 5) {
         unsigned lane = b[k], step = b[k + 1];
         uint32_t v = (uint32_t)b[k + 2] << 14 | (uint32_t)b[k + 3] << 7 | b[k + 4];
         if (lane >= GK_LANES || step >= len || !(v & 1U)) continue;
-        unsigned at = GK_POS(step);
-        if (at >= room) at = room - 1U;
-        quantized |= !native;
+        int at = gk_tick_cell(gk_step_tick(grid, step));
+        if (at < 0) continue;
         unsigned vel = (v >> 12) & 127U, accent = (v >> 1) & 1U;
         if (!vel) vel = accent ? 127U : 92U;
         if (accent) vel = 127U;
@@ -1484,47 +1618,73 @@ static int decode(const uint8_t *b, unsigned n)
     for (unsigned h = 0; h < notes; ++h, k += 5) {
         unsigned step = b[k], note = b[k + 1], flags = b[k + 2], length = b[k + 3], vel = b[k + 4];
         if (step >= len || !note) continue;
-        unsigned at = GK_POS(step);
-        if (at >= room || p.note[at]) continue;
-        unsigned steps = native ? length : (length * 16U + spb / 2U) / spb;
-        if (steps < 1) steps = 1;
-        if (steps > 64) steps = 64;
+        int at = gk_tick_cell(gk_step_tick(grid, step));
+        if (at < 0 || p.note[at]) continue;
         p.note[at] = (uint8_t)note;
         p.bvel[at] = (uint8_t)vel;
-        p.bflag[at] = (uint8_t)((flags & 3U) | ((steps - 1U) << 2));
+        p.bflag[at] = (uint8_t)(flags & 3U);
+        p.blen[at] = (uint8_t)clamp_len((int)((length < 1 ? 1 : length) * GK_TICKS_BAR / spb));
     }
-#undef GK_POS
+    undo = store[sc][sl];
     store[sc][sl] = p;
-    rx_scene = (uint8_t)sc; rx_slot = (uint8_t)sl; rx_ms = fm1_millis(); rx_quantized = (uint8_t)quantized;
+    if (!song_fits()) { store[sc][sl] = undo; full_ms = fm1_millis(); if (!full_ms) full_ms = 1; return 4; }
+    rx_scene = (uint8_t)sc; rx_slot = (uint8_t)sl; rx_ms = fm1_millis();
     dirty = 1; dirty_ms = rx_ms;
     return 0;
+}
+/* The wire grid for a slot: the first of its own grid, 1/16, 1/16T, 1/8T
+ * that holds every note where it plays; if none does (straight and triplet
+ * notes mixed), its own grid, notes moved to the nearest step there. */
+static unsigned wire_grid(const struct gk_pattern *p)
+{
+    unsigned own = p->grid == GK_GRID_ALLT ? GK_GRID_16T : p->grid < 3 ? p->grid : 0U;
+    const uint8_t order[4] = {(uint8_t)own, GK_GRID_16, GK_GRID_16T, GK_GRID_8T};
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned u = GK_TICKS_BAR / gk_grid_steps(order[k]), ok = 1;
+        for (unsigned c = 0; c < cells_of(p) && ok; ++c)
+            if ((p->drum[c] || p->note[c]) && gk_play_tick(p, c) % u) ok = 0;
+        if (ok) return order[k];
+    }
+    return own;
 }
 /* Encode a slot as a v1 dump body (without the command byte). */
 static unsigned encode(unsigned sc, unsigned sl, uint8_t *out, unsigned capacity)
 {
     const struct gk_pattern *p = &store[sc][sl];
-    unsigned len = steps_of(p), k = 0, hits = 0, notes = 0;
-    for (unsigned i = 0; i < len; ++i) {
-        for (unsigned l = 0; l < GK_LANES; ++l) hits += (p->drum[i] >> l) & 1U;
-        notes += p->note[i] != 0;
+    unsigned grid = wire_grid(p), spb = gk_grid_steps(grid), u = GK_TICKS_BAR / spb, len = bars_of(p) * spb;
+    unsigned cells = cells_of(p), k = 0, hits = 0, notes = 0;
+#define GK_AT(c) ((gk_play_tick(p, c) + u / 2U) / u >= len ? len - 1U : (gk_play_tick(p, c) + u / 2U) / u)
+    for (unsigned c = 0; c < cells; ++c) {
+        for (unsigned l = 0; l < GK_LANES; ++l) hits += (p->drum[c] >> l) & 1U;
+        notes += p->note[c] != 0;
     }
     if (6U + hits * 5U + 2U + notes * 5U > capacity) return 0;
     out[k++] = (uint8_t)sc; out[k++] = (uint8_t)sl;
-    out[k++] = gk_grid_valid(p->grid, p->bars) ? p->grid : 0; out[k++] = p->bars;
-    out[k++] = (uint8_t)(hits >> 7); out[k++] = (uint8_t)(hits & 127U);
-    for (unsigned i = 0; i < len; ++i)
+    out[k++] = (uint8_t)grid; out[k++] = p->bars;
+    unsigned kh = k; k += 2; hits = 0;
+    for (unsigned c = 0; c < cells; ++c)
         for (unsigned l = 0; l < GK_LANES; ++l)
-            if ((p->drum[i] >> l) & 1U) {
-                uint32_t v = 1U | (uint32_t)(p->dvel[i] & 127U) << 12;
-                out[k++] = (uint8_t)l; out[k++] = (uint8_t)i;
+            if ((p->drum[c] >> l) & 1U) {
+                uint32_t v = 1U | (uint32_t)(p->dvel[c] & 127U) << 12;
+                out[k++] = (uint8_t)l; out[k++] = (uint8_t)GK_AT(c);
                 out[k++] = (uint8_t)(v >> 14 & 127U); out[k++] = (uint8_t)(v >> 7 & 127U); out[k++] = (uint8_t)(v & 127U);
+                ++hits;
             }
-    out[k++] = (uint8_t)(notes >> 7); out[k++] = (uint8_t)(notes & 127U);
-    for (unsigned i = 0; i < len; ++i)
-        if (p->note[i]) {
-            out[k++] = (uint8_t)i; out[k++] = p->note[i]; out[k++] = p->bflag[i] & 3U;
-            out[k++] = (uint8_t)((p->bflag[i] >> 2) + 1U); out[k++] = p->bvel[i] & 127U;
+    out[kh] = (uint8_t)(hits >> 7); out[kh + 1] = (uint8_t)(hits & 127U);
+    /* One bass note per step: a later note on a step already used is left out. */
+    static uint8_t used[GK_VIEW_STEPS];
+    memset(used, 0, sizeof used);
+    unsigned kn = k; k += 2; notes = 0;
+    for (unsigned c = 0; c < cells; ++c)
+        if (p->note[c] && !used[GK_AT(c)]) {
+            unsigned at = GK_AT(c), n = (p->blen[c] + u / 2U) / u;
+            used[at] = 1;
+            out[k++] = (uint8_t)at; out[k++] = p->note[c]; out[k++] = p->bflag[c] & 3U;
+            out[k++] = (uint8_t)(n < 1 ? 1 : n > 127 ? 127 : n); out[k++] = p->bvel[c] & 127U;
+            ++notes;
         }
+    out[kn] = (uint8_t)(notes >> 7); out[kn + 1] = (uint8_t)(notes & 127U);
+#undef GK_AT
     return k;
 }
 static void send_slot(unsigned sc, unsigned sl)
@@ -1764,16 +1924,16 @@ void gk_status_read(struct gk_status *s)
     s->active = active; s->playing = t.running; s->scene = t.scene; s->slot = t.running ? t.slot : t.active_var;
     s->active_var = t.active_var; s->q_var = t.q_var; s->q_fill = t.q_fill; s->q_outro = t.q_outro; s->q_scene = t.q_scene;
     unsigned ps; s->planned_slot = t.running ? (uint8_t)planned(&t, &ps) : GK_NONE; s->planned_scene = t.running ? (uint8_t)ps : t.scene;
-    /* Musical position in sixteenths. */
+    /* Musical position in sixteenths (the engine counts ticks, 48 per bar). */
     const struct gk_pattern *pat = pattern_of(t.scene, s->slot);
-    unsigned len16 = pat && pat->bars >= 1 && pat->bars <= 4 ? pat->bars * 16U : 16U, len = pat ? steps_of(pat) : 16U;
-    s->length = (uint8_t)len16;
-    if (t.running && len) { unsigned st = (t.step + len - 1U) % len; s->step = (uint8_t)(st * len16 / len); }
+    unsigned bars = pat ? bars_of(pat) : 1U, len = bars * GK_TICKS_BAR;
+    s->length = (uint8_t)(bars * 16U);
+    if (t.running) s->step = (uint8_t)(((t.step + len - 1U) % len) / 3U);
     s->muted_drums = t.mute_d; s->muted_bass = t.mute_b;
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
             if (!pattern_empty(&store[sc][sl])) s->content[sc] |= (uint16_t)(1U << sl);
-    s->rx_scene = rx_scene; s->rx_slot = rx_slot; s->rx_ms = rx_ms; s->rx_quantized = rx_quantized;
+    s->rx_scene = rx_scene; s->rx_slot = rx_slot; s->rx_ms = rx_ms;
     s->storage = storage_state ? storage_state : dirty ? 1 : 0;
     s->bass = snd.bass_preset; s->kit = snd.kit; s->sound_ms = sound_ms;
     s->song_event = song_event; s->song_slot = song_slot; s->song_ms = song_ms;
@@ -1802,8 +1962,8 @@ int gk_seq_play_step(unsigned sc, unsigned sl)
     struct gke_transport t; gke_transport_read(&t);
     const struct gk_pattern *p = pattern_of(sc, sl);
     if (!p || !t.running || t.scene != sc || t.slot != sl) return -1;
-    unsigned len = steps_of(p);
-    return len ? (int)((t.step + len - 1U) % len) : -1;
+    unsigned len = bars_of(p) * GK_TICKS_BAR, tick = (t.step + len - 1U) % len;
+    return (int)(tick / unit_of(p));
 }
 
 #ifdef FM1_OPEN_WEB
