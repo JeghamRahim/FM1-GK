@@ -1605,7 +1605,22 @@ static void slots_scan(void)
         if (!song_names[i][0]) { memcpy(song_names[i], "SONG 1", 7); song_names[i][5] = (char)('1' + i); }
     }
 }
-const char *gk_song_name(void) { return song_name; }
+const char *gk_song_name(void)
+{
+    static char out[GK_NAME + 1];   /* a 16-letter name has no 0 of its own */
+    memcpy(out, song_name, GK_NAME); out[GK_NAME] = 0;
+    return out;
+}
+void gk_song_set_name(const char *name)
+{
+    char n[GK_NAME];
+    memset(n, 0, sizeof n);
+    for (unsigned i = 0; i < GK_NAME && name[i]; ++i) n[i] = name[i];
+    for (int i = GK_NAME - 1; i >= 0 && (n[i] == ' ' || !n[i]); --i) n[i] = 0;   /* no trailing spaces */
+    if (!memcmp(n, song_name, sizeof n)) return;
+    memcpy(song_name, n, sizeof n);
+    mark_dirty(fm1_millis());
+}
 const char *gk_song_slot_name(unsigned n) { return n < GK_SONGS && (slot_used >> n & 1U) ? song_names[n] : NULL; }
 unsigned gk_song_slot(void) { return song_slot; }
 static void kit_bind(void);

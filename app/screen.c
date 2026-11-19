@@ -243,6 +243,8 @@ static void gk_fx_title(char *t, unsigned pg)
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
 static uint32_t gk_hit_ms[2];
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
+static unsigned gk_name_cur;       /* SONG page: the name letter K2 changes */
+static uint32_t gk_name_ms;        /* the last name edit (the cursor shows for 5 s) */
 /* The pads page: the GK page with no other page on it. Only there do the white keys
  * play the pads; on the other pages (not SEQ, where they are steps) the keys play
  * the instrument the page is about: the bass (all keys, chromatic from C2) or the
@@ -2050,7 +2052,8 @@ static __attribute__((noinline)) void gk_draw(void)
         /* SONG page: the working song's name and the 8 song slots. */
         unsigned confirm = gk_song_confirm && frame_time - gk_song_confirm_ms < 3000U ? gk_song_confirm : 0;
         unsigned showing = gk_song_msg && frame_time - gk_song_msg_ms < 2000U;
-        uint32_t sig = 0x5a17U + gk_song_sel * 7U + confirm * 131U + showing * 1031U + gk_song_slot() * 17U;
+        unsigned naming = gk_name_ms && frame_time - gk_name_ms < 5000U;   /* the cursor shows while you edit */
+        uint32_t sig = 0x5a17U + gk_song_sel * 7U + confirm * 131U + showing * 1031U + gk_song_slot() * 17U + naming * 7919U + gk_name_cur * 104729U;
         sig = signature(sig, gk_song_name(), GK_NAME);
         for (unsigned i = 0; i < GK_SONGS; ++i) { const char *n = gk_song_slot_name(i); sig = n ? signature(sig, n, GK_NAME) : sig * 3U + i; }
         if (showing) sig = signature(sig, gk_song_msg, 8);
@@ -2058,8 +2061,10 @@ static __attribute__((noinline)) void gk_draw(void)
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
-        text(8, 88, "SONG", 2, TEXT, BACK);
-        text(64, 88, gk_song_name()[0] ? gk_song_name() : "UNNAMED", 2, gk_song_name()[0] ? ACCENT : DIM, BACK);
+        text(8, 92, "SONG", 1, DIM, BACK);
+        const char *nm = gk_song_name();
+        text(40, 88, nm[0] || naming ? nm : "UNNAMED", 2, nm[0] || naming ? ACCENT : DIM, BACK);
+        if (naming) paint_fill(40 + gk_name_cur * 12U, 103, 10, 2, AMBER);
         for (unsigned i = 0; i < GK_SONGS; ++i) {
             unsigned x = 4 + (i / 4U) * 118U, y = 110 + (i % 4U) * 24U, sel = i == gk_song_sel;
             const char *n = gk_song_slot_name(i);
@@ -2070,7 +2075,7 @@ static __attribute__((noinline)) void gk_draw(void)
             strncat(label, n ? n : "EMPTY", 15);
             text(x + 8, y + 7, label, 1, n ? (i == gk_song_slot() ? ACCENT : TEXT) : DIM, fill);
         }
-        const char *line1 = "SAVE: SAVE HERE   EDIT: LOAD", *line2 = "PRESETS: CHOOSE SLOT   HOME: PADS";
+        const char *line1 = "PRESETS SLOT  SAVE: SAVE  EDIT: LOAD", *line2 = "NAME: K1 <> K2 ABC K3 DEL K4 SPACE";
         uint16_t ink = DIM;
         if (showing) { line1 = gk_song_msg; line2 = ""; ink = GREEN; }
         else if (confirm == 1) { line1 = "REPLACE THIS SONG?"; line2 = "PRESS SAVE AGAIN"; ink = AMBER; }
@@ -3337,11 +3342,32 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         }
         if (e[1] && !gk_fx_page && !gk_home_here) gk_sound_step(1, e[1]);    /* ALGORITHM: drum kit */
         if (gk_song_page) {
-            /* SONG page: PRESETS chooses the slot. */
+            /* SONG page: PRESETS chooses the slot; K1-K4 edit the working song's name. */
             if (e[6]) {
                 int v = (int)gk_song_sel + e[6];
                 gk_song_sel = (unsigned)(v < 0 ? 0 : v >= GK_SONGS ? GK_SONGS - 1 : v);
                 gk_song_confirm = 0; cache->hint_cache = ~0U;
+            }
+            if (e[2] || e[3] || e[4] || e[5]) {
+                static const char chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+                enum { NCH = sizeof chars - 1 };
+                char n[GK_NAME + 1];
+                memset(n, ' ', GK_NAME); n[GK_NAME] = 0;
+                const char *cur = gk_song_name();
+                for (unsigned i = 0; i < GK_NAME && cur[i]; ++i) n[i] = cur[i];
+                unsigned c = gk_name_cur < GK_NAME ? gk_name_cur : 0;
+                if (e[2]) { int v = (int)c + e[2]; c = (unsigned)(v < 0 ? 0 : v >= GK_NAME ? GK_NAME - 1 : v); }   /* K1: cursor */
+                if (e[3]) {                                                       /* K2: the letter */
+                    const char *at = n[c] ? strchr(chars, n[c]) : NULL;
+                    int v = (at ? (int)(at - chars) : 0) + e[3];
+                    v %= NCH; if (v < 0) v += NCH;
+                    n[c] = chars[v];
+                }
+                if (e[4]) { memmove(n + c, n + c + 1, GK_NAME - c - 1); n[GK_NAME - 1] = ' '; }   /* K3: delete */
+                if (e[5]) { memmove(n + c + 1, n + c, GK_NAME - c - 1); n[c] = ' '; }             /* K4: insert a space */
+                gk_name_cur = c;
+                gk_song_set_name(n);
+                gk_name_ms = now | 1U; gk_song_confirm = 0; cache->hint_cache = ~0U;
             }
             goto controls_done;
         }

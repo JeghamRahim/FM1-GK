@@ -194,6 +194,7 @@ unsigned gk_hits_take(void);   /* bit 0 drums, bit 1 bass played since the last 
  * app's song library. */
 enum { GK_SONGS = 8, GK_NAME = 16 };
 const char *gk_song_name(void);              /* working song ("" = unnamed) */
+void gk_song_set_name(const char *name);     /* up to GK_NAME letters; saved with the working song */
 const char *gk_song_slot_name(unsigned slot); /* NULL = empty slot */
 unsigned gk_song_slot(void);                 /* slot last loaded or saved, GK_NONE = none */
 int gk_song_save(unsigned slot);             /* 0 saved, 1 playing, <0 Flash error */
