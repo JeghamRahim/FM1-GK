@@ -250,6 +250,24 @@ int gk_seq_grid(unsigned sc, unsigned sl, unsigned grid)
     if (grid != p->grid) { p->grid = (uint8_t)grid; edited(sc, sl); }
     return 0;
 }
+/* Clipboard: one whole slot (drums and bass, bars, grid). It lives in RAM only, so it
+ * survives loading another song until the FM-1 is switched off. */
+static struct gk_pattern clip;
+static uint8_t clip_ok;
+int gk_seq_copy(unsigned sc, unsigned sl)
+{
+    if (sc >= GK_SCENES || sl >= GK_SLOTS) return -1;
+    clip = store[sc][sl]; clip_ok = 1;
+    return 0;
+}
+int gk_seq_paste(unsigned sc, unsigned sl)
+{
+    if (!clip_ok) return -2;
+    struct gk_pattern *p = edit_begin(sc, sl);
+    if (!p) return -1;
+    *p = clip;
+    return edited(sc, sl);
+}
 int gk_seq_bars(unsigned sc, unsigned sl, unsigned bars)
 {
     struct gk_pattern *p = edit_begin(sc, sl);

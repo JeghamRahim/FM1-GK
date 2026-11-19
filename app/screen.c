@@ -1638,13 +1638,15 @@ static __attribute__((noinline)) void gk_seq_draw(void)
     } else {
         if (bass) {
             char nn[6]; gk_note_name(nn, gk_seq_pitch);
-            strcpy(k, "PITCH "); strcat(k, nn); strcat(k, "  K1 VEL  LEN ");
+            strcpy(k, "PITCH "); strcat(k, nn); strcat(k, " LEN ");
             char d[4] = {(char)('0' + gk_seq_len / 10U), (char)('0' + gk_seq_len % 10U), 0, 0};
             strcat(k, gk_seq_len < 10 ? d + 1 : d);
+            strcat(k, "  EDIT COPY/HOLD PASTE");
         } else {
-            strcpy(k, gk_lane_names[gk_seq_row]); strcat(k, "  K1 VEL ");
+            strcpy(k, gk_lane_names[gk_seq_row]); strcat(k, " VEL ");
             char d[4] = {(char)('0' + gk_seq_vel / 100U), (char)('0' + gk_seq_vel / 10U % 10U), (char)('0' + gk_seq_vel % 10U), 0};
             strcat(k, gk_seq_vel < 100 ? d + 1 : d);
+            strcat(k, "  EDIT COPY/HOLD PASTE");
         }
         text(4, 218, k, 1, TEXT, BACK);
     }
@@ -3073,6 +3075,30 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             uint32_t full_before = gk_full_ms();
             gk_seq_view(sc, sl, &gk_v);
             const struct gk_view *vw = &gk_v;
+            {
+                /* EDIT (not in cursor mode): a tap copies the slot, held 0.6 s pastes over it. */
+                static unsigned edit_held, edit_long;
+                static uint32_t edit_ms;
+                static char msg[32];
+                if ((pressed & BUTTON(EDIT)) && !gk_seq_curmode) { edit_held = 1; edit_long = 0; edit_ms = now; }
+                if (!gk_seq_curmode && edit_held && !edit_long && (controls->buttons & BUTTON(EDIT)) && now - edit_ms >= 600U) {
+                    edit_long = 1;
+                    int r = gk_seq_paste(sc, sl);
+                    if (r == -2) gk_seq_msg = "NOTHING COPIED YET: TAP EDIT";
+                    else if (r == 0) {
+                        strcpy(msg, "PASTED INTO SC1 "); msg[14] = (char)('1' + sc); strcat(msg, gk_slot_name(sl));
+                        gk_seq_msg = msg; gk_seq_cursor = -1;
+                    }
+                    if (r != -1) gk_seq_msg_ms = now;   /* -1: the song is full (shown below) */
+                }
+                if (edit_held && !(controls->buttons & BUTTON(EDIT))) {
+                    if (!edit_long && !gk_seq_curmode && gk_seq_copy(sc, sl) == 0) {
+                        strcpy(msg, "COPIED SC1 "); msg[9] = (char)('1' + sc); strcat(msg, gk_slot_name(sl));
+                        gk_seq_msg = msg; gk_seq_msg_ms = now;
+                    }
+                    edit_held = 0;
+                }
+            }
             if (pressed & BUTTON(SCL)) {
                 /* SEL: cursor mode on (on the first note: earliest step, top row) or off. */
                 if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;

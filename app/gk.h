@@ -74,6 +74,8 @@ int gk_seq_bass_move(unsigned scene, unsigned slot, unsigned step, int dir);
 unsigned gk_seq_bass_transpose(unsigned scene, unsigned slot, unsigned step, int semitones);  /* new note, 0 none */
 int gk_seq_grid(unsigned scene, unsigned slot, unsigned grid);  /* 0, or -1 */
 int gk_seq_bars(unsigned scene, unsigned slot, unsigned bars);  /* 0, or -1 */
+int gk_seq_copy(unsigned sc, unsigned sl);    /* the slot to the clipboard */
+int gk_seq_paste(unsigned sc, unsigned sl);   /* the clipboard over the slot: 0, -1 song full, -2 nothing copied */
 /* fm1_millis() of the last edit or received pattern refused because the song
  * would no longer fit its Flash image (0 = never). */
 uint32_t gk_full_ms(void);
