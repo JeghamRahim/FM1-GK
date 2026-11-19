@@ -890,6 +890,16 @@ struct strip {
     float lfo_ph, lvl, mute, gr;
 };
 static struct strip st_drums, st_bass;
+/* Track meters: each block's peak, falling about 20 dB a second (audio side). */
+static volatile float meter_pk[2];
+static AC void meter_run(unsigned which, const float *L, const float *R, float gain)
+{
+    float p = 0;
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) { p = maxf(p, absf(L[k])); p = maxf(p, absf(R[k])); }
+    p *= gain;
+    float held = meter_pk[which] * 0.9933f;
+    meter_pk[which] = p > held ? p : held;
+}
 static struct comp lane_c[GK_LANES], limiter;
 static AC void strip_design(struct strip *s, const struct gke_track *t)
 {
@@ -1491,10 +1501,13 @@ AC void gke_render(int32_t *out)
         }
     }
     strip_run(&st_drums, &live.drums, drum_buf[0], drum_buf[1], mixL, mixR, tp.mute_d, 1, &lfo_val[0]);
+    float m = live.master * 0.6f;   /* the meters read the tracks as they reach the limiter */
+    meter_run(0, mixL, mixR, m);
     /* The bass sends are taken after its strip (post fader). */
     static float bL[FM1_BLOCK_FRAMES], bR[FM1_BLOCK_FRAMES];
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) bL[k] = bR[k] = 0;
     strip_run(&st_bass, &live.bass, bass_buf, NULL, bL, bR, tp.mute_b, 0, &lfo_val[1]);
+    meter_run(1, bL, bR, m);
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         mixL[k] += bL[k]; mixR[k] += bR[k];
         for (unsigned f = 0; f < GKE_FX; ++f)
@@ -1503,7 +1516,6 @@ AC void gke_render(int32_t *out)
     fx_render(mixL, mixR);
     if (!glob.follow) groove_midi_clock(0, (unsigned)(live.bpm + 0.5f));   /* MIDI clock out (when on) */
     /* master -> pre (0.6) -> limiter (-8 dB, 20:1, 2 ms / 100 ms). */
-    float m = live.master * 0.6f;
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         float l = mixL[k] * m, r = mixR[k] * m, g = comp_gain(&limiter, maxf(absf(l), absf(r)));
         l = clampf(l * g, -1, 1); r = clampf(r * g, -1, 1);
@@ -1615,7 +1627,15 @@ unsigned gke_reduction_db(unsigned which)
     float g = which == 0 ? st_drums.gr : which == 1 ? st_bass.gr : -limiter.g;
     return g > 0 ? (unsigned)(g + 0.5f) : 0U;
 }
+int gke_meter_db(unsigned which)
+{
+    float p = which < 2 ? meter_pk[which] : 0, lv = 1.0f;
+    int db = 0;
+    while (db > -60 && p < lv) { lv *= 0.891251f; --db; }   /* 1 dB steps */
+    return db;
+}
 #ifdef FM1_OPEN_WEB
+__attribute__((export_name("sim_gke_meter"))) void sim_gke_meter(unsigned which, unsigned permille) { if (which < 2) meter_pk[which] = (float)permille / 1000.0f; }
 /* Browser simulator test hook: arpeggiator state (0 samples to the next step, 1 steps played, 2 notes held, 3 samples to the note's end). */
 __attribute__((export_name("sim_gke_arp"))) int sim_gke_arp(unsigned w)
 {
