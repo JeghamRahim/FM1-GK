@@ -149,6 +149,10 @@ const char *gk_global_view(unsigned page, struct gk_fx_view *view);   /* returns
 void gk_global_knob(unsigned page, unsigned knob, int delta);
 void gk_global_status(unsigned page, char out[40]);   /* the page's status line */
 void gk_global_save(unsigned page);                    /* SAVE on a page: BLUETOOTH scans / connects */
+/* ARP page: the bass arpeggiator. */
+void gk_arp_view(struct gk_fx_view *view);             /* K1 RATE, K2 DIRECTION, K3 OCTAVES, K4 GATE */
+unsigned gk_arp_state(void);                           /* bit 0 on, bit 1 hold, bits 2.. notes held */
+void gk_arp_knob(unsigned knob, int delta);             /* 0-3 K1-K4, 4 HOLD (+on/-off), 5 ARP (0x7fff toggles) */
 unsigned gk_tempo_display(unsigned *external);
 const char *gk_ble_device_name(void);                 /* BLUETOOTH HOST: the device K4 picks, "" if none */         /* the tempo shown: the followed MIDI clock's when following */
 /* SYNTH pages (EDIT): the bass engine's settings, 4 knobs a page (MOOG 6 pages, ACID 2, FM 2, GUITAR 1). */

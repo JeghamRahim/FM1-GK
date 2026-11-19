@@ -507,10 +507,15 @@ static float next_in;                      /* samples to the next step */
 static uint8_t bass_slide, bass_tail;
 static volatile uint16_t hit_mask;         /* auditions from the control task */
 static uint8_t hit_vel[GK_LANES];
-static volatile uint16_t note_req;         /* note | velocity<<7 | 0x8000 pending */
+static volatile uint16_t note_req;         /* 0x8000: synthOff pending (stop) */
+enum { KQ = 32 };
+static volatile uint16_t kq[KQ];           /* keys: note | velocity<<7, from the control task */
+static volatile unsigned kq_w, kq_r;
 static struct gke_global glob;             /* GLOBAL pages; control edits under LOCK */
 static float ext_bpm;                      /* tempo of the followed MIDI clock, 0 = none */
 GI float eff_bpm(void) { return glob.follow && ext_bpm > 0 ? ext_bpm : live.bpm; }
+static uint8_t arp_n;                      /* notes the arpeggiator holds */
+GI unsigned arp_active(void) { return glob.arp_on && arp_n; }
 
 /* MIDI out (midi_router.c): notes queued for the control task to send, clock and start / stop. */
 void groove_midi_gk(unsigned lane, unsigned status, unsigned a, unsigned b);
@@ -1141,6 +1146,7 @@ static AC void schedule_step(unsigned sc, unsigned sl, unsigned t)
     }
     unsigned synth = live.synth.type != GKE_GTR;
     if (tp.mute_b) { if (bass_slide && synth) bass_off(); bass_slide = 0; bass_tail = 0; return; }
+    if (arp_active()) { bass_slide = 0; bass_tail = 0; return; }   /* the arpeggiator has the bass */
     int c = note_on_tick(p, t);
     if (c >= 0) {
         unsigned flags = p->bflag[c], ln = p->blen[c] ? p->blen[c] : 1U, slide = (flags >> 1) & 1U;
@@ -1273,6 +1279,104 @@ static AC void clock_event(unsigned st)
     else if (st == 0xfb && !tp.running) { tp.running = 1; pulse_acc = 0; next_in = glob.follow ? 1e30f : 0.0f; }
     else if (st == 0xfc && tp.running) { tp_stop(); stop_out = 0; }
 }
+/* ---------------------------------------------------------- arpeggiator
+ * The held bass notes (sorted, or in the order played) play one per step of
+ * the rate, over 1-4 octaves. While the song plays, its steps fall on the
+ * song's grid; stopped, it runs from the first key. While it holds notes the
+ * pattern's bass rests. */
+static uint8_t arp_notes[16], arp_order[16], arp_keys, arp_vel = 100, arp_cur = 255;
+static volatile uint8_t arp_reset;
+static unsigned arp_k, arp_rnd = 1;
+static float arp_in = -1;                  /* samples to the next arp step, <0 idle */
+static AD const uint8_t arp_divs[GKE_ARP_RATES] = {4, 8, 12, 16, 24, 32};
+GI float arp_period(void) { return FS * 240.0f / maxf(eff_bpm(), 20.0f) / (float)arp_divs[glob.arp_rate < GKE_ARP_RATES ? glob.arp_rate : 3]; }
+/* Samples to the next point of the rate's grid in the playing song, or -1 if free running. */
+static AC float arp_sync(float period, unsigned first)
+{
+    if (!tp.running || glob.follow) return -1;
+    float sd = FS * 240.0f / maxf(eff_bpm(), 20.0f) / (float)GK_TICKS_BAR, bar = sd * (float)GK_TICKS_BAR;
+    float pos = (float)tp.step * sd - next_in;
+    while (pos < 0) pos += bar;
+    float rem = pos - (float)(int)(pos / period) * period, wait = period - rem;
+    if (first) return rem < period * 0.03f ? 0.0f : wait;
+    return wait < period * 0.25f ? wait + period : wait;
+}
+static AC void arp_stop(void)
+{
+    arp_n = arp_keys = 0; arp_in = -1;
+    if (arp_cur != 255) { arp_cur = 255; bass_off(); boff_in = -1; }
+}
+static AC void arp_step(void)
+{
+    float period = arp_period();
+    unsigned oct = glob.arp_range < 4 ? glob.arp_range + 1U : 1U, total = arp_n * oct, i = 0;
+    if (!total) { arp_in = -1; return; }
+    switch (glob.arp_dir) {
+    case 1: i = total - 1U - arp_k % total; break;                                    /* DOWN */
+    case 2: { unsigned cyc = total > 1 ? 2U * total - 2U : 1U, k = arp_k % cyc;           /* UP-DOWN */
+              i = k < total ? k : cyc - k; break; }
+    case 3: arp_rnd = arp_rnd * 1103515245U + 12345U; i = (arp_rnd >> 16) % total; break; /* RANDOM */
+    default: i = arp_k % total; break;                                                /* UP, AS PLAYED */
+    }
+    ++arp_k;
+    unsigned base = glob.arp_dir == 4 ? arp_order[i % arp_n] : arp_notes[i % arp_n];
+    unsigned note = base + 12U * (i / arp_n);
+    if (note > 127) note = 127;
+    unsigned synth = live.synth.type != GKE_GTR, legato = glob.arp_gate >= 3 && synth && arp_cur != 255;
+    bass_on(note, vel_of(arp_vel), legato);
+    out_bass_on(note, arp_vel, legato);
+    arp_cur = (uint8_t)note;
+    boff_in = glob.arp_gate >= 3 ? -1.0f : period * 0.25f * (float)(glob.arp_gate + 1U);
+    float w = arp_sync(period, 0);
+    arp_in = w >= 0 ? w : period;
+}
+static AC void arp_key(unsigned note, unsigned vel, unsigned on)
+{
+    if (on) {
+        if (glob.arp_hold && !arp_keys) arp_n = 0;   /* a new chord */
+        ++arp_keys;
+        unsigned i = 0;
+        while (i < arp_n && arp_notes[i] != note) ++i;
+        if (i == arp_n && arp_n < sizeof arp_notes) {
+            unsigned j = arp_n;
+            while (j > 0 && arp_notes[j - 1U] > note) { arp_notes[j] = arp_notes[j - 1U]; --j; }
+            arp_notes[j] = (uint8_t)note; arp_order[arp_n] = (uint8_t)note; ++arp_n;
+            if (arp_n == 1) { arp_k = 0; float w = arp_sync(arp_period(), 1); arp_in = w >= 0 ? w : 0.0f; }
+        }
+        arp_vel = (uint8_t)(vel ? vel : 100U);
+    } else {
+        if (arp_keys) --arp_keys;
+        if (glob.arp_hold) return;
+        unsigned n = arp_n, i = 0, j = 0;
+        while (i < n && arp_notes[i] != note) ++i;
+        while (j < n && arp_order[j] != note) ++j;
+        if (i == n) return;
+        for (; i + 1U < n; ++i) arp_notes[i] = arp_notes[i + 1U];
+        for (; j + 1U < n; ++j) arp_order[j] = arp_order[j + 1U];
+        arp_n = (uint8_t)(n - 1U);
+        if (!arp_n) arp_stop();
+    }
+}
+/* A bass note from the keys or MIDI in: the arpeggiator's, or played mono
+ * (last note wins; releasing it goes back to a note still held). */
+static AC void bass_input(unsigned a, unsigned v, unsigned on)
+{
+    if (glob.arp_on) { arp_key(a, v, on); return; }
+    unsigned i = 0, top = bass_nheld ? bass_held[bass_nheld - 1U] : 255U;
+    while (i < bass_nheld && bass_held[i] != a) ++i;
+    if (i < bass_nheld) { for (; i + 1U < bass_nheld; ++i) bass_held[i] = bass_held[i + 1U]; --bass_nheld; }
+    unsigned legato = live.synth.type != GKE_GTR;
+    if (on) {
+        if (bass_nheld == sizeof bass_held) { for (i = 0; i + 1U < bass_nheld; ++i) bass_held[i] = bass_held[i + 1U]; --bass_nheld; }
+        bass_held[bass_nheld++] = (uint8_t)a; bass_vel = (uint8_t)v;
+        bass_on(a, vel_of(v), top != 255U && legato);
+        out_bass_on(a, v, top != 255U && legato);
+        boff_in = -1;
+    } else if (a == top) {
+        if (bass_nheld) { bass_on(bass_held[bass_nheld - 1U], vel_of(bass_vel), legato); out_bass_on(bass_held[bass_nheld - 1U], bass_vel, legato); boff_in = -1; }
+        else bass_off();
+    }
+}
 static AC void midi_event(uint32_t e)
 {
     unsigned st = e & 255U, a = (e >> 8) & 127U, b = (e >> 16) & 127U;
@@ -1283,21 +1387,7 @@ static AC void midi_event(uint32_t e)
     unsigned v = glob.fixed ? 100U : b;
     from_midi = 1;
     if (ch == glob.in_drum && type == 0x90) { int l = map_lane(a); if (l >= 0) drum_trigger((unsigned)l, vel_of(v), -1); }
-    if (ch == glob.in_bass) {
-        /* Mono, last note wins; releasing it goes back to a note still held. */
-        unsigned i = 0, top = bass_nheld ? bass_held[bass_nheld - 1U] : 255U;
-        while (i < bass_nheld && bass_held[i] != a) ++i;
-        if (i < bass_nheld) { for (; i + 1U < bass_nheld; ++i) bass_held[i] = bass_held[i + 1U]; --bass_nheld; }
-        if (type == 0x90) {
-            if (bass_nheld == sizeof bass_held) { for (i = 0; i + 1U < bass_nheld; ++i) bass_held[i] = bass_held[i + 1U]; --bass_nheld; }
-            bass_held[bass_nheld++] = (uint8_t)a; bass_vel = (uint8_t)v;
-            bass_on(a, vel_of(v), top != 255U && live.synth.type != GKE_GTR);
-            boff_in = -1;
-        } else if (a == top) {
-            if (bass_nheld) { bass_on(bass_held[bass_nheld - 1U], vel_of(bass_vel), live.synth.type != GKE_GTR); boff_in = -1; }
-            else bass_off();
-        }
-    }
+    if (ch == glob.in_bass) bass_input(a, v, type == 0x90);
     from_midi = 0;
 }
 static AC void midi_block(void)
@@ -1324,6 +1414,7 @@ void gke_global_set(const struct gke_global *g)
     if (g->out_drum != glob.out_drum || g->out_bass != glob.out_bass || g->out_notes != glob.out_notes || g->map != glob.map)
         out_flush = 3;   /* end the notes sent with the old settings */
     unsigned lim = g->limiter != glob.limiter || g->ceiling != glob.ceiling;
+    if (g->arp_on != glob.arp_on || (!g->arp_hold && glob.arp_hold)) arp_reset = 1;   /* off, or hold let go: the notes end */
     glob = *g;
     if (lim) live_dirty = 1;
     UNLOCK();
@@ -1355,10 +1446,13 @@ AC void gke_render(int32_t *out)
         unsigned m = hit_mask; hit_mask = 0;
         for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) { drum_trigger(l, vel_of(hit_vel[l]), -1); out_drum(l, hit_vel[l]); }
     }
-    if (note_req & 0x8000U) {
-        unsigned r = note_req; note_req = 0;
-        if ((r >> 7) & 127U) { bass_on(r & 127U, vel_of((r >> 7) & 127U), 0); out_bass_on(r & 127U, (r >> 7) & 127U, 0); boff_in = -1; }
-        else bass_off();
+    if (arp_reset) { arp_reset = 0; arp_stop(); bass_nheld = 0; }
+    if (note_req & 0x8000U) { note_req = 0; if (!arp_active()) bass_off(); }
+    for (unsigned r = kq_r; r != kq_w; ++r) {
+        mq_fence();
+        unsigned e = kq[r & (KQ - 1U)];
+        bass_input(e & 127U, (e >> 7) & 127U, ((e >> 7) & 127U) != 0);
+        kq_r = r + 1U;
     }
     unsigned timed = tp.running && !glob.follow;
     if (timed && start_out && next_in <= (float)FM1_BLOCK_FRAMES) { start_out = 0; groove_midi_transport(0, 0xfa); }   /* Start, then this block's first pulse */
@@ -1370,17 +1464,21 @@ AC void gke_render(int32_t *out)
     while (pos < FM1_BLOCK_FRAMES) {
         if (timed && next_in <= 0) step_boundary();
         if (pend.valid && pend.in <= 0) { pend.valid = 0; schedule_step(pend.scene, pend.slot, pend.step); }
-        if (boff_in >= 0 && boff_in <= 0.5f) { boff_in = -1; bass_off(); }
+        if (boff_in >= 0 && boff_in <= 0.5f) { boff_in = -1; bass_off(); if (arp_cur != 255) arp_cur = 255; }
+        if (arp_in >= 0 && arp_in <= 0.5f) { if (arp_active()) arp_step(); else arp_in = -1; }
         unsigned n = FM1_BLOCK_FRAMES - pos;
         if (timed && next_in < (float)n) n = next_in < 1 ? 1U : (unsigned)(next_in + 0.999f);
         if (pend.valid && pend.in < (float)n) n = pend.in < 1 ? 1U : (unsigned)(pend.in + 0.999f);
         if (boff_in > 0.5f && boff_in < (float)n) n = boff_in < 1 ? 1U : (unsigned)(boff_in + 0.999f);
+        if (arp_in > 0.5f && arp_in < (float)n) n = arp_in < 1 ? 1U : (unsigned)(arp_in + 0.999f);
         if (n > FM1_BLOCK_FRAMES - pos) n = FM1_BLOCK_FRAMES - pos;
         drums_render(pos, n);
         bass_render(pos, n);
         if (timed) next_in -= (float)n;
         if (pend.valid) pend.in -= (float)n;
-        if (boff_in > 0) boff_in -= (float)n;
+        /* Countdowns (-1 = idle) stop at 0: the rounded-up n can pass it. */
+        if (boff_in > 0) { boff_in -= (float)n; if (boff_in < 0) boff_in = 0; }
+        if (arp_in > 0) { arp_in -= (float)n; if (arp_in < 0) arp_in = 0; }
         pos += n;
     }
     /* Lane compressors into the drum track. */
@@ -1498,8 +1596,13 @@ void gke_drum_hit(unsigned lane, unsigned velocity)
 }
 void gke_bass_note(unsigned note, unsigned velocity)
 {
-    LOCK(); note_req = (uint16_t)(0x8000U | (note & 127U) | (velocity > 127 ? 127U : velocity) << 7); UNLOCK();
+    unsigned w = kq_w;
+    if (w - kq_r >= KQ) return;   /* full: dropped */
+    kq[w & (KQ - 1U)] = (uint16_t)((note & 127U) | (velocity > 127 ? 127U : velocity) << 7);
+    mq_fence();
+    kq_w = w + 1U;
 }
+unsigned gke_arp_count(void) { return glob.arp_on ? arp_n : 0U; }
 unsigned gke_hits_take(void)
 {
     LOCK();
@@ -1512,3 +1615,10 @@ unsigned gke_reduction_db(unsigned which)
     float g = which == 0 ? st_drums.gr : which == 1 ? st_bass.gr : -limiter.g;
     return g > 0 ? (unsigned)(g + 0.5f) : 0U;
 }
+#ifdef FM1_OPEN_WEB
+/* Browser simulator test hook: arpeggiator state (0 samples to the next step, 1 steps played, 2 notes held, 3 samples to the note's end). */
+__attribute__((export_name("sim_gke_arp"))) int sim_gke_arp(unsigned w)
+{
+    return w == 0 ? (int)arp_in : w == 1 ? (int)arp_k : w == 2 ? (int)arp_n : (int)boff_in;
+}
+#endif

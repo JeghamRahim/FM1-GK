@@ -986,11 +986,14 @@ static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NON
  * Device settings. The GK ones are saved with the working song (after its
  * sound fields, marked GLOB, which older firmware skips); a song slot's copy
  * is never loaded. Bluetooth, clock and MIDI Thru are the FM1's own settings. */
-static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8};
-enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 10 };
+static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1, 0};
+/* The block holds GLOB_N values; older ones hold the first 10 (no arpeggiator). */
+enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 16 };
 static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
-                                         &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL};
-static const int8_t glob_lo[GLOB_N] = {0, 0, 0, 0, 0, 0, 0, 0, 0, -12}, glob_hi[GLOB_N] = {16, 16, 1, 1, 15, 15, 3, 1, 1, 0};
+                                         &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL,
+                                         &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold};
+static const int8_t glob_lo[GLOB_N] = {0, 0, 0, 0, 0, 0, 0, 0, 0, -12, 0, 0, 0, 0, 0, 0},
+                    glob_hi[GLOB_N] = {16, 16, 1, 1, 15, 15, 3, 1, 1, 0, 1, GKE_ARP_RATES - 1, GKE_ARP_DIRS - 1, 3, 3, 1};
 static int32_t glob_get(unsigned i) { return glob_u8[i] ? *glob_u8[i] : glob.ceiling; }
 static void glob_set(unsigned i, int32_t v)
 {
@@ -1333,9 +1336,9 @@ static void global_publish(void)
 /* After image2_read of the working song: its GLOB block, if any. */
 static void global_from_staged(unsigned from)
 {
-    for (unsigned i = from; i + 2U + GLOB_N <= staged_count; ++i)
-        if (staged[i] == GLOB_MAGIC && staged[i + 1U] == GLOB_N) {
-            for (unsigned k = 0; k < GLOB_N; ++k) glob_set(k, staged[i + 2U + k]);
+    for (unsigned i = from; i + 2U <= staged_count; ++i)
+        if (staged[i] == GLOB_MAGIC && staged[i + 1U] >= 1 && staged[i + 1U] <= GLOB_N && i + 2U + (unsigned)staged[i + 1U] <= staged_count) {
+            for (unsigned k = 0; k < (unsigned)staged[i + 1U]; ++k) glob_set(k, staged[i + 2U + k]);
             return;
         }
 }
@@ -1370,6 +1373,32 @@ static void thru_step(int delta)
     if (!next) { midi_setting_to(8, 0); return; }
     midi_setting_to(7, next - 1U);
     midi_setting_to(8, fm1_midi_output_ports() & ~(1U << (next - 1U)) & 7U);
+}
+/* ARP page: the bass arpeggiator (device setting, saved with the GLOBAL ones). */
+static const char *const arp_rates[GKE_ARP_RATES] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
+static const char *const arp_dirs[GKE_ARP_DIRS] = {"UP", "DOWN", "UP-DN", "RANDOM", "PLAYED"};
+void gk_arp_view(struct gk_fx_view *v)
+{
+    static const char *const labels[4] = {"RATE", "DIRECTION", "OCTAVES", "GATE"};
+    memset(v, 0, sizeof *v);
+    for (unsigned k = 0; k < 4; ++k) v->label[k] = labels[k];
+    strcpy(v->value[0], arp_rates[glob.arp_rate % GKE_ARP_RATES]);
+    strcpy(v->value[1], arp_dirs[glob.arp_dir % GKE_ARP_DIRS]);
+    put_number(v->value[2], (int)glob.arp_range + 1);
+    if (glob.arp_gate >= 3) strcpy(v->value[3], "LEGATO");
+    else { put_number(v->value[3], ((int)glob.arp_gate + 1) * 25); strcat(v->value[3], "%"); }
+}
+unsigned gk_arp_state(void) { return glob.arp_on | (unsigned)glob.arp_hold << 1 | gke_arp_count() << 2; }
+/* knob 0-3: K1-K4; 4: HOLD; 5: on / off (delta > 0 on, < 0 off, ignored: toggle with 0x7fff). */
+void gk_arp_knob(unsigned knob, int delta)
+{
+    if (!delta || knob > 5) return;
+    static const uint8_t field[6] = {11, 12, 13, 14, 15, 10};
+    unsigned f = field[knob];
+    if (knob == 5 && delta == 0x7fff) glob_set(f, !glob.arp_on);
+    else if (knob >= 4) glob_set(f, delta > 0);
+    else glob_step(f, delta);
+    global_publish(); mark_dirty(fm1_millis());
 }
 static const char *const clock_src[4] = {"AUTO", "USB", "BT", "DIN"};
 static unsigned ble_pick;   /* BLUETOOTH: the scanned device K4 shows */

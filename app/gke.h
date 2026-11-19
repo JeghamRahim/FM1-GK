@@ -102,7 +102,14 @@ struct gke_global {
     uint8_t transport_in;        /* internal clock: start / stop from MIDI */
     uint8_t limiter;             /* the master limiter on */
     int8_t ceiling;              /* its threshold, dB (-12..0) */
+    /* Bass arpeggiator: the held bass notes (keys, MIDI in) play in turn, in time with the song. */
+    uint8_t arp_on, arp_rate;    /* rate: 1/4 1/8 1/8T 1/16 1/16T 1/32 */
+    uint8_t arp_dir;             /* UP DOWN UP-DOWN RANDOM AS PLAYED */
+    uint8_t arp_range;           /* octaves - 1 (0..3) */
+    uint8_t arp_gate;            /* 25 50 75 100 % (0..3); 100 = legato */
+    uint8_t arp_hold;            /* the chord stays after the keys are let go */
 };
+enum { GKE_ARP_RATES = 6, GKE_ARP_DIRS = 5 };
 void gke_global_set(const struct gke_global *g);
 /* MIDI routing task: a short message (notes, clock, start / stop) for the engine. */
 void gke_midi_push(const uint8_t *m, unsigned n);
@@ -127,7 +134,8 @@ void gke_set_active_var(unsigned var);
 void gke_mute(unsigned bass, unsigned on);
 /* Audition (pads, keys): drum lane or bass note now. */
 void gke_drum_hit(unsigned lane, unsigned velocity);
-void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release */
+void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release that note */
+unsigned gke_arp_count(void);                   /* bass notes the arpeggiator holds */
 unsigned gke_hits_take(void);                   /* lanes (bits 0-7) and bass (bit 8) played since the last call */
 unsigned gke_reduction_db(unsigned which);       /* 0 drum comp, 1 bass comp, 2 limiter; dB */
 
