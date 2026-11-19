@@ -1665,6 +1665,14 @@ static void gk_preset_line(char *o, unsigned i, const char *name)
     o[0] = (char)('0' + (i + 1U) / 10U % 10U); o[1] = (char)('0' + (i + 1U) % 10U); o[2] = ' '; o[3] = 0;
     strncat(o, name ? name : "--", 15);
 }
+/* "04 LO-FI", or "U3 MY KIT" for a user preset. */
+static void gk_sound_line(char *o, unsigned which, unsigned factory)
+{
+    unsigned u = gk_user_on(which);
+    if (!u) { gk_preset_line(o, factory, which ? gk_kit_name(factory) : gk_bass_name(factory)); return; }
+    o[0] = 'U'; o[1] = (char)('0' + u); o[2] = ' '; o[3] = 0;
+    strncat(o, gk_user_name(which, u - 1U), 15);
+}
 /* "OCT +1": the bass keyboard's transposition. */
 static void gk_oct_text(char *o)
 {
@@ -1726,42 +1734,111 @@ static __attribute__((noinline)) void gk_tracks_draw(const struct gk_status *s)
         text(4, 231, h, 1, DIM, BACK);
     }
 }
-/* Preset lists (HOME 3rd and 4th press): the drum kits or the bass presets,
- * the one playing highlighted; OCT, ALGORITHM and PRESETS choose. */
+/* Preset lists (HOME 3rd and 4th press): the drum kits or the bass presets, then
+ * USER 1-8; the one playing highlighted; K3 chooses. SAVE opens the save view. */
+static unsigned gk_usave, gk_usave_slot, gk_usave_cur, gk_usave_confirm;   /* save view: on, USER slot, name cursor */
+static char gk_usave_name[GK_NAME + 1];
+static uint32_t gk_usave_ms, gk_usave_msg_ms;
+static const char *gk_usave_msg;
+/* A 16-letter name: move the cursor, change the letter (space A-Z 0-9 -), delete, insert a space. */
+static void gk_name_knobs(char *n, unsigned *cur, int move, int letter, int del, int ins)
+{
+    static const char chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+    enum { NCH = sizeof chars - 1 };
+    for (unsigned i = 0; i < GK_NAME; ++i) if (!n[i]) n[i] = ' ';
+    n[GK_NAME] = 0;
+    unsigned c = *cur < GK_NAME ? *cur : 0;
+    if (move) { int v = (int)c + move; c = (unsigned)(v < 0 ? 0 : v >= GK_NAME ? GK_NAME - 1 : v); }
+    if (letter) {
+        const char *at = strchr(chars, n[c]);
+        int v = (at ? (int)(at - chars) : 0) + letter;
+        v %= NCH; if (v < 0) v += NCH;
+        n[c] = chars[v];
+    }
+    if (del) { memmove(n + c, n + c + 1, GK_NAME - c - 1); n[GK_NAME - 1] = ' '; }
+    if (ins) { memmove(n + c + 1, n + c, GK_NAME - c - 1); n[c] = ' '; }
+    *cur = c;
+}
+static void gk_usave_close(void)
+{
+    gk_usave = gk_usave_confirm = 0;
+    cache->title_cache = cache->hint_cache = ~0U;
+    memset(cache->tile_cache, 0xff, sizeof cache->tile_cache);
+}
+static __attribute__((noinline)) void gk_usave_draw(unsigned kits)
+{
+    unsigned confirm = gk_usave_confirm && frame_time - gk_usave_ms < 3000U;
+    uint32_t sig = signature(0x05a7eU + kits * 7U + gk_usave_slot * 131U + gk_usave_cur * 977U + confirm * 7919U, gk_usave_name, GK_NAME);
+    for (unsigned i = 0; i < GK_USER; ++i) { const char *n = gk_user_name(kits, i); sig = n ? signature(sig, n, GK_NAME) : sig * 3U + i; }
+    if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+    if (sig == cache->hint_cache) return;
+    cache->hint_cache = sig;
+    paint_fill(0, 82, 240, 158, BACK);
+    char t[32] = ""; strcat(t, kits ? "SAVE DRUM KIT AS USER 1" : "SAVE BASS SOUND AS USER 1");
+    t[strlen(t) - 1U] = (char)('1' + gk_usave_slot);
+    text(8, 86, t, 1, ACCENT, BACK);
+    text(8, 98, gk_usave_name, 2, TEXT, BACK);
+    paint_fill(8 + gk_usave_cur * 12U, 113, 10, 2, AMBER);
+    for (unsigned i = 0; i < GK_USER; ++i) {
+        unsigned y = 120 + i * 13U, on = i == gk_usave_slot;
+        const char *n = gk_user_name(kits, i);
+        uint16_t bg = on ? PANEL : BACK;
+        paint_fill(0, y, 240, 13, bg);
+        char line[24] = "U1 "; line[1] = (char)('1' + i);
+        strncat(line, n ? n : "EMPTY", 16);
+        text(8, y + 3, line, 1, on ? AMBER : n ? TEXT : DIM, bg);
+        if (on) text(208, y + 3, "<", 1, AMBER, bg);
+    }
+    if (confirm) text(4, 220, "REPLACE IT? PRESS SAVE AGAIN", 1, AMBER, BACK);
+    else text(4, 220, "K3 SLOT  K1<> K2 ABC K4 DEL", 1, DIM, BACK);
+    text(4, 231, "SAVE: SAVE   HOME: CANCEL", 1, DIM, BACK);
+}
 static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, unsigned kits)
 {
     enum { ROWS = 10, TOP = 98, H = 13 };
-    unsigned n = gk_sound_count(kits), cur = kits ? s->kit : s->bass;
+    unsigned factory = gk_sound_count(kits), n = factory + GK_USER, cur = gk_sound_row(kits);
+    (void)s;
     unsigned first = cur < n && cur > ROWS / 2 ? cur - ROWS / 2 : 0;
     if (n > ROWS && first > n - ROWS) first = n - ROWS;
     if (!(paint_rendering && (paint_top >= TOP || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != (kits << 8 | cur)) {
         cache->title_cache = kits << 8 | cur;
         paint_fill(0, 84, 240, 13, BACK);
         char t[32] = ""; strcat(t, kits ? "DRUM KITS  " : "BASS PRESETS  ");
-        char v[8]; gk_int(v, (int)(cur < n ? cur + 1 : 0)); strcat(t, v); strcat(t, "/"); gk_int(v, (int)n); strcat(t, v);
+        char v[8];
+        if (cur >= factory) { strcat(t, "USER "); gk_int(v, (int)(cur - factory + 1U)); strcat(t, v); }
+        else { gk_int(v, (int)(cur + 1U)); strcat(t, v); strcat(t, "/"); gk_int(v, (int)factory); strcat(t, v); }
         text(8, 86, t, 1, ACCENT, BACK);
     }
     for (unsigned r = 0; r < ROWS; ++r) {
         unsigned y = TOP + r * H, i = first + r;
         if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + H <= paint_top)) continue;
         unsigned on = i == cur;
+        const char *un = i >= factory && i < n ? gk_user_name(kits, i - factory) : NULL;
         uint32_t sig = i < n ? (kits << 30 | (uint32_t)on << 29 | i) : 0xfffffU;
+        if (un) sig = signature(sig, un, GK_NAME);
         if (sig == cache->tile_cache[r]) continue;
         cache->tile_cache[r] = sig;
         uint16_t bg = on ? PANEL : BACK;
         paint_fill(0, y, 240, H, bg);
         if (i >= n) continue;
-        char line[28]; gk_int(line, (int)i + 1); strcat(line, i + 1 < 10 ? "  " : " ");
-        strncat(line, kits ? gk_kit_name(i) : gk_bass_name(i), 22);
-        text(8, y + 3, line, 1, on ? AMBER : TEXT, bg);
+        char line[28];
+        if (i < factory) {
+            gk_int(line, (int)i + 1); strcat(line, i + 1 < 10 ? "  " : " ");
+            strncat(line, kits ? gk_kit_name(i) : gk_bass_name(i), 22);
+        } else { strcpy(line, "U1 "); line[1] = (char)('1' + i - factory); strncat(line, un ? un : "EMPTY", 16); }
+        text(8, y + 3, line, 1, on ? AMBER : i >= factory && !un ? DIM : TEXT, bg);
         if (on) text(208, y + 3, "<", 1, AMBER, bg);
     }
-    unsigned hs = 0x7a13U + kits + (unsigned)(gk_bass_oct + 2) * 2U + gk_list_bass * 16U;
+    unsigned showing = gk_usave_msg && frame_time - gk_usave_msg_ms < 2000U;
+    unsigned hs = 0x7a13U + kits + (unsigned)(gk_bass_oct + 2) * 2U + gk_list_bass * 16U + showing * 64U;
     if (cache->hint_cache != hs) {
         cache->hint_cache = hs;
         paint_fill(0, 229, 240, 11, BACK);
-        char h[40] = "K3 CHOOSE  K4 KEYS ", o[16]; strcat(h, gk_list_bass ? "BASS  " : "DRUMS  "); gk_oct_text(o); strcat(h, o);
-        text(4, 231, h, 1, DIM, BACK);
+        if (showing) text(4, 231, gk_usave_msg, 1, GREEN, BACK);
+        else {
+            char h[48] = "K3 CHOOSE K4 KEYS ", o[16]; strcat(h, gk_list_bass ? "BASS " : "DRUMS "); gk_oct_text(o); strcat(h, o); strcat(h, " SAVE");
+            text(4, 231, h, 1, DIM, BACK);
+        }
     }
 }
 /* SENDS pages (FX): K1-K4 are the sends of 4 drum lanes to one FX slot (the bass
@@ -2011,7 +2088,8 @@ static __attribute__((noinline)) void gk_draw(void)
                        (uint32_t)(s.planned_scene != s.scene) << 25;
         unsigned recent = s.sound_ms && frame_time - s.sound_ms < 1500U;
         unsigned on_808 = gk_kit_wants_samples(s.kit) && !gk_kit_sampled();
-        mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U + on_808 * 7919U + gk_track_sel * 104729U;
+        mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U + on_808 * 7919U + gk_track_sel * 104729U +
+              gk_user_on(0) * 1299709U + gk_user_on(1) * 15485863U;
         if (mid != cache->middle_cache) {
             cache->middle_cache = mid;
             paint_fill(0, 31, 240, 49, BACK);
@@ -2023,13 +2101,13 @@ static __attribute__((noinline)) void gk_draw(void)
              * numbers; the track K3 changes has an amber label. A queued slot takes the
              * bass line's place until the sound changes. */
             char kit[36] = "";
-            gk_preset_line(kit, s.kit, gk_kit_name(s.kit));
+            gk_sound_line(kit, 1, s.kit);
             if (on_808) strcat(kit, "*");   /* its samples are not on the FM1 */
             text(8, 38, "DR", 1, gk_track_sel ? DIM : AMBER, BACK);
             text(24, 36, kit, TEXT_MID, recent ? ACCENT : TEXT, BACK);
             if (recent || next == GK_NONE) {
                 char bass[36] = "";
-                gk_preset_line(bass, s.bass, gk_bass_name(s.bass));
+                gk_sound_line(bass, 0, s.bass);
                 text(8, 56, "BS", 1, gk_track_sel ? AMBER : DIM, BACK);
                 text(24, 54, bass, TEXT_MID, recent ? ACCENT : TEXT, BACK);
             } else {
@@ -2266,7 +2344,7 @@ static __attribute__((noinline)) void gk_draw(void)
         return;
     }
     if (gk_track_page == 1) { gk_tracks_draw(&s); return; }
-    if (gk_track_page >= 2) { gk_list_draw(&s, gk_track_page == 2); return; }
+    if (gk_track_page >= 2) { if (gk_usave) gk_usave_draw(gk_track_page == 2); else gk_list_draw(&s, gk_track_page == 2); return; }
     /* Pads: 4 x 4, white keys 1-16. */
     for (unsigned pad = 0; pad < 16; ++pad) {
         unsigned row = pad / 4U, col = pad % 4U, x = 4 + col * 58U, y = 84 + row * 38U;
@@ -2961,6 +3039,31 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
             goto controls_done;
         }
+        if (gk_usave && (gk_track_page < 2 || gk_fx_page || gk_song_page || gk_glo_page || gk_seq_page || gk_mod_page || gk_osc_page || gk_arp_page))
+            gk_usave_close();
+        if ((pressed & BUTTON(SAVE)) && gk_track_page >= 2 && !gk_fx_page && !gk_song_page && !(controls->buttons & BUTTON(HOME))) {
+            /* A preset list: SAVE opens the save view (USER 1-8 and a name); SAVE there saves. */
+            unsigned kits = gk_track_page == 2;
+            if (!gk_usave) {
+                gk_usave = 1; gk_usave_confirm = 0; gk_usave_cur = 0;
+                unsigned u = gk_user_on(kits), row = gk_sound_row(kits);
+                if (u) gk_usave_slot = u - 1U;
+                else { gk_usave_slot = 0; while (gk_usave_slot + 1U < GK_USER && gk_user_name(kits, gk_usave_slot)) ++gk_usave_slot; }
+                memset(gk_usave_name, 0, sizeof gk_usave_name);
+                strncpy(gk_usave_name, u ? gk_user_name(kits, u - 1U) : kits ? gk_kit_name(row) : gk_bass_name(row), GK_NAME);
+                cache->hint_cache = ~0U;
+            } else if (gk_user_name(kits, gk_usave_slot) && !(gk_usave_confirm && now - gk_usave_ms < 3000U)) {
+                gk_usave_confirm = 1; gk_usave_ms = now; cache->hint_cache = ~0U;   /* replacing: SAVE again */
+            } else {
+                int r = gk_user_save(kits, gk_usave_slot, gk_usave_name);
+                static char msg[24];
+                strcpy(msg, "SAVED AS USER 1"); msg[14] = (char)('1' + gk_usave_slot);
+                gk_usave_msg = r == 0 ? msg : r == 1 ? "STOP FIRST, THEN SAVE" : r == -10 ? "NO SAVE: SAMPLE BANK TOO BIG" : "FLASH ERROR: NOT SAVED";
+                gk_usave_msg_ms = now;
+                gk_usave_close(); cache->middle_cache = ~0U;
+            }
+            goto controls_done;
+        }
         if ((pressed & BUTTON(SAVE)) && gk_glo_page == GK_GLO_BT + 1U && !(controls->buttons & BUTTON(HOME))) {
             gk_global_save(GK_GLO_BT);   /* BLUETOOTH HOST: scan, connect or disconnect */
             cache->hint_cache = ~0U;
@@ -3038,6 +3141,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             gk_home_used = 1;
             goto controls_done;
         }
+        if (gk_usave && (pressed & BUTTON(HOME))) { gk_usave_close(); gk_home_used = 1; goto controls_done; }   /* cancel */
         if ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME)) {
             /* HOME on the pads: the TRACKS view, and back. */
             gk_home_used = 1;
@@ -3302,6 +3406,12 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (e[0]) gk_tempo_edit(e[0]);                                      /* SELECT: tempo, on every GK page */
         int oct_step = !!(pressed & BUTTON(OCT_DOWN)) - !!(pressed & BUTTON(OCT_UP));   /* OCT: down / up a row */
         unsigned gk_tracks_here = gk_track_page && !gk_fx_page && !gk_song_page;
+        if (gk_usave) {
+            /* Save view: K3 the USER slot, K1 cursor, K2 letter, K4 delete. */
+            if (e[4]) { int v = (int)gk_usave_slot + e[4]; gk_usave_slot = (unsigned)(v < 0 ? 0 : v >= GK_USER ? GK_USER - 1 : v); gk_usave_confirm = 0; }
+            if (e[2] || e[3] || e[5]) gk_name_knobs(gk_usave_name, &gk_usave_cur, e[2], e[3], e[5] != 0, 0);
+            goto controls_done;
+        }
         unsigned gk_home_here = gk_tracks_here || gk_on_pads();
         if (gk_home_here) {
             /* HOME pages: ALGORITHM the drum kit, PRESETS the bass preset (each also selects

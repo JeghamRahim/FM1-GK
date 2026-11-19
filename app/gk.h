@@ -116,7 +116,13 @@ uint32_t gk_pad_leds(unsigned blink);
 const char *gk_slot_name(unsigned slot);
 /* The web app's sounds, played by the GK engine (gke.h): 40 bass presets
  * and 6 kits. which: 0 bass, 1 kit. */
-void gk_sound_step(unsigned which, int delta);
+void gk_sound_step(unsigned which, int delta);   /* through the factory list, then the saved USER presets */
+/* User presets (one Flash sector): 8 bass sounds (which 0) and 8 drum kits (which 1). */
+enum { GK_USER = 8 };
+const char *gk_user_name(unsigned which, unsigned n);   /* NULL: empty */
+unsigned gk_user_on(unsigned which);                    /* the user preset in use, 1-8, or 0 */
+unsigned gk_sound_row(unsigned which);                  /* in the list: the factory index, or factory count + user */
+int gk_user_save(unsigned which, unsigned n, const char *name);   /* 0, 1 stop first, -10 the sample bank uses the space, <0 Flash error */
 unsigned gk_sound_count(unsigned which);   /* 1 drum kits, 0 bass presets */
 const char *gk_bass_name(unsigned preset);
 const char *gk_kit_name(unsigned kit);

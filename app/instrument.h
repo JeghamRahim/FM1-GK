@@ -338,7 +338,9 @@ enum { GROOVE_TUNING_OFFSET = GROOVE_FLASH_BYTES - 4096,
        GROOVE_GK_OFFSET = GROOVE_LIBRARY_OFFSET - 4 * 4096,
        /* Below them, 8 GK song slots of 2 sectors each. */
        GROOVE_GK_SONGS_OFFSET = GROOVE_GK_OFFSET - 8 * 2 * 4096,
-       GROOVE_GK_SAMPLE_LIMIT = GROOVE_GK_SONGS_OFFSET - GROOVE_SAMPLE_OFFSET };
+       /* Below them, one sector of GK user presets (8 bass sounds, 8 drum kits). */
+       GROOVE_GK_PRESETS_OFFSET = GROOVE_GK_SONGS_OFFSET - 4096,
+       GROOVE_GK_SAMPLE_LIMIT = GROOVE_GK_PRESETS_OFFSET - GROOVE_SAMPLE_OFFSET };
 /* Finish any committed shared journal before starting a new transaction. */
 int groove_storage_prepare(void);
 void groove_samples_init(void);

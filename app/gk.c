@@ -356,20 +356,30 @@ static void kit_bind(void)
 }
 const char *gk_bass_name(unsigned i) { const struct gke_bass_preset *b = gke_bass_preset(i); return b ? b->name : "--"; }
 const char *gk_kit_name(unsigned i) { const struct gke_kit *k = gke_kit(i); return k ? k->name : "--"; }
+static uint8_t user_on[2];   /* the user preset in use, 1-8 (0 none): [0] bass, [1] kit */
 static void sound_choose(unsigned bass, unsigned kit, uint32_t now)
 {
-    if (bass < gke_bass_presets_count() && bass != snd.bass_preset) gke_bass_load(&snd, bass);
-    if (kit < gke_kits_count() && kit != snd.kit) { gke_kit_load(&snd, kit); kit_bind(); }
+    if (bass < gke_bass_presets_count() && (bass != snd.bass_preset || user_on[0])) { gke_bass_load(&snd, bass); user_on[0] = 0; }
+    if (kit < gke_kits_count() && (kit != snd.kit || user_on[1])) { gke_kit_load(&snd, kit); kit_bind(); user_on[1] = 0; }
     sound_ms = now; sound_publish(); mark_dirty(now);
 }
 unsigned gk_sound_count(unsigned which) { return which ? gke_kits_count() : gke_bass_presets_count(); }
+static int user_apply(unsigned which, unsigned n);
+/* The factory list, then USER 1-8 (empty ones are skipped). */
 void gk_sound_step(unsigned which, int delta)
 {
     if (!delta) return;
-    int count = (int)(which ? gke_kits_count() : gke_bass_presets_count()), cur = which ? snd.kit : snd.bass_preset;
-    int next = cur + delta;
-    next = next < 0 ? 0 : next >= count ? count - 1 : next;
+    which = which ? 1U : 0U;
+    int factory = (int)gk_sound_count(which), rows = factory + GK_USER;
+    int cur = gk_sound_row(which), next = cur;
+    for (int left = delta > 0 ? delta : -delta; left > 0; ) {
+        int v = next + (delta > 0 ? 1 : -1);
+        while (v >= factory && v < rows && !gk_user_name(which, (unsigned)(v - factory))) v += delta > 0 ? 1 : -1;
+        if (v < 0 || v >= rows) break;
+        next = v; --left;
+    }
     if (next == cur) return;
+    if (next >= factory) { (void)user_apply(which, (unsigned)(next - factory)); return; }
     sound_choose(which ? GK_NONE : (unsigned)next, which ? (unsigned)next : GK_NONE, fm1_millis());
 }
 /* GK page knobs: K1 drum level, K2 bass level, K3 bass cutoff. */
@@ -401,9 +411,9 @@ void gk_track_row(unsigned row, struct gk_track_row *r)
     if (row == 0) {
         float send = 0;
         for (unsigned l = 0; l < GK_LANES; ++l) if (snd.lane[l].send[GKE_FX_REVERB] > send) send = snd.lane[l].send[GKE_FX_REVERB];
-        r->name = gk_kit_name(snd.kit); r->level = pct(snd.drums.level); r->pan = pct(snd.drums.pan); r->send = pct(send);
+        r->name = gk_user_on(1) ? gk_user_name(1, gk_user_on(1) - 1U) : gk_kit_name(snd.kit); r->level = pct(snd.drums.level); r->pan = pct(snd.drums.pan); r->send = pct(send);
     } else {
-        r->name = gk_bass_name(snd.bass_preset); r->level = pct(snd.bass.level); r->pan = pct(snd.bass.pan);
+        r->name = gk_user_on(0) ? gk_user_name(0, gk_user_on(0) - 1U) : gk_bass_name(snd.bass_preset); r->level = pct(snd.bass.level); r->pan = pct(snd.bass.pan);
         r->send = pct(snd.bsend[GKE_FX_REVERB]);
     }
     r->sound_editable = 1;
@@ -1021,7 +1031,7 @@ static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NON
  * is never loaded. Bluetooth, clock and MIDI Thru are the FM1's own settings. */
 static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1, 0};
 /* The block holds GLOB_N values; older ones hold the first 10 (no arpeggiator). */
-enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 16 };
+enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 16, USR_MAGIC = 0x50525355 /* "USRP" */ };
 static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
                                          &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL,
                                          &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold};
@@ -1034,6 +1044,7 @@ static void glob_set(unsigned i, int32_t v)
     if (glob_u8[i]) *glob_u8[i] = (uint8_t)v; else glob.ceiling = (int8_t)v;
 }
 static void global_from_staged(unsigned from);
+static void user_from_staged(unsigned from);
 struct fields_io { unsigned i; };
 static void fields_save(void *c, const struct gke_field *f)
 {
@@ -1059,6 +1070,7 @@ static void stage_current(void)
 /* staged -> snd (fields the sender did not know keep their value). 1 = the kit changed. */
 static unsigned stage_apply(void)
 {
+    user_on[0] = user_on[1] = 0;   /* a song's USR block sets them again (user_from_staged) */
     unsigned kit = kit_from_web(staged_kit), before = snd.kit;
     struct fields_io io = {0};
     (void)gke_fields(&snd, fields_load, &io);
@@ -1201,11 +1213,13 @@ static void image3_body(void)
     stage_current();
     for (unsigned i = 0; i < GK_NAME; ++i) io_put((uint8_t)song_name[i]);
     io_put(song_slot); io_put(staged_kit); io_put(staged_bass);
-    unsigned total = staged_count + 2U + GLOB_N;   /* the sound fields, then the GLOBAL block */
+    unsigned total = staged_count + 2U + GLOB_N + 4U;   /* the sound fields, the GLOBAL block, the USR block */
     io_put((uint8_t)total); io_put((uint8_t)(total >> 8));
     for (unsigned i = 0; i < staged_count; ++i) io_put32((uint32_t)staged[i]);
     io_put32(GLOB_MAGIC); io_put32(GLOB_N);
     for (unsigned i = 0; i < GLOB_N; ++i) io_put32((uint32_t)glob_get(i));
+    /* The user presets in use (older firmware skips the block). */
+    io_put32(USR_MAGIC); io_put32(2); io_put32(user_on[0]); io_put32(user_on[1]);
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_put(&store[sc][sl]);
     io_flush();
@@ -1343,6 +1357,7 @@ static void storage_load(void)
         if (best >= 0 && sequence <= saved_sequence) continue;
         image_apply(&x, last_extra);
         if (last_extra == GK_EXTRA_V2) global_from_staged(gke_fields(&snd, fields_none, NULL));
+        if (last_extra == GK_EXTRA_V2) user_from_staged(gke_fields(&snd, fields_none, NULL));
         saved_sequence = sequence; storage_bank = (uint8_t)b; best = (int)b;
     }
 }
@@ -1654,12 +1669,139 @@ int gk_song_load(unsigned n)
         for (unsigned sc = 0; sc < GK_SCENES; ++sc)
             for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_clear(&scratch[sc][sl]);
     }
+    unsigned keep[2] = {user_on[0], user_on[1]};
     image_apply(&x, extra);
+    if (slot_used >> n & 1U) { if (extra == GK_EXTRA_V2) user_from_staged(gke_fields(&snd, fields_none, NULL)); }
+    else { user_on[0] = (uint8_t)keep[0]; user_on[1] = (uint8_t)keep[1]; }   /* a new song keeps the sounds */
     gke_queue(3, 0); gke_set_active_var(GK_V1);
     kit_bind(); sound_publish();
     song_slot = (uint8_t)n;
     mark_dirty(fm1_millis());
     return 0;
+}
+
+/* ------------------------------------------------------------- User presets
+ * One Flash sector below the song slots: 8 bass sounds and 8 drum kits. Each holds the
+ * factory preset or kit it was made from and its own settings (the bass synth and
+ * envelope; the 8 lanes), each setting in 16 bits of its range. Choosing one copies it
+ * into the song, so a song keeps its sound when the preset changes later. */
+enum { UB_FIELDS = 40, UK_FIELDS = 136, GK_UMAGIC = 0x50554b47 /* "GKUP" */ };
+struct user_bass { uint8_t used, base; char name[GK_NAME + 1]; uint16_t v[UB_FIELDS]; };
+struct user_kit { uint8_t used, base; char name[GK_NAME + 1]; uint16_t v[UK_FIELDS]; };
+struct user_bank { struct gk_record r; struct user_bass bass[GK_USER]; struct user_kit kit[GK_USER]; };
+_Static_assert(sizeof(struct user_bank) <= 4096, "the user presets fit one Flash sector");
+static struct user_bank ubank;
+static uint8_t user_loaded;
+static void user_load(void)
+{
+    user_loaded = 1;
+    uint32_t body = sizeof ubank - sizeof ubank.r;
+    if (fm1_flash_size() < GROOVE_FLASH_BYTES ||
+        fm1_flash_read(GROOVE_GK_PRESETS_OFFSET, &ubank, sizeof ubank) || ubank.r.magic != GK_UMAGIC ||
+        ubank.r.bytes != body || groove_crc32(~0U, (const uint8_t *)&ubank + sizeof ubank.r, body) != ubank.r.crc)
+        memset(&ubank, 0, sizeof ubank);
+    for (unsigned i = 0; i < GK_USER; ++i) { ubank.bass[i].name[GK_NAME] = 0; ubank.kit[i].name[GK_NAME] = 0; }
+}
+/* The settings a user preset holds: the bass synth, its envelope and gate; or the 8 lanes. */
+static unsigned user_field(unsigned which, const void *p)
+{
+    const uint8_t *a = (const uint8_t *)p;
+    if (which) return a >= (const uint8_t *)&snd.lane[0] && a < (const uint8_t *)&snd.lane[GK_LANES];
+    return (a >= (const uint8_t *)&snd.synth && a < (const uint8_t *)(&snd.synth + 1)) ||
+           (a >= (const uint8_t *)&snd.benv && a < (const uint8_t *)(&snd.benv + 1)) || a == (const uint8_t *)&snd.gate;
+}
+struct user_io { unsigned which, n, max, save; uint16_t *v; };
+static void user_fields(void *c, const struct gke_field *f)
+{
+    struct user_io *io = c;
+    if (!user_field(io->which, f->p) || io->n >= io->max) return;
+    float lo = f->lo * (float)f->scale, hi = f->hi * (float)f->scale, span = hi - lo;
+    if (io->save) {
+        float q = span > 0 ? ((float)gke_field_get(f) - lo) / span * 65535.0f + 0.5f : 0;
+        io->v[io->n] = (uint16_t)(q < 0 ? 0 : q > 65535 ? 65535 : q);
+    } else {
+        float x = lo + (float)io->v[io->n] / 65535.0f * span;
+        gke_field_set(f, (int32_t)(x + (x >= 0 ? 0.5f : -0.5f)));
+    }
+    ++io->n;
+}
+const char *gk_user_name(unsigned which, unsigned n)
+{
+    if (!user_loaded) user_load();
+    if (n >= GK_USER) return NULL;
+    return which ? (ubank.kit[n].used ? ubank.kit[n].name : NULL) : (ubank.bass[n].used ? ubank.bass[n].name : NULL);
+}
+unsigned gk_user_on(unsigned which)
+{
+    which = which ? 1U : 0U;
+    unsigned n = user_on[which];
+    if (!n || n > GK_USER || !gk_user_name(which, n - 1U)) return 0;
+    unsigned base = which ? ubank.kit[n - 1U].base : ubank.bass[n - 1U].base;
+    return base == (which ? snd.kit : snd.bass_preset) ? n : 0U;   /* still the song's sound */
+}
+unsigned gk_sound_row(unsigned which)
+{
+    unsigned u = gk_user_on(which);
+    return u ? gk_sound_count(which) + u - 1U : which ? snd.kit : snd.bass_preset;
+}
+static int user_apply(unsigned which, unsigned n)
+{
+    if (!gk_user_name(which, n)) return -1;
+    if (which) {
+        const struct user_kit *u = &ubank.kit[n];
+        if (u->base < gke_kits_count()) gke_kit_load(&snd, u->base);
+        struct user_io io = {1, 0, UK_FIELDS, 0, (uint16_t *)u->v};
+        (void)gke_fields(&snd, user_fields, &io);
+        kit_bind();
+    } else {
+        const struct user_bass *u = &ubank.bass[n];
+        if (u->base < gke_bass_presets_count()) gke_bass_load(&snd, u->base);
+        struct user_io io = {0, 0, UB_FIELDS, 0, (uint16_t *)u->v};
+        (void)gke_fields(&snd, user_fields, &io);
+    }
+    user_on[which ? 1 : 0] = (uint8_t)(n + 1U);
+    uint32_t now = fm1_millis();
+    sound_ms = now; sound_publish(); mark_dirty(now);
+    return 0;
+}
+int gk_user_save(unsigned which, unsigned n, const char *name)
+{
+    if (n >= GK_USER) return -2;
+    if (playing()) return 1;          /* Flash writes wait for a stop, as for songs */
+    if (fm1_flash_size() < GROOVE_FLASH_BYTES) return FM1_FLASH_UNAVAILABLE;
+    if (GROOVE_SAMPLE_OFFSET + groove_samples_size() > GROOVE_GK_PRESETS_OFFSET) return -10;   /* an older, larger bank */
+    if (!user_loaded) user_load();
+    char *nm; uint8_t *used, *base; struct user_io io = {which ? 1U : 0U, 0, 0, 1, NULL};
+    if (which) { struct user_kit *u = &ubank.kit[n]; nm = u->name; used = &u->used; base = &u->base; io.v = u->v; io.max = UK_FIELDS; *base = snd.kit; }
+    else { struct user_bass *u = &ubank.bass[n]; nm = u->name; used = &u->used; base = &u->base; io.v = u->v; io.max = UB_FIELDS; *base = snd.bass_preset; }
+    (void)gke_fields(&snd, user_fields, &io);
+    memset(nm, 0, GK_NAME + 1U);
+    for (unsigned i = 0; i < GK_NAME && name && name[i]; ++i) nm[i] = name[i] >= 'a' && name[i] <= 'z' ? (char)(name[i] - 32) : name[i];
+    for (int i = GK_NAME - 1; i >= 0 && (nm[i] == ' ' || !nm[i]); --i) nm[i] = 0;
+    if (!nm[0]) { strcpy(nm, "USER 1"); nm[5] = (char)('1' + n); }
+    *used = 1;
+    ubank.r.magic = GK_UMAGIC; ubank.r.sequence++; ubank.r.bytes = sizeof ubank - sizeof ubank.r;
+    ubank.r.crc = groove_crc32(~0U, (const uint8_t *)&ubank + sizeof ubank.r, ubank.r.bytes);
+    int r = fm1_flash_erase(GROOVE_GK_PRESETS_OFFSET);
+    for (uint32_t at = 0; !r && at < sizeof ubank; at += 256U)
+        r = fm1_flash_write(GROOVE_GK_PRESETS_OFFSET + at, (const uint8_t *)&ubank + at, sizeof ubank - at < 256U ? sizeof ubank - at : 256U);
+    if (r) { user_loaded = 0; return r < 0 ? r : -1; }   /* read back what Flash holds next time */
+    user_on[which ? 1 : 0] = (uint8_t)(n + 1U);
+    mark_dirty(fm1_millis());          /* the song remembers it */
+    return 0;
+}
+/* After a song's fields are staged: its USR block, if any (else none in use). */
+static void user_from_staged(unsigned from)
+{
+    user_on[0] = user_on[1] = 0;
+    for (unsigned i = from; i + 4U <= staged_count; ++i)
+        if (staged[i] == (int32_t)USR_MAGIC && staged[i + 1U] == 2) {
+            for (unsigned k = 0; k < 2; ++k) {
+                int32_t v = staged[i + 2U + k];
+                user_on[k] = (uint8_t)(v >= 1 && v <= GK_USER ? v : 0);
+            }
+            return;
+        }
 }
 
 /* ------------------------------------------------------------- SysEx */
