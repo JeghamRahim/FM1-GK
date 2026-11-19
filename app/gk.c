@@ -1958,6 +1958,17 @@ int gk_play_slot(unsigned scene, unsigned slot)
     else if (scene < GK_SCENES && slot < GK_SLOTS) gke_start(scene, slot);
     return 0;
 }
+void gk_queue_slot(unsigned scene, unsigned slot)
+{
+    struct gke_transport t; gke_transport_read(&t);
+    if (!t.running || scene >= GK_SCENES || slot >= GK_SLOTS) return;
+    /* Only the latest choice stands: clear the other queues first. */
+    gke_queue(0, GK_NONE); gke_queue(1, GK_NONE); gke_queue(2, GK_NONE);
+    gke_queue(3, scene == t.scene ? GK_NONE : scene);
+    if (is_var(slot)) { if (!(slot == t.active_var && t.slot == slot)) gke_queue(0, slot); }
+    else if (is_outro(slot)) gke_queue(2, slot);
+    else gke_queue(1, slot);   /* an intro or a fill plays once */
+}
 int gk_pad(unsigned pad)
 {
     if (pad >= 16) return 0;

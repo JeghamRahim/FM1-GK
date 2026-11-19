@@ -3184,6 +3184,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             }
             if (gk_seq_sel != sel_before) {
                 gk_seq_keys = 0; gk_seq_cursor = -1;
+                gk_queue_slot(gk_seq_sel / GK_SLOTS, gk_seq_sel % GK_SLOTS);   /* playing: it plays next */
                 goto controls_done;   /* the other knobs act on the new slot from the next turn */
             }
             if (e[1]) {
