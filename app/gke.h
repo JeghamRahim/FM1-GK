@@ -125,12 +125,14 @@ void gke_samples_bind(const uint8_t *const data[GK_LANES], const uint32_t bytes[
 struct gke_transport {
     uint8_t running, scene, slot, active_var, q_var, q_fill, q_outro, q_scene, mute_d, mute_b;
     uint8_t step, length;   /* step in the playing pattern, pattern length in steps */
+    uint8_t loop;           /* the slot repeats (SEQ page) */
 };
 void gke_transport_read(struct gke_transport *t);
 void gke_start(unsigned scene, unsigned slot);
 void gke_stop(void);
 void gke_queue(unsigned which, unsigned value);  /* 0 var, 1 fill, 2 outro, 3 scene (GK_NONE clears) */
 void gke_set_active_var(unsigned var);
+void gke_loop(unsigned on);   /* 1: the playing slot repeats (SEQ page); queued choices replace it at the pattern's end */
 void gke_mute(unsigned bass, unsigned on);
 /* Audition (pads, keys): drum lane or bass note now. */
 void gke_drum_hit(unsigned lane, unsigned velocity);

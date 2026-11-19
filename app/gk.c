@@ -1965,7 +1965,8 @@ void gk_queue_slot(unsigned scene, unsigned slot)
     /* Only the latest choice stands: clear the other queues first. */
     gke_queue(0, GK_NONE); gke_queue(1, GK_NONE); gke_queue(2, GK_NONE);
     gke_queue(3, scene == t.scene ? GK_NONE : scene);
-    if (is_var(slot)) { if (!(slot == t.active_var && t.slot == slot)) gke_queue(0, slot); }
+    if (slot == t.slot && scene == t.scene) return;   /* it is playing */
+    if (is_var(slot)) gke_queue(0, slot);
     else if (is_outro(slot)) gke_queue(2, slot);
     else gke_queue(1, slot);   /* an intro or a fill plays once */
 }
@@ -1991,6 +1992,10 @@ int gk_pad(unsigned pad)
 static unsigned planned(const struct gke_transport *t, unsigned *scene_out)
 {
     *scene_out = t->q_scene != GK_NONE ? t->q_scene : t->scene;
+    if (t->loop) {   /* the SEQ page: the slot repeats unless another was chosen */
+        unsigned q = t->q_outro != GK_NONE ? t->q_outro : t->q_fill != GK_NONE ? t->q_fill : t->q_var;
+        return q != GK_NONE ? q : t->slot;
+    }
     if (is_outro(t->slot)) return GK_SILENT;
     if (t->q_outro != GK_NONE) return t->q_outro;
     if (t->q_fill != GK_NONE) return t->q_fill;

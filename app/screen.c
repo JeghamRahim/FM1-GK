@@ -2921,6 +2921,12 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         gk_enter(); page = GK_PERF;
         goto controls_done;
     }
+    {
+        /* The SEQ page loops the slot being played (no intro / fill / outro rules). */
+        static unsigned gk_looping;
+        unsigned want = page == GK_PERF && gk_seq_page;
+        if (want != gk_looping) { gk_looping = want; gke_loop(want); }
+    }
     if (page == GK_PERF) {
         play_handled = 1;
         /* ARP: tap turns the bass arpeggiator on / off; hold opens its page (again: the pads). */

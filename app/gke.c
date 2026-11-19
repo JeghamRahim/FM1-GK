@@ -502,7 +502,7 @@ static const struct gk_pattern (*pats)[GK_SLOTS];
 static struct gke_sound live;              /* audio copy of the settings */
 static volatile uint8_t live_dirty;
 static float lane_peak[GK_LANES];          /* engine kits: raw peak per lane */
-static struct gke_transport tp;            /* audio owns; control edits under LOCK */
+static struct gke_transport tp;            /* audio owns; control edits under LOCK; tp.loop: the SEQ page's */
 static float next_in;                      /* samples to the next step */
 static uint8_t bass_slide, bass_tail;
 static volatile uint16_t hit_mask;         /* auditions from the control task */
@@ -1177,6 +1177,14 @@ static AC void schedule_step(unsigned sc, unsigned sl, unsigned t)
 static AC void bar_end(void)
 {
     unsigned s = tp.slot;
+    if (tp.loop) {
+        /* Loop: no intro / fill / outro rules; the slot plays again unless another was chosen. */
+        if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
+        unsigned q = tp.q_outro != GK_NONE ? tp.q_outro : tp.q_fill != GK_NONE ? tp.q_fill : tp.q_var;
+        tp.q_var = tp.q_fill = tp.q_outro = GK_NONE;
+        if (q != GK_NONE) { tp.slot = (uint8_t)q; if (q >= GK_V1 && q <= GK_V4) tp.active_var = (uint8_t)q; }
+        return;
+    }
     if (s == GK_O1 || s == GK_O2) { tp.running = 0; bass_off(); return; }
     if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
     if (tp.q_outro != GK_NONE) { tp.slot = tp.q_outro; tp.q_outro = GK_NONE; return; }
@@ -1591,6 +1599,7 @@ void gke_stop(void)
     stop_out = 1;
     UNLOCK();
 }
+void gke_loop(unsigned on) { LOCK(); tp.loop = on != 0; UNLOCK(); }
 void gke_queue(unsigned which, unsigned value)
 {
     uint8_t v = (uint8_t)(value < 256 ? value : GK_NONE);
