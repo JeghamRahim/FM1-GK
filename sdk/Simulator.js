@@ -98,6 +98,15 @@
             break;
           case 'gk-sound': result=c.sim_gk_choose(message.which,message.index); break;
           case 'gk-song': data=c.sim_gk_song_load(message.index); break;
+          /* MIDI file import: one slot dump, run until GK has read it; returns its ACK status. */
+          case 'gk-sysex':
+            if(!message.data||message.data.length>1024)throw Error('MIDI 数据无效');
+            c.sim_gk_ack();new Uint8Array(c.memory.buffer,c.sim_file(),message.data.length).set(message.data);
+            result=c.sim_midi(message.data.length);data=254;
+            for(let i=0;i<64&&data===254;i++){c.sim_render();data=c.sim_gk_ack();}
+            break;
+          case 'gk-hit': c.sim_gk_hit(message.what,message.velocity); break;
+          case 'gk-tempo': c.sim_gk_set_tempo(message.bpm); break;
           default: throw Error('未知仿真操作');
         }
         if(result)throw Error(result===-8?'内存不足，当前项目保持不变':'当前音源或参数不支持此操作');
@@ -129,7 +138,7 @@
         message.countIn=c.sim_count_in();
         if(c.sim_gk_songs){
           const songs=this.cText(c.sim_gk_songs(),1024).split('|'),sound=c.sim_gk_sound();
-          message.gk={name:songs[0],slot:Number(songs[1]),slots:songs.slice(2),bass:sound&255,kit:(sound>>8)&255,playing:!!(c.sim_gk_status()&16)};
+          message.gk={name:songs[0],slot:Number(songs[1]),slots:songs.slice(2),bass:sound&255,kit:(sound>>8)&255,playing:!!(c.sim_gk_status()&16),scene:(c.sim_gk_status()>>5)&1};
         }
         const revision=c.sim_frame_revision();
         if(force||revision!==this.lastFrame){
@@ -802,7 +811,192 @@
     if(placeholder){const o=document.createElement('option');o.value='';o.disabled=true;FM1I18n.text(o,placeholder);select.append(o);}
     names.forEach((name,i)=>{const o=document.createElement('option');o.value=i;o.textContent=name;select.append(o);});
   }
+  /* Groove Keystone: import bars of a Standard MIDI File into GK slots (as the web app's
+   * IMPORT MIDI FILE), with a looping preview through GK's own kit and bass first. */
+  const GKM_SLOTS=['INTRO 1','INTRO 2','VAR 1','VAR 2','VAR 3','VAR 4','FILL 1','FILL 2','FILL 3','FILL 4','OUTRO 1','OUTRO 2'];
+  const GKM_SPB={'16':16,'16T':24,'8T':12},GKM_RES=['16','16T','8T'],GKM_NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+  const GKM_LANE={35:0,36:0,37:1,38:1,40:1,39:4,54:4,42:2,44:2,51:2,53:2,59:2,46:3,41:5,43:5,45:5,47:6,48:6,50:6,49:7,52:7,55:7,57:7};
+  const GKM_BASS=['Acoustic Bass','Finger Bass','Pick Bass','Fretless Bass','Slap Bass 1','Slap Bass 2','Synth Bass 1','Synth Bass 2'];
+  const GKM_FAM=['Piano','Chromatic Perc','Organ','Guitar','Bass','Strings','Ensemble','Brass','Reed','Pipe','Synth Lead','Synth Pad','Synth FX','Ethnic','Percussive','SFX'];
+  const gkmClamp=(v,a,b)=>Math.max(a,Math.min(b,v)),gkmNn=m=>GKM_NOTE[m%12]+(Math.floor(m/12)-1);
+  let gkm=null,gkmOpt=null,gkmPlay=null;
+  function gkmParse(buf){
+    const d=new DataView(buf);let p=0;const str=n=>{let s='';for(let i=0;i<n;i++)s+=String.fromCharCode(d.getUint8(p+i));p+=n;return s;};
+    if(str(4)!=='MThd')throw Error('Not a MIDI file');const hl=d.getUint32(p);p+=4;const fmt=d.getUint16(p),nt=d.getUint16(p+2),div=d.getUint16(p+4);p+=hl;
+    if(div&0x8000)throw Error('SMPTE-timed MIDI files are not supported');
+    const parts=new Map(),names={},tempos=[],sigs=[],prog={};let maxT=0;
+    for(let ti=0;ti<nt&&p+8<=d.byteLength;ti++){
+      const id=str(4),len=d.getUint32(p);p+=4;const end=Math.min(p+len,d.byteLength);if(id!=='MTrk'){p=end;continue;}
+      let t=0,rs=0;const open={};const vlq=()=>{let v=0,b;do{b=d.getUint8(p++);v=(v<<7)|(b&127);}while(b&128&&p<end);return v;};
+      const add=(ch,n)=>{const k=ti+':'+ch;if(!parts.has(k))parts.set(k,{key:k,ti,ch,notes:[]});parts.get(k).notes.push(n);};
+      while(p<end){
+        t+=vlq();let st=d.getUint8(p);if(st&128)p++;else st=rs;
+        if(st===0xFF){const ty=d.getUint8(p++),l=vlq();
+          if(ty===3&&names[ti]==null){let s='';for(let i=0;i<l;i++)s+=String.fromCharCode(d.getUint8(p+i));names[ti]=s.replace(/[^\x20-\x7e]/g,'').trim();}
+          else if(ty===0x51&&l===3)tempos.push({t,us:(d.getUint8(p)<<16)|(d.getUint8(p+1)<<8)|d.getUint8(p+2)});
+          else if(ty===0x58&&l>=2)sigs.push({t,n:d.getUint8(p),d:2**d.getUint8(p+1)});
+          p+=l;continue;}
+        if(st===0xF0||st===0xF7){p+=vlq();continue;}
+        rs=st;const ty=st&0xF0,ch=st&15,a=d.getUint8(p++),b=(ty===0xC0||ty===0xD0)?0:d.getUint8(p++);
+        if(ty===0xC0&&prog[ti+':'+ch]==null)prog[ti+':'+ch]=a;
+        if(ty===0x90&&b>0)(open[ch*128+a]=open[ch*128+a]||[]).push({t,v:b});
+        else if(ty===0x80||ty===0x90){const o=open[ch*128+a];if(o&&o.length){const on=o.shift();add(ch,{t:on.t,dur:Math.max(1,t-on.t),n:a,v:on.v});}}
+        maxT=Math.max(maxT,t);
+      }
+      for(const k in open)for(const on of open[k])add(Math.floor(k/128),{t:on.t,dur:Math.max(1,t-on.t),n:k%128,v:on.v});
+      p=end;
+    }
+    const tpb=div*4;
+    const list=[...parts.values()].filter(x=>x.notes.length).map(x=>{
+      x.notes.sort((a,b)=>a.t-b.t);let lo=127,hi=0,sum=0;for(const n of x.notes){lo=Math.min(lo,n.n);hi=Math.max(hi,n.n);sum+=n.n;}x.avg=sum/x.notes.length;
+      const pg=prog[x.key];x.prog=pg;const inst=x.ch===9?'Drums':pg!=null?(pg>=32&&pg<40?GKM_BASS[pg-32]:GKM_FAM[pg>>3]):'';
+      x.b0=Math.floor(x.notes[0].t/tpb)+1;x.b1=Math.floor(x.notes[x.notes.length-1].t/tpb)+1;
+      const tn=fmt===0?'':names[x.ti]||'';
+      x.name='CH '+(x.ch+1)+(inst?' · '+inst:'')+(x.ch===9?'':' · '+gkmNn(lo)+'–'+gkmNn(hi))+' · bars '+x.b0+'–'+x.b1+(tn?' · '+tn:'');return x;});
+    list.sort((a,b)=>a.ch-b.ch||a.ti-b.ti);
+    sigs.sort((a,b)=>a.t-b.t);
+    return {tpq:div,tpb,parts:list,bars:Math.floor(maxT/tpb)+1,bpm:tempos.length?60e6/tempos.sort((a,b)=>a.t-b.t)[0].us:120,sig:sigs[0]||null};
+  }
+  function gkmPick(mf){
+    const nd=mf.parts.filter(x=>x.ch!==9),dr=mf.parts.filter(x=>x.ch===9).sort((a,b)=>b.notes.length-a.notes.length);
+    const named=nd.find(x=>x.prog>=32&&x.prog<40)||nd.find(x=>/bass/i.test(x.name)),low=[...nd].sort((a,b)=>a.avg-b.avg)[0];
+    return {bass:(named||low||{}).key||'',drums:(dr[0]||{}).key||''};
+  }
+  /* The 1/16 offset that puts kicks on beat 1 and snares / claps on 2 and 4. */
+  function gkmAutoShift(){
+    const o=gkmOpt,dp=gkm.parts.find(x=>x.key===o.drums);o.shift=0;if(!dp)return;
+    const a0=(o.from-1)*gkm.tpb,q=gkm.tpq;let best=0,bs=-1;
+    for(const k of [0,4,-4,8,-8,12,-12]){const a=a0+k*gkm.tpb/16;let sc=0;
+      for(const n of dp.notes){if(n.t<a||n.t>=a+16*gkm.tpb)continue;const beat=Math.round((n.t-a)/q),off=Math.abs(n.t-a-beat*q);if(off>q/6)continue;
+        const bb=((beat%4)+4)%4,ln=GKM_LANE[n.n];
+        if(ln===0&&bb===0)sc+=2;if((ln===1||ln===4)&&(bb===1||bb===3))sc+=2;if((ln===1||ln===4)&&(bb===0||bb===2))sc-=1;}
+      if(sc>bs){bs=sc;best=k;}}
+    o.shift=best;
+  }
+  function gkmPlan(){
+    const o=gkmOpt,from=gkmClamp(o.from,1,gkm.bars),to=gkmClamp(Math.max(o.to,from),from,gkm.bars),nb=to-from+1,bps=+o.bps;
+    const chunks=Math.ceil(nb/bps),slots=[];for(let i=0;i<chunks&&o.slot+i<12;i++)slots.push(o.slot+i);
+    return {from,to,nb,bps,slots,cut:chunks>slots.length};
+  }
+  /* The whole range on the import grid: drum hits [step,lane,vel] and bass notes [step,note,len,vel]. */
+  function gkmEvents(){
+    const o=gkmOpt,pl=gkmPlan(),spb=GKM_SPB[o.res],tps=gkm.tpb/spb,t0=(pl.from-1)*gkm.tpb+(o.shift||0)*gkm.tpb/16,total=pl.nb*spb;
+    const bp=gkm.parts.find(x=>x.key===o.bass),dp=gkm.parts.find(x=>x.key===o.drums),drums=new Map(),bass=new Map();
+    if(dp)for(const n of dp.notes){const ln=GKM_LANE[n.n];if(ln==null)continue;const s=Math.round((n.t-t0)/tps);if(s<0||s>=total)continue;
+      const v=gkmClamp(n.n===37?Math.round(n.v*.5):n.v,1,127),k=s*8+ln;if((drums.get(k)?.[2]||0)<v)drums.set(k,[s,ln,v]);}
+    if(bp)for(const n of bp.notes){const s=Math.round((n.t-t0)/tps);if(s<0||s>=total)continue;const m=gkmClamp(n.n+12*o.oct,1,127),cur=bass.get(s);
+      if(cur&&cur[1]<=m)continue;bass.set(s,[s,m,Math.max(1,Math.round(n.dur/tps)),gkmClamp(n.v,1,127)]);}
+    return {spb,total,drums:[...drums.values()],bass:[...bass.values()].sort((a,b)=>a[0]-b[0])};
+  }
+  function gkmCount(){const e=gkmEvents();return {drums:e.drums.length,bass:e.bass.length};}
+  /* One SysEx dump per slot (cmd 01, or 04 parts over 1000 bytes); last byte 1 / 2 keeps the slot's bass / drums. */
+  function gkmMessages(sc,sl,bars,res,hits,notes,only){
+    const len=bars*GKM_SPB[res],body=[sc,sl,GKM_RES.indexOf(res),bars,(hits.length>>7)&127,hits.length&127];
+    for(const [s,l,v] of hits){const w=1|(v<<12);body.push(l,s,(w>>14)&127,(w>>7)&127,w&127);}
+    body.push((notes.length>>7)&127,notes.length&127);
+    for(const [s,n,l,v] of notes)body.push(s,n,0,gkmClamp(Math.min(l,len-s),1,127),v);
+    if(only)body.push(only);
+    const wrap=b=>[0xF0,0x7D,0x44,0x41,1,...b,b.reduce((a,x)=>a+x,0)&127,0xF7];
+    if(body.length+1<=1000)return [wrap([1,...body])];
+    const n=Math.ceil(body.length/900),out=[];for(let i=0;i<n;i++)out.push(wrap([4,sc,sl,i,n,...body.slice(i*900,(i+1)*900)]));return out;
+  }
+  async function gkmImport(){
+    const o=gkmOpt;if(!o.bass&&!o.drums)throw Error('Pick a bass part and/or a drum part first.');
+    if(gkState?.playing)throw Error('Stop playback before importing.');
+    gkmStop();const ev=gkmEvents(),pl=gkmPlan();
+    const useB=!!o.bass&&ev.bass.length>0,useD=!!o.drums&&ev.drums.length>0;
+    if(!useB&&!useD)throw Error('Nothing to import: bars '+pl.from+'–'+pl.to+' are empty for these parts. Nothing was changed.');
+    const only=useB&&useD?0:useD?1:2,cs=pl.bps*ev.spb,done=[];
+    for(let ci=0;ci<pl.slots.length;ci++){
+      const bars=Math.min(pl.bps,pl.nb-ci*pl.bps),lo=ci*cs,len=bars*ev.spb;
+      const hits=useD?ev.drums.filter(h=>h[0]>=lo&&h[0]<lo+len).map(([s,l,v])=>[s-lo,l,v]):[];
+      const notes=useB?ev.bass.filter(n=>n[0]>=lo&&n[0]<lo+len).map(([s,n,l,v])=>[s-lo,n,l,v]):[];
+      let status=255;
+      for(const m of gkmMessages(o.scene,pl.slots[ci],bars,o.res,hits,notes,only))status=await request('gk-sysex',{data:new Uint8Array(m)});
+      if(status===4)throw Error('Song memory full at '+GKM_SLOTS[pl.slots[ci]]+'. Imported: '+(done.join(', ')||'nothing')+'.');
+      if(status!==0)throw Error('The FM-1 refused '+GKM_SLOTS[pl.slots[ci]]+' (status '+status+').');
+      done.push(GKM_SLOTS[pl.slots[ci]]);
+    }
+    if(o.tempo)await request('gk-tempo',{bpm:gkmClamp(Math.round(o.bpm),40,240)});
+    say('Imported bars '+pl.from+'–'+pl.to+' into scene '+(o.scene+1)+': '+done.join(', ')+(only?(only===1?' (drums only; bass kept)':' (bass only; drums kept)'):'')+'.');
+  }
+  /* Preview: the bars as they will be imported, looping, played on GK's kit and bass. */
+  function gkmStop(){
+    if(!gkmPlay)return;clearInterval(gkmPlay.timer);if(gkmPlay.held!=null)send('gk-hit',{what:8+gkmPlay.held,velocity:0});
+    gkmPlay=null;gkmRender();
+  }
+  async function gkmStart(){
+    gkmStop();
+    if(!audioOn&&!muted)await start(true);
+    if(!audioOn){say('Sound is off: turn it on to hear the preview.');return;}
+    const ev=gkmEvents();if(!ev.drums.length&&!ev.bass.length){say('Nothing to play: these bars are empty for the chosen parts.');return;}
+    const stepMs=60000/gkmClamp(gkmOpt.bpm,40,240)*4/ev.spb,at=new Map();
+    for(const h of ev.drums)(at.get(h[0])||at.set(h[0],[]).get(h[0])).push(h);
+    for(const n of ev.bass)(at.get(n[0])||at.set(n[0],[]).get(n[0])).push(n);
+    const play={timer:0,t0:performance.now()+50,next:0,held:null,off:0,total:ev.total,stepMs,spb:ev.spb};gkmPlay=play;
+    play.timer=setInterval(()=>{
+      const now=performance.now();
+      while(play.t0+play.next*stepMs<=now+5){
+        const s=play.next%play.total;
+        if(play.held!=null&&play.next>=play.off){send('gk-hit',{what:8+play.held,velocity:0});play.held=null;}
+        for(const e of at.get(s)||[]){
+          if(e.length===3)send('gk-hit',{what:e[1],velocity:e[2]});
+          else{if(play.held!=null)send('gk-hit',{what:8+play.held,velocity:0});send('gk-hit',{what:8+e[1],velocity:e[3]});play.held=e[1];play.off=play.next+Math.min(e[2],play.total-s);}
+        }
+        play.next++;
+      }
+      const bar=Math.floor((play.next%play.total)/play.spb)+gkmPlan().from,el=$('gk-midi-pos');if(el)el.textContent='Bar '+bar;
+    },10);
+    gkmRender();
+  }
+  function gkmRender(){
+    const box=$('gk-midi-body');if(!box)return;
+    if(!gkm){box.innerHTML='<p class="sim-help">Load a Standard MIDI File (.mid), pick the bass part and/or the drum part and the bars to take (from bar X to bar Y). PREVIEW loops those bars on the FM-1\'s kit and bass; IMPORT splits them into slots (up to 4 bars each) from the slot you choose.</p>';return;}
+    const o=gkmOpt,pl=gkmPlan(),c=gkmCount(),esc=s=>String(s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+    const sel=(k,items)=>'<select data-gkm="'+k+'">'+items.map(([v,l])=>'<option value="'+esc(v)+'"'+(String(o[k])===String(v)?' selected':'')+'>'+esc(l)+'</option>').join('')+'</select>';
+    const parts=[['','— none —'],...gkm.parts.map(x=>[x.key,x.name+' ('+x.notes.length+')'])];
+    const lab=(t,h,wide)=>'<label'+(wide?' class="wide"':'')+'>'+t+h+'</label>';
+    box.innerHTML='<p class="sim-help">'+esc(gkm.file)+' · '+gkm.bars+' bars · '+Math.round(gkm.bpm)+' BPM'+(gkm.sig&&!(gkm.sig.n===4&&gkm.sig.d===4)?' · <b>'+gkm.sig.n+'/'+gkm.sig.d+': bars counted as 4/4</b>':'')+'</p>'+
+      '<div class="gk-midi-grid">'+lab('Bass part',sel('bass',parts),1)+lab('Drum part',sel('drums',parts),1)+
+      lab('From bar','<input type="number" data-gkm="from" min="1" max="'+gkm.bars+'" value="'+pl.from+'">')+lab('To bar','<input type="number" data-gkm="to" min="1" max="'+gkm.bars+'" value="'+pl.to+'">')+
+      lab('Grid',sel('res',[['16','1/16'],['16T','1/16T'],['8T','1/8T']]))+lab('Bars per slot',sel('bps',[[1,1],[2,2],[4,4]]))+
+      lab('Shift (1/16)',sel('shift',Array.from({length:25},(_,i)=>[i-12,(i>12?'+':'')+(i-12)])))+lab('Bass octave',sel('oct',[-2,-1,0,1,2].map(v=>[v,(v>0?'+':'')+v])))+
+      lab('Into scene',sel('scene',[[0,'SCENE 1'],[1,'SCENE 2']]))+lab('From slot',sel('slot',GKM_SLOTS.map((n,i)=>[i,n])))+
+      lab('Tempo','<input type="number" data-gkm="bpm" min="40" max="240" value="'+Math.round(o.bpm)+'">')+
+      '<label class="gk-midi-check"><input type="checkbox" data-gkm="tempo"'+(o.tempo?' checked':'')+'> Set the song tempo</label></div>'+
+      '<p class="sim-help">'+pl.nb+' bar'+(pl.nb>1?'s':'')+' → '+pl.slots.map(s=>GKM_SLOTS[s]).join(', ')+(pl.cut?' <b>(not enough slots: later bars are left out)</b>':'')+' · bass notes '+c.bass+' · drum hits '+c.drums+'. A part left at none (or empty in these bars) keeps the slot\'s own.</p>'+
+      '<div class="gk-midi-buttons"><button id="gk-midi-preview" data-sim>'+(gkmPlay?'■ Stop preview':'▶ Preview (loop)')+'</button><button id="gk-midi-import" class="primary" data-sim>Import</button></div>'+
+      '<p class="sim-help" id="gk-midi-pos">'+(gkmPlay?'Bar '+pl.from:'Preview loops bars '+pl.from+'–'+pl.to+' at the tempo above.')+'</p>';
+    for(const el of box.querySelectorAll('[data-gkm]'))el.onchange=()=>{
+      const k=el.dataset.gkm;o[k]=el.type==='checkbox'?el.checked:['bass','drums','res'].includes(k)?el.value:Number(el.value);
+      if(k==='from'&&o.to<o.from)o.to=o.from;if(k==='to'&&o.from>o.to)o.from=o.to;
+      if(k==='bass'||k==='drums'||k==='from')gkmAutoShift();
+      const wasPlaying=!!gkmPlay;gkmRender();if(wasPlaying&&k!=='tempo')action(gkmStart);
+    };
+    $('gk-midi-preview').onclick=()=>action(async()=>{if(gkmPlay)gkmStop();else await gkmStart();});
+    $('gk-midi-import').onclick=()=>action(async()=>{$('gk-midi-import').disabled=true;try{await gkmImport();}finally{gkmRender();}});
+  }
+  function gkMidiSetup(){
+    if($('gk-midi'))return;
+    const css=document.createElement('style');
+    css.textContent='@media(min-width:701px) and (max-width:1099px){#gk-midi{grid-column:2;grid-row:6;align-self:start}}#gk-midi .gk-midi-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}#gk-midi label{display:block;font-size:11px;color:#94a8b1;min-width:0}#gk-midi label.wide{grid-column:1/-1}#gk-midi select,#gk-midi input[type=number]{display:block;width:100%;min-width:0;margin-top:4px;padding:6px;font-size:12px;background:#111c23;border:1px solid #3e545e;color:inherit;border-radius:4px;box-sizing:border-box}#gk-midi .gk-midi-check{grid-column:1/-1;display:flex;gap:6px;align-items:center}#gk-midi .gk-midi-buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}#gk-midi .gk-midi-buttons button,#gk-midi .gk-midi-file{width:100%;margin:8px 0 0;padding:8px;font-size:11px}#gk-midi .sim-help{font-size:10px;color:#82989f;line-height:1.6;margin:8px 0 0;overflow-wrap:anywhere}#gk-midi .sim-help b{color:#e8c66a;font-weight:600}';
+    document.head.append(css);
+    const box=document.createElement('details');box.id='gk-midi';box.className='editor-more';
+    box.innerHTML='<summary>Import MIDI file</summary><button id="gk-midi-file" class="gk-midi-file" data-sim>Choose .mid file…</button><div id="gk-midi-body"></div>';
+    const home=$('sim-factory').closest('.preset-home')||$('sim-factory').closest('section')||document.body;home.append(box);
+    $('gk-midi-file').onclick=()=>{
+      const i=document.createElement('input');i.type='file';i.accept='.mid,.midi,audio/midi,audio/x-midi';
+      i.onchange=()=>action(async()=>{const f=i.files[0];if(!f)return;gkmStop();
+        const mf=gkmParse(await f.arrayBuffer());if(!mf.parts.length)throw Error('No notes in this MIDI file.');mf.file=f.name;gkm=mf;
+        const pk=gkmPick(mf),ps=mf.parts.filter(x=>x.key===pk.bass||x.key===pk.drums),b0=ps.length?Math.min(...ps.map(x=>x.b0)):1;
+        gkmOpt={bass:pk.bass,drums:pk.drums,from:b0,to:Math.min(mf.bars,b0+3),res:'16',bps:4,oct:0,shift:0,scene:gkState?.scene||0,slot:2,bpm:Math.round(mf.bpm),tempo:true};
+        gkmAutoShift();gkmRender();say('MIDI: '+f.name+' · '+mf.parts.length+' parts · '+mf.bars+' bars.');});
+      i.click();
+    };
+    gkmRender();
+  }
   function gkSetup(){
+    gkMidiSetup();
     gkLabel('sim-factory','Song slot');gkLabel('sim-track','Track');gkLabel('sim-source','Sound');
     FM1I18n.attr($('sim-factory'),'aria-label','GK song slot: choose one to load it');
     FM1I18n.attr($('sim-track'),'aria-label','GK track: drums or bass');

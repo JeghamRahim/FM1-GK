@@ -1835,8 +1835,10 @@ static void reply(const uint8_t *body, unsigned n)
     m[5 + n] = (uint8_t)(sum & 127U); m[6 + n] = 0xf7;
     if (fm1_midi_send_port(incoming.source, m, n + 7) == -1) (void)fm1_midi_send(m, n + 7);
 }
+static uint8_t last_ack = 255;   /* the workbench's MIDI file import reads it */
 static void ack(unsigned sc, unsigned sl, unsigned status)
 {
+    last_ack = (uint8_t)status;
     const uint8_t body[4] = {3, (uint8_t)sc, (uint8_t)sl, (uint8_t)status};
     reply(body, 4);
 }
@@ -1866,7 +1868,9 @@ static int decode(const uint8_t *b, unsigned n)
         if (vel > p.dvel[at]) p.dvel[at] = (uint8_t)vel;
     }
     unsigned notes = (unsigned)b[k] << 7 | b[k + 1]; k += 2;
-    if (k + notes * 5U != n) return 2;
+    /* An optional last byte: 1 only the drums, 2 only the bass are new; the slot keeps its other part. */
+    unsigned body = k + notes * 5U, only = body + 1U == n ? b[n - 1] : 0U;
+    if (only > 2 || (n != body && n != body + 1U)) return 2;
     for (unsigned h = 0; h < notes; ++h, k += 5) {
         unsigned step = b[k], note = b[k + 1], flags = b[k + 2], length = b[k + 3], vel = b[k + 4];
         if (step >= len || !note) continue;
@@ -1876,6 +1880,18 @@ static int decode(const uint8_t *b, unsigned n)
         p.bvel[at] = (uint8_t)vel;
         p.bflag[at] = (uint8_t)(flags & 3U);
         p.blen[at] = (uint8_t)clamp_len((int)((length < 1 ? 1 : length) * GK_TICKS_BAR / spb));
+    }
+    if (only) {   /* the kept part repeats to fill the new length, or is cut, as a part paste */
+        const struct gk_pattern *o = &store[sc][sl];
+        unsigned cells = cells_of(&p), from = cells_of(o), end = bars_of(&p) * GK_TICKS_BAR;
+        for (unsigned i = 0; i < cells; ++i) {
+            unsigned j = i % from;
+            if (only == 2) { p.drum[i] = o->drum[j]; p.dvel[i] = o->dvel[j]; }
+            else {
+                p.note[i] = o->note[j]; p.bvel[i] = o->bvel[j]; p.bflag[i] = o->bflag[j]; p.blen[i] = o->blen[j];
+                if (p.note[i] && gk_cell_tick(i) + p.blen[i] > end) p.blen[i] = (uint8_t)(end - gk_cell_tick(i));
+            }
+        }
     }
     undo = store[sc][sl];
     store[sc][sl] = p;
@@ -2305,6 +2321,13 @@ __attribute__((export_name("sim_gk_choose"))) int sim_gk_choose(unsigned which, 
 }
 /* Load song slot n (an empty slot starts a new song): 0 done, 1 playing, <0 error. */
 __attribute__((export_name("sim_gk_song_load"))) int sim_gk_song_load(unsigned n) { return gk_song_load(n); }
+/* MIDI file import: the last slot dump's ACK status (255 none yet, 254 still waiting), then cleared. */
+__attribute__((export_name("sim_gk_ack"))) unsigned sim_gk_ack(void)
+{
+    if (incoming.length) return 254;
+    unsigned r = last_ack; last_ack = 255; return r;
+}
+__attribute__((export_name("sim_gk_set_tempo"))) void sim_gk_set_tempo(unsigned bpm) { gk_tempo_edit((int)bpm - (int)gk_tempo()); }
 /* "name|slot|n0|n1|...|n7" (empty slots: -). */
 __attribute__((export_name("sim_gk_songs"))) const char *sim_gk_songs(void)
 {
