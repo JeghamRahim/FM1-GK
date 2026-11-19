@@ -210,6 +210,7 @@ static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the 
 /* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
 /* HOME cycles the pads (0), TRACKS (1), the drum kit list (2), the bass preset list (3). */
 static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* SEQ: last drum lane */
+static unsigned gk_list_bass;   /* HOME pages 3-4: the keys play the bass (K4), else the drums */
 static unsigned gk_osc_page;   /* EDIT: SYNTH page 1.. (0 off) */
 static unsigned gk_sends_page, gk_sends_part;   /* FX: on a SENDS page 1-4 (reverb delay chorus dist), its part 0-2 */
 /* FX page 1..GK_FX_SEQ, or 0: the pads. */
@@ -258,7 +259,7 @@ static unsigned gk_keys_bass(void)
     if (gk_mod_page == GK_MOD_LFO) return gk_mod_target[GK_MOD_LFO] == 1;
     if (gk_sends_page) return gk_sends_part == 2;
     if (gk_fx_page) return gk_fx_page > GK_FX_MAIN && gk_fx_target() == 1;   /* the BASS EQ / COMP pages */
-    if (gk_track_page == 3) return 1;
+    if (gk_track_page >= 2) return gk_list_bass;
     if (gk_track_page == 1) return gk_track_sel == 1;
     return 0;
 }
@@ -1750,10 +1751,11 @@ static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, un
         text(8, y + 3, line, 1, on ? AMBER : TEXT, bg);
         if (on) text(208, y + 3, "<", 1, AMBER, bg);
     }
-    if (cache->hint_cache != 0x7a13U + kits + (unsigned)(gk_bass_oct + 2) * 2U) {
-        cache->hint_cache = 0x7a13U + kits + (unsigned)(gk_bass_oct + 2) * 2U;
+    unsigned hs = 0x7a13U + kits + (unsigned)(gk_bass_oct + 2) * 2U + gk_list_bass * 16U;
+    if (cache->hint_cache != hs) {
+        cache->hint_cache = hs;
         paint_fill(0, 229, 240, 11, BACK);
-        char h[40] = "K3 CHOOSE   BASS KEYS ", o[16]; gk_oct_text(o); strcat(h, o);
+        char h[40] = "K3 CHOOSE  K4 KEYS ", o[16]; strcat(h, gk_list_bass ? "BASS  " : "DRUMS  "); gk_oct_text(o); strcat(h, o);
         text(4, 231, h, 1, DIM, BACK);
     }
 }
@@ -3023,6 +3025,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* HOME on the pads: the TRACKS view, and back. */
             gk_home_used = 1;
             gk_track_page = (gk_track_page + 1U) % 4U;   /* pads > TRACKS > drum kits > bass presets */
+            if (gk_track_page >= 2) gk_list_bass = gk_track_page == 3;   /* each list starts on its own sound */
             cache->title_cache = ~0U; cache->middle_cache = ~0U;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
             if (!paint_rendering) (void)gk_hits_take();
@@ -3244,6 +3247,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (gk_tracks_here && gk_track_page >= 2) {
             /* Preset list: K3 moves through it; the sound changes at once. */
             if (e[4]) { gk_sound_step(gk_track_page == 2, e[4]); gk_track_sel = gk_track_page == 2 ? 0U : 1U; }
+            if (e[5]) { gk_list_bass = e[5] > 0; cache->hint_cache = ~0U; }   /* K4: the keys play the drums / bass */
             goto controls_done;
         }
         if (gk_arp_page) {
