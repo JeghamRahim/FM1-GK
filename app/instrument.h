@@ -323,8 +323,11 @@ void groove_sequence_keep_transport(unsigned restore);
 unsigned groove_lock_parameter_count(unsigned track);
 const char *groove_lock_parameter_name(unsigned track, unsigned parameter);
 struct groove_project *groove_project_scratch(void); /* control-only, transient */
-/* Project sectors stay at 0..68 KiB; a single shared 456 KiB sample bank follows. */
-enum { GROOVE_SAMPLE_OFFSET = 69632, GROOVE_SAMPLE_BYTES = 466944,
+/* Project sectors stay at 0..68 KiB; a single shared 272 KiB sample bank follows.
+ * Groove Keystone: the user area is 184 KiB smaller than M-VAVE's (340 KiB, not 524)
+ * so the GK firmware fits; it ends where it did, so the sectors counted from its end
+ * (tuning, DX7 library, GK scenes, songs, presets) keep their places in Flash. */
+enum { GROOVE_SAMPLE_OFFSET = 69632, GROOVE_SAMPLE_BYTES = 278528,
        GROOVE_FLASH_BYTES = GROOVE_SAMPLE_OFFSET + GROOVE_SAMPLE_BYTES };
 /* Five final sectors hold the four DX7 banks and tuning/session preferences.
  * New sample transfers stop before them. Larger legacy banks stay readable;

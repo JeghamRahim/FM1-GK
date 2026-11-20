@@ -10,7 +10,7 @@ using System.Text;
 namespace FM1 {
 public static class Package {
     const int Area = 0x4000, EntryPoint = 0x02000120, AppData = 0x120;
-    const int FlashLimit = 0xff000, UserSize = 536576, BtSize = 4096, MinimumVm = 32768;
+    const int FlashLimit = 0xff000, UserSize = 348160, BtSize = 4096, MinimumVm = 32768;
     const ushort PublicCode = 0x980f;
     static readonly ushort[] CrcTable = MakeCrcTable();
     static ushort[] MakeCrcTable() {

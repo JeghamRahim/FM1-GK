@@ -23,8 +23,11 @@
           c.memory.grow((snapshot.byteLength - c.memory.buffer.byteLength) / 65536);
           new Uint8Array(c.memory.buffer).set(new Uint8Array(snapshot));
         } else {
-          const saved = flash?.length === 536576;
-          if (saved) new Uint8Array(c.memory.buffer,c.sim_flash(),536576).set(flash);
+          /* GK: the user area is 348160 bytes (was 536576); it ends where it did, so an
+             older save keeps its last 348160 bytes (GK songs, presets, DX7 banks, tuning). */
+          if (flash?.length === 536576) flash = flash.slice(536576 - 348160);
+          const saved = flash?.length === 348160;
+          if (saved) new Uint8Array(c.memory.buffer,c.sim_flash(),348160).set(flash);
           c.sim_boot(saved ? 0 : 1);
         }
         this.lastFrame = this.lastFlash = -1;
@@ -157,7 +160,7 @@
           message.pixelBands=bands;this.lastFrame=revision;
         }
         const flash=c.sim_flash_revision();
-        if(flash!==this.lastFlash){message.flash=new Uint8Array(c.memory.buffer,c.sim_flash(),536576).slice();this.lastFlash=flash;}
+        if(flash!==this.lastFlash){message.flash=new Uint8Array(c.memory.buffer,c.sim_flash(),348160).slice();this.lastFlash=flash;}
         return message;
       }
     };
