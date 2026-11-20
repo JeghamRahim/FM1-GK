@@ -2158,6 +2158,34 @@ static void gk_comp_needle(unsigned force)
     gk_comp_meter(r10);
     gk_dy = dy;
 }
+/* A wave's shape drawn in a w x h box, two cycles (shape: SINE TRI SAW SQUARE PULSE NOISE,
+ * as the names a value can have); returns 0 for a value that is no wave. */
+static unsigned gk_wave_shape(const char *v)
+{
+    static const char *const names[6] = {"SINE", "TRI", "SAW", "SQUARE", "PULSE", "NOISE"};
+    for (unsigned i = 0; i < 6; ++i) if (!strcmp(v, names[i])) return i + 1U;
+    return 0;
+}
+static void gk_wave(unsigned x, unsigned y, unsigned w, unsigned h, unsigned shape, uint16_t col, uint16_t bg)
+{
+    paint_fill(x, y + h / 2U, w, 1, bg == PANEL ? GKC_RING : PANEL);   /* the zero line */
+    int prev = -1; uint32_t r = 0x9e3779b9U;
+    for (unsigned i = 0; i < w; ++i) {
+        float t = (float)(i * 2U % w) / (float)w, v;   /* phase 0..1, two cycles */
+        switch (shape) {
+        case 1: v = gk_sin((t < 0.5f ? t : t - 1.0f) * 6.2831853f); break;
+        case 2: v = t < 0.25f ? 4.0f * t : t < 0.75f ? 2.0f - 4.0f * t : 4.0f * t - 4.0f; break;
+        case 3: v = 2.0f * t - 1.0f; break;
+        case 4: v = t < 0.5f ? 1.0f : -1.0f; break;
+        case 5: v = t < 0.2f ? 1.0f : -1.0f; break;
+        default: r = r * 1664525U + 1013904223U; v = (float)(int)(r >> 24) / 128.0f - 1.0f; break;
+        }
+        int yy = (int)y + (int)((1.0f - v) * 0.5f * (float)(h - 2) + 0.5f);
+        int lo = prev < 0 || yy < prev ? yy : prev, hi = prev < 0 || yy > prev ? yy : prev;
+        paint_fill(x + i, (unsigned)lo, 1, (unsigned)(hi - lo + 2), col);
+        prev = yy;
+    }
+}
 /* The four knob tiles of a GK page (K1-K4: label, value). Moved up pages (gk_dy) get
  * the freed rows: taller tiles from row 106 to 222, values in large type. */
 static __attribute__((noinline)) void gk_tiles(const struct gk_fx_view *view)
@@ -2171,6 +2199,12 @@ static __attribute__((noinline)) void gk_tiles(const struct gk_fx_view *view)
         char label[16] = "K1 "; label[1] = (char)('1' + k);
         strncat(label, view->label[k], 12);
         text(x + 6, y + (big ? 7U : 5U), label, 1, DIM, PANEL);
+        unsigned shape = gk_wave_shape(view->value[k]);
+        if (shape) {   /* a wave: its shape instead of its name */
+            if (big) gk_wave(x + 8, y + 21, 98, 28, shape, colors[k], PANEL);
+            else gk_wave(x + 8, y + 17, 98, 16, shape, colors[k], PANEL);
+            continue;
+        }
         unsigned size = big && strlen(view->value[k]) <= 6 ? 3U : 2U;
         text(x + 6, big ? y + (size == 3 ? 25U : 29U) : y + 18U, view->value[k], size, colors[k], PANEL);
     }
