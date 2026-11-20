@@ -868,6 +868,15 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
         {"LOW FREQ", "LOW", "LO MID FREQ", "LO MID"}, {"HI MID FREQ", "HI MID", "HIGH FREQ", "HIGH"},
         {"HI CUT", "SLOPE", NULL, NULL}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
+    if (fx == (GK_FX_MORE | GK_FX_REVERB)) {
+        static const char *const types[4] = {"HALL", "PLATE", "ROOM", "GATE"};
+        const struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
+        view->label[0] = "PRE-DELAY"; view->label[1] = "TYPE";
+        int ms = (int)(f->pd * 1000.0f + 0.5f);
+        if (ms) { put_number(view->value[0], ms); strcat(view->value[0], "ms"); } else strcpy(view->value[0], "OFF");
+        strcpy(view->value[1], types[f->ir < 4 ? f->ir : 0]);
+        return;
+    }
     if (fx >= GK_FX_PAGES) return;
     for (unsigned k = 0; k < 4; ++k) view->label[k] = labels[fx][k];
     if (fx < GK_FX_EQ) {
@@ -906,7 +915,17 @@ static float stepf(float v, int delta, float step, float lo, float hi)
 }
 void gk_fx_knob(unsigned fx, unsigned knob, int delta)
 {
-    if (!delta || fx >= GK_FX_PAGES || knob > 3) return;
+    if (!delta || knob > 3) return;
+    if (fx == (GK_FX_MORE | GK_FX_REVERB)) {
+        struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
+        if (knob == 0) f->pd = (float)(int)(stepf(f->pd * 1000.0f + 0.5f, delta, 1, 0, 100)) / 1000.0f;
+        else if (knob == 1) { int t = (int)f->ir + (delta > 0 ? 1 : -1); f->ir = (uint8_t)(t < 0 ? 0 : t > GKE_IR_GATE ? GKE_IR_GATE : t); }
+        else return;
+        f->preset = 255;
+        sound_publish(); mark_dirty(fm1_millis());
+        return;
+    }
+    if (fx >= GK_FX_PAGES) return;
     if (fx < GK_FX_EQ) {
         unsigned i = page_fx[fx];
         struct gke_fx *f = &snd.fx[i];

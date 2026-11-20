@@ -176,10 +176,10 @@ static unsigned gk_arp_page;   /* the bass ARPEGGIATOR page (hold ARP) */
 /* The EQ and COMP pages come twice: the drums', then the bass's (GK_FX_BASS). */
 /* FX steps through pages 1..GK_FX_MAIN (the 4 FX slots and their sends), SEL through the
  * rest (the EQ and COMP pages). */
-enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 24, GK_FX_MAIN = 16 };
+enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 25, GK_FX_MAIN = 17 };
 #define GK_SENDS(slot) GK_FX_SENDS | (slot), GK_FX_SENDS | 4 | (slot), GK_FX_SENDS | 8 | (slot)
 static const uint8_t gk_fx_order[GK_FX_SEQ] = {
-    GK_FX_REVERB, GK_SENDS(0), GK_FX_DELAY, GK_SENDS(1), GK_FX_CHORUS, GK_SENDS(2), GK_FX_DRIVE, GK_SENDS(3),
+    GK_FX_REVERB, GK_FX_MORE | GK_FX_REVERB, GK_SENDS(0), GK_FX_DELAY, GK_SENDS(1), GK_FX_CHORUS, GK_SENDS(2), GK_FX_DRIVE, GK_SENDS(3),
     GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_EQ_CUT, GK_FX_COMP,
     GK_FX_BASS | GK_FX_EQ, GK_FX_BASS | GK_FX_EQ_FREQ, GK_FX_BASS | GK_FX_EQ_CUT, GK_FX_BASS | GK_FX_COMP};
 /* Groove Keystone: SEQ on the GK page opens the step grid of one slot:
@@ -227,7 +227,7 @@ static void gk_fx_goto(unsigned pg)
         else if ((e & 15U) >= GK_FX_EQ && (gk_fx_target() == 1 || (e & 15U) != GK_FX_COMP)) gk_fx_target_set(0);
     }
 }
-/* "FX n/16 " or "SEL n/8 " */
+/* "FX n/17 " or "SEL n/8 " */
 static void gk_fx_title(char *t, unsigned pg)
 {
     unsigned sel = pg > GK_FX_MAIN, n = sel ? pg - GK_FX_MAIN : pg, of = sel ? GK_FX_SEQ - GK_FX_MAIN : GK_FX_MAIN;
@@ -2182,6 +2182,7 @@ static __attribute__((noinline)) void gk_draw(void)
         for (unsigned k = 0; k < 4; ++k) {
             unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
             paint_fill(x, y, 114, 38, PANEL);
+            if (!view.label[k]) continue;   /* a knob the page doesn't use */
             char label[16] = "K1 "; label[1] = (char)('1' + k);
             strncat(label, view.label[k] ? view.label[k] : "", 12);
             text(x + 6, y + 5, label, 1, DIM, PANEL);
@@ -2237,10 +2238,10 @@ static __attribute__((noinline)) void gk_draw(void)
     if (gk_fx_page && !gk_sends_page) {
         /* FX page: name, preset, four knobs. */
         static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOWS", "EQ HIGHS", "HI CUT", "COMP"};
-        unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U, preset = gk_fx_preset(fx);
+        unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U, preset = gk_fx_preset(fx), more = gk_fx_order[gk_fx_page - 1U] & GK_FX_MORE;
         unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
         if (reduction > 20U) reduction = 20U;
-        struct gk_fx_view view; gk_fx_view(fx, &view);
+        struct gk_fx_view view; gk_fx_view(fx | more, &view);
         const char *target = gk_fx_target_name(fx);
         uint32_t sig = signature(gk_fx_page * 7919U + fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
         if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
@@ -2253,6 +2254,7 @@ static __attribute__((noinline)) void gk_draw(void)
         unsigned lane = fx == GK_FX_COMP && gk_fx_target() >= 2;
         if (fx >= GK_FX_EQ && !lane) { strcat(title, target); strcat(title, " "); }
         strcat(title, names[fx]);
+        if (more) strcat(title, " 2");
         if (lane) { strcat(title, " "); strcat(title, target); }
         text(8, 88, title, 2, TEXT, BACK);
         char pg[12]; gk_fx_title(pg, gk_fx_page); pg[strlen(pg) - 1U] = 0;
@@ -3533,7 +3535,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U;
             if (e[1]) gk_fx_target_step(fx, e[1]);                          /* ALGORITHM: the drums' COMP page: the track or a lane */
             if (e[6]) gk_fx_preset_step(fx, e[6]);
-            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx, k, e[2 + k]);
+            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx | (gk_fx_order[gk_fx_page - 1U] & GK_FX_MORE), k, e[2 + k]);
             goto controls_done;
         }
         if (gk_track_page == 1) {

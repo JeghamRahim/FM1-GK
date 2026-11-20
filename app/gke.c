@@ -1036,7 +1036,7 @@ static AC void fx_render(float *outL, float *outR)
         if (absf(fx.ret[i] - tgt) < 0.0005f) fx.ret[i] = tgt;
     }
     const struct gke_fx *rv = &live.fx[GKE_FX_REVERB];
-    unsigned pd = (unsigned)(clampf(rv->pd, 0, 0.05f) * FS);
+    unsigned pd = (unsigned)(clampf(rv->pd, 0, 0.1f) * FS);   /* up to 100 ms (PRE holds 185 ms with the early reflections) */
     float dsec = gke_divs[live.fx[GKE_FX_DELAY].p[0] < (float)GKE_DIVS ? (unsigned)live.fx[GKE_FX_DELAY].p[0] : 4U] * 60.0f / maxf(eff_bpm(), 20.0f);
     float dtgt = clampf(dsec * FS * 0.5f, 2.0f, (float)(DLY - 4)), dk = tc_coef(0.05f) * 2.0f, fb = live.fx[GKE_FX_DELAY].p[1] * 0.92f;
     float cdep = live.fx[GKE_FX_CHORUS].p[1] * 0.006f * FS, crate = live.fx[GKE_FX_CHORUS].p[0] / FS;

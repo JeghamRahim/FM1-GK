@@ -134,6 +134,8 @@ unsigned gk_kit_wants_samples(unsigned kit); /* a sampled kit in the web app */
  * CHORUS third, as in the web app.) */
 enum { GK_FX_REVERB, GK_FX_DELAY, GK_FX_DRIVE, GK_FX_ENGINE,
        GK_FX_CHORUS = GK_FX_ENGINE, GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_EQ_CUT, GK_FX_COMP, GK_FX_PAGES };   /* EQ: LOW + LO MID, HI MID + HIGH, HI CUT */
+/* gk_fx_view / gk_fx_knob: GK_FX_MORE | GK_FX_REVERB is the reverb's second page (pre-delay, type). */
+enum { GK_FX_MORE = 0x40 };
 struct gk_fx_view { const char *label[4]; char value[4][8]; };
 void gk_fx_preset_step(unsigned fx, int delta);
 unsigned gk_fx_preset(unsigned fx);                 /* GK_NONE = edited / none */
