@@ -9,14 +9,23 @@
 #define LOCK() uint32_t lock_state_ = fm1_device_irq_save()
 #define UNLOCK() fm1_device_irq_restore(lock_state_)
 #else
-#define LOCK() do {} while (0)
-#define UNLOCK() do {} while (0)
+/* The same shape as the device's (a declaration), so the preview build catches what the device build would. */
+#define LOCK() uint32_t lock_state_ = 0
+#define UNLOCK() (void)lock_state_
 #endif
 
 #define FS 44100.0f
 #define AC FM1_AUDIO_CODE
 #define AD FM1_AUDIO_DATA
 #define GI static inline __attribute__((always_inline))
+/* The CPU's freed data-cache ways (28 KiB, the linker's cache_ram). The FM1 package
+ * carries .cache_ram_data (copied there at boot), not a zero-filled section, so these
+ * go in it as data; gke_init clears them as well. */
+#ifndef FM1_OPEN_WEB
+#define CACHE_RAM __attribute__((section(".app"), aligned(4)))
+#else
+#define CACHE_RAM
+#endif
 #define PI 3.14159265f
 #define TAU 6.28318531f
 
@@ -575,8 +584,23 @@ static AC void out_bass_on(unsigned note, unsigned vel, unsigned legato)
 static uint8_t samples_ready;
 static const uint8_t *kit_data[GK_LANES];
 static uint32_t kit_frames[GK_LANES];
-enum { KIT_RAM = 98304 };                  /* about 4.3 s of SEA5 sound per kit */
-static uint8_t kit_ram[KIT_RAM];
+/* The sampled kit plays from the sample bank in Flash. While the app writes Flash
+ * (gke_flash_write / erase) the audio must not read it: gke_render outputs silence. */
+static volatile uint8_t flash_busy;
+int gke_flash_write(uint32_t offset, const void *data, size_t bytes)
+{
+    flash_busy = 1; __asm__ volatile("" ::: "memory");   /* single core: the next audio block sees it */
+    int r = fm1_flash_write(offset, data, bytes);
+    __asm__ volatile("" ::: "memory"); flash_busy = 0;
+    return r;
+}
+int gke_flash_erase(uint32_t offset)
+{
+    flash_busy = 1; __asm__ volatile("" ::: "memory");
+    int r = fm1_flash_erase(offset);
+    __asm__ volatile("" ::: "memory"); flash_busy = 0;
+    return r;
+}
 
 /* AudioParam automation: linear ramp, then setTargetAtTime. */
 struct ramp { float v, inc; uint32_t n; float tgt, k; };
@@ -735,7 +759,7 @@ GI float osc(unsigned wave, float ph, float dt, float pw)
     default: return rnd() * 0.85f;
     }
 }
-enum { KS_MAX = 2048 };
+enum { KS_MAX = 1536 };   /* lowest string note about 29 Hz (A#0) */
 struct ks { uint8_t on; uint16_t n, i; float damp, fph, fdt, fe, fem, t, norm, fund;
             float pop, pe, pem, pph, pdt, pn;   /* slap: a bright noise click and a sine 2 octaves up */
             struct ramp amp; uint32_t left; float line[KS_MAX]; };
@@ -760,7 +784,7 @@ static struct {
     unsigned coef_n;
     struct ks ks[2]; uint8_t ks_cur;
 } bv;
-static float ks_tmp[KS_MAX];
+static int16_t ks_tmp[KS_MAX];   /* the pluck before the comb, x 16384 */
 static float lfo_val[2];               /* drums, bass: current LFO output -1..1 */
 GI float vel_of(unsigned v) { return (float)v / 127.0f; }
 static AC void ks_start(struct ks *k, float midi, float vel)
@@ -774,9 +798,9 @@ static AC void ks_start(struct ks *k, float midi, float vel)
     if (N > KS_MAX) N = KS_MAX;
     float y = 0, peak = 0;
     float bright = c->bright * (0.75f + 0.35f * vel);   /* harder hits are brighter */
-    for (unsigned i = 0; i < N; ++i) { y += (rnd() - y) * bright; ks_tmp[i] = y; }
+    for (unsigned i = 0; i < N; ++i) { y += (rnd() - y) * bright; ks_tmp[i] = (int16_t)clampf(y * 16384.0f, -32767, 32767); }
     unsigned off = (unsigned)((float)N * c->pos + 0.5f); if (off < 1) off = 1;
-    for (unsigned i = 0; i < N; ++i) { k->line[i] = ks_tmp[i] - ks_tmp[(i + off) % N] * 0.8f; if (absf(k->line[i]) > peak) peak = absf(k->line[i]); }
+    for (unsigned i = 0; i < N; ++i) { k->line[i] = ((float)ks_tmp[i] - (float)ks_tmp[(i + off) % N] * 0.8f) * (1.0f / 16384.0f); if (absf(k->line[i]) > peak) peak = absf(k->line[i]); }
     k->n = (uint16_t)N; k->i = 0; k->damp = c->damp; k->fph = 0; k->fdt = f / FS; k->fe = 1; k->fem = decay_mul(c->fdec); k->t = 0;
     k->fund = c->fund; k->norm = 0.9f / (peak + c->fund);
     k->pop = c->pop * (0.5f + 0.5f * vel); k->pe = 1; k->pem = decay_mul(0.012f); k->pph = 0; k->pdt = 4.0f * f / FS; k->pn = 0;
@@ -1030,14 +1054,28 @@ static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, f
 
 /* ------------------------------------------------------------------- FX */
 enum { RV_A = 1557, RV_B = 1867, RV_C = 2251, RV_D = 2719, RV_TOTAL = RV_A + RV_B + RV_C + RV_D,
-       PRE = 8192, AP_TOTAL = 142 + 107 + 379 + 277, DLY = 32768, CHO = 2048 };
+       PRE = 6656, AP_TOTAL = 142 + 107 + 379 + 277, DLY = 20480, CHO = 2048 };   /* PRE: 100 ms + the early reflections (47 ms) */
 static AD const uint16_t rv_len[4] = {RV_A, RV_B, RV_C, RV_D};
 static AD const uint16_t ap_len[4] = {142, 107, 379, 277};
 static AD const float er_t[16] = {0.0043f, 0.0071f, 0.0094f, 0.0122f, 0.0151f, 0.0177f, 0.0203f, 0.0236f,
                                   0.0262f, 0.0291f, 0.0318f, 0.0347f, 0.0371f, 0.0402f, 0.0433f, 0.0466f};
 static AD const float er_s[16] = {1, -1, 1, 1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, -1, 1};
-static int16_t rv_buf[RV_TOTAL], pre_buf[PRE], dly_buf[DLY];
-static float ap_buf[AP_TOTAL], cho_buf[CHO];
+static CACHE_RAM int16_t rv_buf[RV_TOTAL];
+static CACHE_RAM float ap_buf[AP_TOTAL];
+static CACHE_RAM int16_t cho_buf[CHO];   /* x 8192, as the others */
+static int16_t pre_buf[PRE], dly_buf[DLY];
+static volatile uint8_t delay_lent;
+void *gke_delay_borrow(size_t bytes)
+{
+    if (bytes > sizeof dly_buf || delay_lent) return NULL;
+    delay_lent = 1; __asm__ volatile("" ::: "memory");   /* single core: the audio is not inside the delay now */
+    return dly_buf;
+}
+void gke_delay_return(void)
+{
+    memset(dly_buf, 0, sizeof dly_buf);
+    __asm__ volatile("" ::: "memory"); delay_lent = 0;
+}
 static struct {
     unsigned rv_pos[4], ap_pos[4], pre_w, aps, er_n, er_d[16];
     float g[4], lp[4], dk, wet, gate, gate_t, er_g[16], er_amp;
@@ -1150,8 +1188,9 @@ static AC void fx_render(float *outL, float *outR)
             }
             l += bq_run(&fx.damp[0], wl) * fx.ret[0]; r += bq_run(&fx.damp[1], wr) * fx.ret[0];
         }
-        /* delay: mono line at 22.05 kHz, tone lowpass in the feedback loop */
-        if (fx.ret[1] > 0) {
+        /* delay: mono line at 22.05 kHz (up to 0.93 s), tone lowpass in the feedback loop;
+         * silent while the control task borrows its buffer (gke_delay_borrow) */
+        if (fx.ret[1] > 0 && !delay_lent) {
             fx.dly_in += (send_buf[1][0][k] + send_buf[1][1][k]) * 0.25f;
             if (fx.dly_half) {
                 fx.dly_t += (dtgt - fx.dly_t) * dk;
@@ -1169,12 +1208,12 @@ static AC void fx_render(float *outL, float *outR)
         }
         /* chorus: two taps around 18 ms, swept in opposite directions, panned hard */
         if (fx.ret[2] > 0) {
-            cho_buf[fx.cho_w] = send_buf[2][0][k] + send_buf[2][1][k];
+            cho_buf[fx.cho_w] = (int16_t)clampf((send_buf[2][0][k] + send_buf[2][1][k]) * 8192.0f, -32767, 32767);
             fx.cho_ph += crate; if (fx.cho_ph >= 1) fx.cho_ph -= 1;
             float s = sinf_(TAU * fx.cho_ph), out[2];
             for (unsigned c = 0; c < 2; ++c) {
                 float rp = (float)fx.cho_w - (0.018f * FS + (c ? -s : s) * cdep); if (rp < 0) rp += CHO;
-                unsigned i0 = (unsigned)rp; float fr = rp - (float)i0, a = cho_buf[i0 % CHO], b = cho_buf[(i0 + 1U) % CHO];
+                unsigned i0 = (unsigned)rp; float fr = rp - (float)i0, a = (float)cho_buf[i0 % CHO] * (1.0f / 8192.0f), b = (float)cho_buf[(i0 + 1U) % CHO] * (1.0f / 8192.0f);
                 out[c] = a + (b - a) * fr;
             }
             fx.cho_w = (fx.cho_w + 1U) % CHO;
@@ -1523,6 +1562,10 @@ static AC void design_all(void)
 AC void gke_render(int32_t *out)
 {
     static float mixL[FM1_BLOCK_FRAMES], mixR[FM1_BLOCK_FRAMES];
+    if (flash_busy) {   /* the app is writing Flash: no audio code may touch it (kit, tables) */
+        for (unsigned k = 0; k < 2U * FM1_BLOCK_FRAMES; ++k) out[k] = 0;
+        return;
+    }
     if (live_dirty || !designed) { live_dirty = 0; designed = 1; design_all(); }
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         mixL[k] = mixR[k] = 0; bass_buf[k] = 0; drum_buf[0][k] = drum_buf[1][k] = 0;
@@ -1606,6 +1649,7 @@ AC void gke_render(int32_t *out)
 /* -------------------------------------------------------------- control */
 void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS])
 {
+    memset(rv_buf, 0, sizeof rv_buf); memset(ap_buf, 0, sizeof ap_buf); memset(cho_buf, 0, sizeof cho_buf);   /* cache RAM */
     pats = patterns;
     struct gke_sound s; gke_defaults(&s);
     tp.running = 0; tp.scene = 0; tp.slot = tp.active_var = GK_V1;
@@ -1635,20 +1679,16 @@ void gke_publish(const struct gke_sound *s)
 }
 void gke_samples_bind(const uint8_t *const data[GK_LANES], const uint32_t bytes[GK_LANES], const uint32_t frames[GK_LANES])
 {
-    LOCK(); samples_ready = 0; UNLOCK();
-    uint32_t at = 0;
+    { LOCK(); samples_ready = 0; UNLOCK(); }
     for (unsigned l = 0; l < GK_LANES; ++l) {
         kit_data[l] = NULL; kit_frames[l] = 0;
         if (!data || !data[l] || !frames[l]) continue;
-        uint32_t n = bytes[l];
-        if (n > KIT_RAM - at) n = (KIT_RAM - at) / 228U * 228U;   /* too long: keep what fits */
+        uint32_t n = bytes[l] / 228U * 228U;
         if (!n) continue;
-        memcpy(kit_ram + at, data[l], n);
-        kit_data[l] = kit_ram + at;
+        kit_data[l] = data[l];   /* in Flash */
         kit_frames[l] = n / 228U * 320U < frames[l] ? n / 228U * 320U : frames[l];
-        at += n;
     }
-    LOCK(); samples_ready = 1; UNLOCK();
+    { LOCK(); samples_ready = 1; UNLOCK(); }
 }
 void gke_transport_read(struct gke_transport *t) { LOCK(); *t = tp; UNLOCK(); }
 void gke_start(unsigned scene, unsigned slot)

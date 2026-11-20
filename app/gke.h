@@ -18,6 +18,7 @@
  * the control task; settings are copied to the audio side by gke_publish. */
 #ifndef FM1_GKE_H
 #define FM1_GKE_H
+#include <stddef.h>
 #include <stdint.h>
 #include "fm1.h"
 #include "gk.h"
@@ -120,6 +121,10 @@ unsigned gke_ext_tempo10(void);   /* the followed MIDI clock's tempo x 10, 0 = n
 /* Control task. */
 void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS]);
 void gke_publish(const struct gke_sound *s);    /* new settings to the audio */
+/* The delay line's buffer lent to the control task for a moment (song loading): the
+ * delay is silent until it comes back cleared. NULL if too small or already lent. */
+void *gke_delay_borrow(size_t bytes);
+void gke_delay_return(void);
 /* Sampled kit: bind 8 SEA5 pads (lane order) or NULL, copied into RAM. */
 void gke_samples_bind(const uint8_t *const data[GK_LANES], const uint32_t bytes[GK_LANES], const uint32_t frames[GK_LANES]);
 

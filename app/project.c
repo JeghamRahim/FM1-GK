@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "gk_flash.h"
 
 /* One sector per project, plus one shared staging sector. Device settings fit
  * after the last slot's project; changing settings preserves that project.

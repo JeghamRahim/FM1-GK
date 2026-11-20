@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "gk_flash.h"
 
 /* Standard 128-byte, seven-bit VMEM voices need 112 bytes on Flash. Each
  * sector consequently has room for its own CRC/commit header. The shared

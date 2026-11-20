@@ -5,6 +5,7 @@
 #include "sampledrum.h"
 #include "fm_patch.h"
 #include <string.h>
+#include "gk_flash.h"
 
 /* Single bank, no hidden second copy. CRC and a last-written commit word make
  * an interrupted import visibly incomplete. Projects occupy separate sectors.

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
  * Groove Keystone (GK) performance layer. See gk.h. */
 #include "gk.h"
+#include "gk_flash.h"
 #include "instrument.h"
 #include "gk_master.h"
 #include "gke.h"
@@ -1186,7 +1187,24 @@ enum { OLD_STEPS = 64, OLD_PATTERN = 2 + 5 * OLD_STEPS, OLD_STORE = GK_SCENES * 
 static uint32_t saved_sequence, dirty_ms;
 static uint8_t dirty, storage_bank;
 static int8_t storage_state;
-static struct gk_pattern scratch[GK_SCENES][GK_SLOTS];
+/* Song images are read and checked here before they replace the working song. RAM is
+ * short, so this borrows the delay line's buffer for the moment (gke_delay_borrow). */
+static struct gk_pattern (*scratch)[GK_SLOTS];
+static unsigned scratch_users;
+static int scratch_take(void)
+{
+    if (!scratch_users) {
+        void *b = gke_delay_borrow(sizeof(struct gk_pattern) * GK_SCENES * GK_SLOTS);
+        if (!b) return -1;
+        scratch = (struct gk_pattern (*)[GK_SLOTS])b;
+    }
+    ++scratch_users;
+    return 0;
+}
+static void scratch_give(void)
+{
+    if (scratch_users && !--scratch_users) { scratch = NULL; gke_delay_return(); }
+}
 static char song_name[GK_NAME];
 static char song_names[GK_SONGS][GK_NAME];
 static uint8_t slot_used, song_slot = GK_NONE, song_event;   /* song_event: 1 saved, 2 loaded (over SysEx) */
@@ -1437,7 +1455,7 @@ static void current_extras(struct gk_extras *x)
 static void storage_load(void)
 {
     storage_state = (int8_t)storage_free();
-    if (storage_state) return;
+    if (storage_state || scratch_take()) return;
     int best = -1;
     for (unsigned b = 0; b < 2; ++b) {
         static struct gk_extras x; uint32_t sequence;
@@ -1448,6 +1466,7 @@ static void storage_load(void)
         if (last_extra == GK_EXTRA_V2) user_from_staged(gke_fields(&snd, fields_none, NULL));
         saved_sequence = sequence; storage_bank = (uint8_t)b; best = (int)b;
     }
+    scratch_give();
 }
 static void storage_save(void)
 {
@@ -1698,7 +1717,7 @@ static uint32_t slot_at(unsigned n) { return GROOVE_GK_SONGS_OFFSET + n * GK_BAN
 static void slots_scan(void)
 {
     slot_used = 0;
-    if (storage_free()) return;
+    if (storage_free() || scratch_take()) return;
     for (unsigned i = 0; i < GK_SONGS; ++i) {
         static struct gk_extras x;
         memset(song_names[i], 0, GK_NAME);
@@ -1707,6 +1726,7 @@ static void slots_scan(void)
         memcpy(song_names[i], x.nm.name, GK_NAME);
         if (!song_names[i][0]) { memcpy(song_names[i], "SONG 1", 7); song_names[i][5] = (char)('1' + i); }
     }
+    scratch_give();
 }
 const char *gk_song_name(void)
 {
@@ -1742,10 +1762,18 @@ int gk_song_save(unsigned n)
     mark_dirty(fm1_millis());        /* the working song keeps the name */
     return 0;
 }
+static int song_load(unsigned n);
 int gk_song_load(unsigned n)
 {
     if (n >= GK_SONGS) return -2;
     if (playing()) return 1;
+    if (scratch_take()) return -1;
+    int r = song_load(n);
+    scratch_give();
+    return r;
+}
+static int song_load(unsigned n)
+{
     static struct gk_extras x;
     unsigned extra = sizeof x;
     if (slot_used >> n & 1U) {
