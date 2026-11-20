@@ -884,12 +884,31 @@ static const uint8_t eq_knob[3][4] = {
     {0, 0 | EQK_GAIN << 4, 1, 1 | EQK_GAIN << 4},
     {2, 2 | EQK_GAIN << 4, 3, 3 | EQK_GAIN << 4},
     {GKE_HC, GKE_HC | EQK_SLOPE << 4, EQK_NONE, EQK_NONE}};
+/* The EQ pages' dials: each knob's position 0..1 (frequency on a log scale over
+ * its range, gain -15..+15 dB, slope 12 / 24 dB); -1 for an unused knob. */
+void gk_eq_dials(unsigned fx, float pos[4])
+{
+    const struct gke_track *t = target_track();
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned m = fx >= GK_FX_EQ && fx < GK_FX_EQ + 3U ? eq_knob[fx - GK_FX_EQ][k] : EQK_NONE, b = m & 15U;
+        if (m == EQK_NONE) { pos[k] = -1; continue; }
+        const struct gke_eq *e = &t->eq[b];
+        if (m >> 4 == EQK_GAIN) pos[k] = (e->g + 15.0f) / 30.0f;
+        else if (m >> 4 == EQK_SLOPE) pos[k] = e->slope24 ? 1.0f : 0.0f;
+        else {   /* semitone steps from eq_lo */
+            unsigned n = 0, all = 0;
+            for (float x = eq_lo[b]; x < e->f * 0.9999f; x *= 1.05946309f) ++n;
+            for (float x = eq_lo[b]; x < eq_hi[b] * 0.9999f; x *= 1.05946309f) ++all;
+            pos[k] = all ? (float)n / (float)all : 0;
+        }
+    }
+}
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {
         {"SIZE", "DAMP", "RETURN", "BASS SEND"}, {"TIME", "FEEDBACK", "RETURN", "BASS SEND"},
         {"DRIVE", "TONE", "RETURN", "BASS SEND"}, {"RATE", "DEPTH", "RETURN", "BASS SEND"},
-        {"LOW FREQ", "LOW", "LO MID FREQ", "LO MID"}, {"HI MID FREQ", "HI MID", "HIGH FREQ", "HIGH"},
+        {"LOW FREQ", "LOW", "LM FREQ", "LO MID"}, {"HM FREQ", "HI MID", "HI FREQ", "HIGH"},
         {"HI CUT", "SLOPE", NULL, NULL}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
     if ((fx & ~(unsigned)GK_FX_MORE) == GK_FX_REVERB) {

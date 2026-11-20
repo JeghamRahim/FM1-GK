@@ -152,6 +152,7 @@ void gk_comp_times(float *attack, float *release);   /* seconds */
  * and its bands (low shelf, 2 peaks, high shelf, high cut: frequency Hz, gain dB; high cut 20 kHz = off). */
 void gk_eq_curve(float lo, float hi, unsigned n, float *db);
 void gk_eq_bands(float f[5], float g[5]);
+void gk_eq_dials(unsigned fx, float pos[4]);   /* EQ page knobs 0..1, -1 unused */
 /* ENV page (target 0-7 a drum lane, 8 the bass) and LFO page (0 drums, 1 bass). */
 enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
 unsigned gk_mod_targets(unsigned page);

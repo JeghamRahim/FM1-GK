@@ -1922,11 +1922,13 @@ static float gk_log2(float x)   /* x > 0 */
     float t = (x - 1.0f) / (x + 1.0f), t2 = t * t;   /* ln x = 2 atanh t */
     return (float)e + 2.88539008f * t * (1.0f + t2 * (0.33333333f + t2 * (0.2f + t2 * 0.14285714f)));
 }
+static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred);
 /* EQ pages: the track's EQ response, 20 Hz..20 kHz across and -15..+15 dB, with
  * each band's point in its knob's colour, and K1-K4 below it. */
 static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, unsigned fx, unsigned preset)
 {
-    enum { GX = 8, GY = 106, GW = 224, GH = 56, PTS = GW / 2 };
+    enum { GX = 8, GY = 76, GW = 224, GH = 66, PTS = GW / 2 };
+    unsigned dy = gk_dy; gk_dy = 0;   /* on the screen directly */
     static float db[PTS];
     float f[5], g[5];
     gk_eq_curve(20.0f, 20000.0f, PTS, db);
@@ -1976,18 +1978,19 @@ static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, 
         if (y > GY + GH - 4) y = GY + GH - 4;
         paint_fill(x - 2, (unsigned)y - 2, 6, 6, col);
     }
-    text(GX + 3, GY + 3, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
-    /* K1-K4: label left, value right, in 2 x 2 tiles. */
+    text(8, 65, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
+    /* K1-K4 as round dials: frequency, gain (lit from 0 dB), the high cut and its slope. */
+    float pos[4]; gk_eq_dials(fx, pos);
     for (unsigned k = 0; k < 4; ++k) {
-        unsigned x = 4 + (k % 2U) * 118U, y = 168 + (k / 2U) * 30U;
-        paint_fill(x, y, 114, 28, view->label[k] ? PANEL : BACK);
-        if (!view->label[k]) continue;
-        char label[16] = "K1 "; label[1] = (char)('1' + k);
-        strncat(label, view->label[k], 12);
-        text(x + 4, y + 3, label, 1, DIM, PANEL);
-        unsigned w = 12U * (unsigned)strlen(view->value[k]);
-        text(x + 110 - (w > 106 ? 106 : w), y + 11, view->value[k], 2, colors[k], PANEL);
+        if (!view->label[k] || pos[k] < 0) continue;
+        unsigned cx = 30 + k * 60U, nl = (unsigned)strlen(view->label[k]), v = (unsigned)strlen(view->value[k]);
+        unsigned gain = fx != GK_FX_EQ_CUT && k % 2U;
+        text(cx - 3U * nl, 150, view->label[k], 1, colors[k], BACK);
+        gk_dial_arc(cx, 179, pos[k], colors[k], gain);
+        unsigned size = v * 9U <= 58U ? TEXT_MID : 1U, w = size == 1U ? 6U : 9U;
+        text(cx - (v * w) / 2U, 201, view->value[k], size, TEXT, BACK);
     }
+    gk_dy = dy;
 }
 /* COMP page, FET style (drawn on the screen directly, gk_dy off): a gain-reduction
  * meter with a needle on a cream face (0 dB right, 20 dB left), and the four knobs as
@@ -2036,12 +2039,16 @@ static void gk_comp_meter(unsigned r10)
         paint_fill(x, y, 2, 1, r > 56 && r10 >= 100 ? GKC_RED : 0x0000);
     }
 }
-static void gk_dial(unsigned cx, unsigned cy, float f, uint16_t col)
+/* A round dial: a ring of 270 degrees lit up to the value (centred: lit from the top,
+ * for a gain around 0 dB), and a pointer. */
+static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred)
 {
     f = f < 0 ? 0 : f > 1 ? 1 : f;
+    float fk = f * 54.0f;
     for (int k = 0; k <= 54; ++k) {   /* -135..+135 degrees in 5 degree steps */
         float a = (-135.0f + 5.0f * (float)k) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
-        unsigned on = (float)k <= f * 54.0f + 0.01f;
+        unsigned on = centred ? (k == 27 || (k > 27 ? (float)k <= fk + 0.01f : (float)k >= fk - 0.01f))
+                              : (float)k <= fk + 0.01f;
         for (unsigned r = 15; r <= 17; ++r)
             paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, on ? col : GKC_RING);
     }
@@ -2049,6 +2056,7 @@ static void gk_dial(unsigned cx, unsigned cy, float f, uint16_t col)
     float a = (-135.0f + 270.0f * f) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
     for (unsigned r = 0; r <= 10; ++r) paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, TEXT);
 }
+static void gk_dial(unsigned cx, unsigned cy, float f, uint16_t col) { gk_dial_arc(cx, cy, f, col, 0); }
 static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view, unsigned preset)
 {
     unsigned dy = gk_dy; gk_dy = 0;
