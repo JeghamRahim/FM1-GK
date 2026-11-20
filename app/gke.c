@@ -233,8 +233,16 @@ void gke_fx_load(struct gke_sound *s, unsigned fx, unsigned preset)
     struct gke_fx *f = &s->fx[fx];
     f->on = 1; f->preset = (uint8_t)preset;
     for (unsigned k = 0; k < 3; ++k) f->p[k] = p->p[k];
-    if (fx == GKE_FX_REVERB) { f->ir = p->ir; f->pd = p->pd; }
+    if (fx == GKE_FX_REVERB) { f->ir = p->ir; f->pd = p->pd; gke_reverb_character(f); }
     if (fx == GKE_FX_DELAY) f->tone = p->tone;
+}
+/* Each reverb type's character: a hall moves and blooms in the bass, a plate is dense
+ * and bright, a room is grainy and short in the bass, the gate dense and still. */
+void gke_reverb_character(struct gke_fx *f)
+{
+    static const float mod[4] = {0.5f, 0.3f, 0.2f, 0}, diff[4] = {0.7f, 0.9f, 0.45f, 0.8f}, bass[4] = {1.3f, 1.0f, 0.8f, 1.0f};
+    unsigned i = f->ir < 4 ? f->ir : 0;
+    f->mod = mod[i]; f->diff = diff[i]; f->bass = bass[i];
 }
 /* defaultSong() */
 void gke_defaults(struct gke_sound *s)
@@ -268,6 +276,7 @@ void gke_defaults(struct gke_sound *s)
         for (unsigned k = 0; k < 3; ++k) s->fx[i].p[k] = fp[i][k];
     }
     s->fx[0].ir = GKE_IR_HALL; s->fx[0].pd = 0.015f; s->fx[1].tone = 4500;
+    gke_reverb_character(&s->fx[0]);
 }
 
 /* ------------------------------------------------------ settings list */
@@ -1007,6 +1016,7 @@ static float ap_buf[AP_TOTAL], cho_buf[CHO];
 static struct {
     unsigned rv_pos[4], ap_pos[4], pre_w, aps, er_n, er_d[16];
     float g[4], lp[4], dk, wet, gate, gate_t, er_g[16], er_amp;
+    float gb[4], lb[4], apg, mod_d, mph[4];   /* bass decay, diffusion, modulation */
     struct bq damp[2];
     unsigned dly_w, dly_half; float dly_t, dly_in, dly_y0, dly_y1; struct bq dtone;
     unsigned cho_w; float cho_ph;
@@ -1026,7 +1036,16 @@ static AC void fx_design(void)
     }
     e *= 0.25f;
     fx.dk = ir == GKE_IR_PLATE ? 1.0f : 0.76f;
-    fx.aps = ir == GKE_IR_PLATE ? 4U : 2U;
+    /* Diffusion: the input allpasses' gain and count (dense from 0.5 up). */
+    float diff = clampf(r->diff, 0, 1);
+    fx.apg = 0.3f + 0.45f * diff;
+    fx.aps = ir == GKE_IR_PLATE || diff >= 0.5f ? 4U : 2U;
+    /* Bass decay: the lows below ~250 Hz decay over rt x bass. */
+    float bm = clampf(r->bass > 0 ? r->bass : 1.0f, 0.5f, 2.0f);
+    for (unsigned i = 0; i < 4; ++i)
+        fx.gb[i] = minf(exp2f_(-3.0f * 3.32192809f * (float)rv_len[i] / (rt * bm * FS)), 0.9995f);
+    /* Modulation: up to 16 samples of slow sweep on each line, chorusing the tail. */
+    fx.mod_d = clampf(r->mod, 0, 1) * 8.0f;
     /* ConvolverNode normalisation: wet RMS = 0.00125 x sqrt(IR length in samples) per unit input. */
     float tail = ir == GKE_IR_ROOM ? 0.55f : 1.0f;
     float fdn = 0.5f / maxf(1.0f - e * (ir == GKE_IR_PLATE ? 1.0f : 0.7f), 0.001f);
@@ -1066,14 +1085,25 @@ static AC void fx_render(float *outL, float *outR)
             fx.pre_w = (fx.pre_w + 1U) % PRE;
             unsigned base = 0;
             for (unsigned a = 0; a < fx.aps; ++a) {
-                float *b = ap_buf + base, z = b[fx.ap_pos[a]], u = x + 0.6f * z;
-                b[fx.ap_pos[a]] = u; x = z - 0.6f * u;
+                float *b = ap_buf + base, z = b[fx.ap_pos[a]], u = x + fx.apg * z;
+                b[fx.ap_pos[a]] = u; x = z - fx.apg * u;
                 if (++fx.ap_pos[a] >= ap_len[a]) fx.ap_pos[a] = 0;
                 base += ap_len[a];
             }
             float o[4]; base = 0;
+            static AD const float mrate[4] = {0.73f / FS, 0.91f / FS, 1.13f / FS, 0.57f / FS};
             for (unsigned i = 0; i < 4; ++i) {
-                o[i] = (float)rv_buf[base + fx.rv_pos[i]] * (1.0f / 8192.0f);
+                if (fx.mod_d > 0) {
+                    /* A slow sine (parabola) moves the read point 0..2 x depth samples ahead. */
+                    fx.mph[i] += mrate[i]; if (fx.mph[i] >= 1.0f) fx.mph[i] -= 1.0f;
+                    float t = 2.0f * fx.mph[i] - 1.0f, sn = 4.0f * t * (1.0f - absf(t));
+                    float off = fx.mod_d * (1.0f + sn);
+                    unsigned io = (unsigned)off, a0 = fx.rv_pos[i] + io;
+                    if (a0 >= rv_len[i]) a0 -= rv_len[i];
+                    unsigned a1 = a0 + 1U >= rv_len[i] ? 0U : a0 + 1U;
+                    float fr = off - (float)io;
+                    o[i] = ((float)rv_buf[base + a0] * (1.0f - fr) + (float)rv_buf[base + a1] * fr) * (1.0f / 8192.0f);
+                } else o[i] = (float)rv_buf[base + fx.rv_pos[i]] * (1.0f / 8192.0f);
                 fx.lp[i] += (o[i] - fx.lp[i]) * fx.dk;
                 base += rv_len[i];
             }
@@ -1082,7 +1112,8 @@ static AC void fx_render(float *outL, float *outR)
             float h[4] = {h0, h1, h2, h3};
             base = 0;
             for (unsigned i = 0; i < 4; ++i) {
-                rv_buf[base + fx.rv_pos[i]] = (int16_t)clampf((x + fx.g[i] * h[i]) * 8192.0f, -32767, 32767);
+                fx.lb[i] += (h[i] - fx.lb[i]) * 0.035f;   /* ~250 Hz: the lows decay on their own time */
+                rv_buf[base + fx.rv_pos[i]] = (int16_t)clampf((x + fx.g[i] * (h[i] - fx.lb[i]) + fx.gb[i] * fx.lb[i]) * 8192.0f, -32767, 32767);
                 if (++fx.rv_pos[i] >= rv_len[i]) fx.rv_pos[i] = 0;
                 base += rv_len[i];
             }

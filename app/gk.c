@@ -826,6 +826,18 @@ static void put_return(char out[8], const struct gke_fx *f)
     else if (db < RET_FLOOR_DB) strcpy(out, "-INF");
     else put_tenths(out, (int)(db * 10.0f + (db < 0 ? -0.5f : 0.5f)), "dB");
 }
+/* The reverb's decay time (60 dB), as the engine sets it from SIZE. */
+float gk_reverb_seconds(void)
+{
+    const struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
+    return f->ir == GKE_IR_GATE ? 0.3f : 0.4f + f->p[0] * 5.6f;
+}
+void gk_reverb_get(struct gk_reverb *r)
+{
+    const struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
+    r->seconds = gk_reverb_seconds(); r->size = f->p[0]; r->treble = 1.0f - f->p[1]; r->pd = f->pd;
+    r->ir = f->ir; r->mod = f->mod; r->diff = f->diff; r->bass = f->bass; r->ret = gk_return_value(GKE_FX_REVERB);
+}
 int gk_return_value(unsigned fx)
 {
     if (fx >= GKE_FX || !snd.fx[fx].on) return -1;
@@ -880,13 +892,22 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
         {"LOW FREQ", "LOW", "LO MID FREQ", "LO MID"}, {"HI MID FREQ", "HI MID", "HIGH FREQ", "HIGH"},
         {"HI CUT", "SLOPE", NULL, NULL}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
-    if (fx == (GK_FX_MORE | GK_FX_REVERB)) {
+    if ((fx & ~(unsigned)GK_FX_MORE) == GK_FX_REVERB) {
+        /* REVERB: DECAY PRE-DELAY TYPE RETURN; REVERB 2: BASS TREBLE MOD DIFFUSION. */
         static const char *const types[4] = {"HALL", "PLATE", "ROOM", "GATE"};
         const struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
-        view->label[0] = "PRE-DELAY"; view->label[1] = "TYPE";
+        if (fx & GK_FX_MORE) {
+            view->label[0] = "BASS"; view->label[1] = "TREBLE"; view->label[2] = "MOD"; view->label[3] = "DIFFUSION";
+            strcpy(view->value[0], "x"); put_tenths(view->value[0] + 1, (int)(f->bass * 10.0f + 0.5f), "");
+            put_pct(view->value[1], 1.0f - f->p[1]); put_pct(view->value[2], f->mod); put_pct(view->value[3], f->diff);
+            return;
+        }
+        view->label[0] = "DECAY"; view->label[1] = "PRE-DELAY"; view->label[2] = "TYPE"; view->label[3] = "RETURN";
+        put_tenths(view->value[0], (int)(gk_reverb_seconds() * 10.0f + 0.5f), "s");
         int ms = (int)(f->pd * 1000.0f + 0.5f);
-        if (ms) { put_number(view->value[0], ms); strcat(view->value[0], "ms"); } else strcpy(view->value[0], "OFF");
-        strcpy(view->value[1], types[f->ir < 4 ? f->ir : 0]);
+        if (ms) { put_number(view->value[1], ms); strcat(view->value[1], "ms"); } else strcpy(view->value[1], "OFF");
+        strcpy(view->value[2], types[f->ir < 4 ? f->ir : 0]);
+        put_return(view->value[3], f);
         return;
     }
     if (fx >= GK_FX_PAGES) return;
@@ -934,11 +955,20 @@ static float stepf(float v, int delta, float step, float lo, float hi)
 void gk_fx_knob(unsigned fx, unsigned knob, int delta)
 {
     if (!delta || knob > 3) return;
-    if (fx == (GK_FX_MORE | GK_FX_REVERB)) {
+    if ((fx & ~(unsigned)GK_FX_MORE) == GK_FX_REVERB) {
         struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
-        if (knob == 0) f->pd = (float)(int)(stepf(f->pd * 1000.0f + 0.5f, delta, 1, 0, 100)) / 1000.0f;
-        else if (knob == 1) { int t = (int)f->ir + (delta > 0 ? 1 : -1); f->ir = (uint8_t)(t < 0 ? 0 : t > GKE_IR_GATE ? GKE_IR_GATE : t); }
-        else return;
+        if (fx & GK_FX_MORE) {
+            if (knob == 0) f->bass = stepf(f->bass, delta, 0.1f, 0.5f, 2.0f);
+            else if (knob == 1) f->p[1] = stepf(f->p[1], -delta, 0.01f, 0, 1);   /* TREBLE: less damping */
+            else if (knob == 2) f->mod = stepf(f->mod, delta, 0.01f, 0, 1);
+            else f->diff = stepf(f->diff, delta, 0.01f, 0, 1);
+        } else if (knob == 0) f->p[0] = stepf(f->p[0], delta, 0.01f, 0, 1);
+        else if (knob == 1) f->pd = (float)(int)(stepf(f->pd * 1000.0f + 0.5f, delta, 1, 0, 100)) / 1000.0f;
+        else if (knob == 2) {   /* TYPE: brings its character (modulation, diffusion, bass decay) */
+            int t = (int)f->ir + (delta > 0 ? 1 : -1);
+            f->ir = (uint8_t)(t < 0 ? 0 : t > GKE_IR_GATE ? GKE_IR_GATE : t);
+            gke_reverb_character(f);
+        } else { f->p[2] = ret_step(f->on ? f->p[2] : 0, delta); f->on = 1; }
         f->preset = 255;
         sound_publish(); mark_dirty(fm1_millis());
         return;
@@ -1066,7 +1096,7 @@ static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NON
  * is never loaded. Bluetooth, clock and MIDI Thru are the FM1's own settings. */
 static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1, 0};
 /* The block holds GLOB_N values; older ones hold the first 10 (no arpeggiator). */
-enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 16, USR_MAGIC = 0x50525355 /* "USRP" */ };
+enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 16, USR_MAGIC = 0x50525355 /* "USRP" */, RVB_MAGIC = 0x31425652 /* "RVB1" */ };
 static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
                                          &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL,
                                          &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold};
@@ -1248,13 +1278,17 @@ static void image3_body(void)
     stage_current();
     for (unsigned i = 0; i < GK_NAME; ++i) io_put((uint8_t)song_name[i]);
     io_put(song_slot); io_put(staged_kit); io_put(staged_bass);
-    unsigned total = staged_count + 2U + GLOB_N + 4U;   /* the sound fields, the GLOBAL block, the USR block */
+    unsigned total = staged_count + 2U + GLOB_N + 4U + 5U;   /* the sound fields, the GLOBAL, USR and RVB blocks */
     io_put((uint8_t)total); io_put((uint8_t)(total >> 8));
     for (unsigned i = 0; i < staged_count; ++i) io_put32((uint32_t)staged[i]);
     io_put32(GLOB_MAGIC); io_put32(GLOB_N);
     for (unsigned i = 0; i < GLOB_N; ++i) io_put32((uint32_t)glob_get(i));
     /* The user presets in use (older firmware skips the block). */
     io_put32(USR_MAGIC); io_put32(2); io_put32(user_on[0]); io_put32(user_on[1]);
+    /* The reverb's character (modulation, diffusion, bass decay x 1000). */
+    const struct gke_fx *rv = &snd.fx[GKE_FX_REVERB];
+    io_put32(RVB_MAGIC); io_put32(3);
+    io_put32((uint32_t)(int32_t)(rv->mod * 1000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(rv->diff * 1000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(rv->bass * 1000.0f + 0.5f));
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_put(&store[sc][sl]);
     io_flush();
@@ -1825,9 +1859,25 @@ int gk_user_save(unsigned which, unsigned n, const char *name)
     mark_dirty(fm1_millis());          /* the song remembers it */
     return 0;
 }
+/* After a song's fields are staged: its RVB block, or (an older song) its reverb type's character. */
+static void reverb_from_staged(unsigned from)
+{
+    struct gke_fx *f = &snd.fx[GKE_FX_REVERB];
+    gke_reverb_character(f);
+    for (unsigned i = from; i + 5U <= staged_count; ++i)
+        if (staged[i] == (int32_t)RVB_MAGIC && staged[i + 1U] == 3) {
+            float v[3];
+            for (unsigned k = 0; k < 3; ++k) v[k] = (float)staged[i + 2U + k] / 1000.0f;
+            f->mod = v[0] < 0 ? 0 : v[0] > 1 ? 1 : v[0];
+            f->diff = v[1] < 0 ? 0 : v[1] > 1 ? 1 : v[1];
+            f->bass = v[2] < 0.5f ? 0.5f : v[2] > 2 ? 2 : v[2];
+            return;
+        }
+}
 /* After a song's fields are staged: its USR block, if any (else none in use). */
 static void user_from_staged(unsigned from)
 {
+    reverb_from_staged(from);
     user_on[0] = user_on[1] = 0;
     for (unsigned i = from; i + 4U <= staged_count; ++i)
         if (staged[i] == (int32_t)USR_MAGIC && staged[i + 1U] == 2) {

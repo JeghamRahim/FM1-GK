@@ -43,7 +43,8 @@ struct gke_comp { uint8_t on; float th, ra, at, re; };
 struct gke_lfo { uint8_t shape, dest; float rate, depth; };   /* shape: sine tri saw square */
 struct gke_track { float level, pan; struct gke_eq eq[GKE_EQ_BANDS]; struct gke_comp comp; struct gke_lfo lfo; };
 struct gke_lane { uint8_t snd; float level, pan, send[4]; float a, d, p, t; struct gke_comp comp; };
-struct gke_fx { uint8_t on, ir, preset; float p[3], pd, tone; };  /* preset: 255 = edited */
+struct gke_fx { uint8_t on, ir, preset; float p[3], pd, tone;     /* preset: 255 = edited */
+               float mod, diff, bass; };   /* reverb character (GK only): modulation 0-1, diffusion 0-1, bass decay x0.5-2 */
 
 /* Everything that sounds (web app: S without the patterns). */
 struct gke_sound {
@@ -77,6 +78,7 @@ void gke_defaults(struct gke_sound *s);
 void gke_bass_load(struct gke_sound *s, unsigned preset);   /* setBassPreset */
 void gke_kit_load(struct gke_sound *s, unsigned kit);       /* setKit: lanes get the kit's sounds */
 void gke_fx_load(struct gke_sound *s, unsigned fx, unsigned preset);
+void gke_reverb_character(struct gke_fx *f);   /* the reverb type's modulation, diffusion and bass decay */
 
 /* Every setting, in one fixed order: the full-settings SysEx (0B/0D) and
  * song images carry them as int32 = value x scale. The web app builds the

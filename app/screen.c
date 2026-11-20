@@ -2066,6 +2066,69 @@ static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view
     }
     gk_dy = dy;
 }
+/* REVERB pages, studio-rack style (on the screen directly, gk_dy off): a red LED
+ * readout (decay time, type, pre-delay) beside the decay picture (level over time: the
+ * pre-delay gap, then the mids, the bass and the treble dying away; the mids waver with
+ * the modulation), and the four knobs as round dials below. */
+enum { GKR_LED = 0xf8a2, GKR_LEDBG = 0x1000, GKR_LEDDIM = 0x5000 };
+static __attribute__((noinline)) void gk_reverb_draw(const struct gk_fx_view *view, unsigned preset, unsigned more)
+{
+    static const char *const types[4] = {"HALL", "PLATE", "ROOM", "GATE"};
+    struct gk_reverb r; gk_reverb_get(&r);
+    unsigned dy = gk_dy; gk_dy = 0;
+    text(8, 65, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(GK_FX_REVERB, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
+    /* LED readout. */
+    paint_fill(8, 76, 104, 66, PANEL);
+    paint_fill(10, 78, 100, 62, GKR_LEDBG);
+    text(16, 82, "DECAY", 1, GKR_LEDDIM, GKR_LEDBG);
+    char sec[8]; unsigned ds = (unsigned)(r.seconds * 10.0f + 0.5f), n = 0;
+    if (ds >= 100) sec[n++] = (char)('0' + ds / 100U);
+    sec[n++] = (char)('0' + ds / 10U % 10U); sec[n++] = '.'; sec[n++] = (char)('0' + ds % 10U); sec[n++] = 'S'; sec[n] = 0;
+    text(16, 92, sec, 3, GKR_LED, GKR_LEDBG);
+    text(16, 118, types[r.ir < 4 ? r.ir : 0], 1, GKR_LED, GKR_LEDBG);
+    char pd[12] = "PD "; int ms = (int)(r.pd * 1000.0f + 0.5f);
+    if (ms) { char t[6]; unsigned k = 0; if (ms >= 100) t[k++] = (char)('0' + ms / 100); if (ms >= 10) t[k++] = (char)('0' + ms / 10 % 10); t[k++] = (char)('0' + ms % 10); t[k] = 0; strcat(pd, t); strcat(pd, "MS"); }
+    else strcat(pd, "OFF");
+    text(16, 129, pd, 1, GKR_LEDDIM, GKR_LEDBG);
+    /* Decay picture: 0..T seconds across, 0..-60 dB down. */
+    enum { GX = 118, GY = 78, GW = 114, GH = 62 };
+    paint_fill(GX - 2, GY - 2, GW + 4, GH + 4, PANEL);
+    paint_fill(GX, GY, GW, GH, BACK);
+    float tb = r.seconds * (r.ir == GKE_IR_GATE ? 1.0f : r.bass), tt = r.seconds * (0.35f + 0.65f * r.treble);
+    float T = r.pd + (tb > r.seconds ? tb : r.seconds) * 1.1f;
+    if (T < 0.5f) T = 0.5f;
+    for (unsigned g = 1; g < 4; ++g) for (unsigned x = 0; x < GW; x += 3) paint_fill(GX + x, GY + g * GH / 4U, 1, 1, PANEL);
+    unsigned px = GX + (unsigned)(r.pd / T * (float)GW);
+    if (px > GX) for (unsigned y = 0; y < GH; y += 2) paint_fill(px, GY + y, 1, 1, DIM);   /* pre-delay */
+    const float rts[3] = {tt, tb, r.seconds};
+    const uint16_t ink[3] = {0x3c9f, AMBER, ACCENT};   /* treble, bass, mids */
+    for (unsigned c = 0; c < 3; ++c)
+        for (unsigned x = px > GX ? px - GX : 0; x < GW; ++x) {
+            float t = (float)x / (float)GW * T - r.pd, db;
+            if (r.ir == GKE_IR_GATE) db = t < 0.24f ? -6.0f : -60.0f;
+            else db = -60.0f * t / (rts[c] > 0.05f ? rts[c] : 0.05f);
+            if (c == 2 && r.mod > 0) db += r.mod * 2.5f * (float)(((x * 7U) % 9U) < 5U ? 1 : -1) * (t > 0.05f ? 1.0f : 0.0f);
+            if (db < -60.0f) break;
+            int y = (int)GY + (int)(-db / 60.0f * (float)(GH - 2));
+            if (y < (int)GY) y = GY;
+            paint_fill(GX + x, (unsigned)y, 1, 2, ink[c]);
+        }
+    text(GX + 3, GY + GH - 9, "MID", 1, ACCENT, BACK);
+    text(GX + 27, GY + GH - 9, "LOW", 1, AMBER, BACK);
+    text(GX + 51, GY + GH - 9, "HIGH", 1, 0x3c9f, BACK);
+    /* Dials. */
+    float f[4];
+    if (more) { f[0] = (r.bass - 0.5f) / 1.5f; f[1] = r.treble; f[2] = r.mod; f[3] = r.diff; }
+    else { f[0] = r.size; f[1] = r.pd / 0.1f; f[2] = (float)r.ir / 3.0f; f[3] = r.ret < 0 ? 0 : (float)r.ret / 100.0f; }
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned cx = 30 + k * 60U, nl = (unsigned)strlen(view->label[k]), v = (unsigned)strlen(view->value[k]);
+        text(cx - 3U * nl, 150, view->label[k], 1, colors[k], BACK);
+        gk_dial(cx, 179, f[k], colors[k]);
+        unsigned size = v * 9U <= 58U ? TEXT_MID : 1U, w = size == 1U ? 6U : 9U;
+        text(cx - (v * w) / 2U, 201, view->value[k], size, TEXT, BACK);
+    }
+    gk_dy = dy;
+}
 /* The needle and the GR readout, redrawn on their own while the reduction moves. */
 static void gk_comp_needle(unsigned force)
 {
@@ -2340,6 +2403,11 @@ static __attribute__((noinline)) void gk_draw(void)
         text(8, 88, title, 2, TEXT, BACK);
         char pg[12]; gk_fx_title(pg, gk_fx_page); pg[strlen(pg) - 1U] = 0;
         text(234 - 6 * (unsigned)strlen(pg), 92, pg, 1, DIM, BACK);
+        if (fx == GK_FX_REVERB) {
+            gk_reverb_draw(&view, preset, more);
+            text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
+            return;
+        }
         if (fx >= GK_FX_EQ && fx <= GK_FX_EQ_CUT) {
             gk_eq_draw(&view, fx, preset);
             text(8, 232, "OCT/SEL: PAGE   HOME: PADS", 1, DIM, BACK);
