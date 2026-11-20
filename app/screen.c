@@ -2051,6 +2051,24 @@ static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view
         text(128, y + 9, view->value[k], 2, colors[k], BACK);
     }
 }
+/* The four knob tiles of a GK page (K1-K4: label, value). Moved up pages (gk_dy) get
+ * the freed rows: taller tiles from row 106 to 222, values in large type. */
+static __attribute__((noinline)) void gk_tiles(const struct gk_fx_view *view)
+{
+    unsigned big = gk_dy != 0, dy = gk_dy;
+    gk_dy = 0;   /* placed on the screen directly */
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned x = 4 + (k % 2U) * 118U, y = big ? 106 + (k / 2U) * 60U : 146 + (k / 2U) * 42U, h = big ? 56U : 38U;
+        paint_fill(x, y, 114, h, PANEL);
+        if (!view->label[k]) continue;   /* a knob the page doesn't use */
+        char label[16] = "K1 "; label[1] = (char)('1' + k);
+        strncat(label, view->label[k], 12);
+        text(x + 6, y + (big ? 7U : 5U), label, 1, DIM, PANEL);
+        unsigned size = big && strlen(view->value[k]) <= 6 ? 3U : 2U;
+        text(x + 6, big ? y + (size == 3 ? 25U : 29U) : y + 18U, view->value[k], size, colors[k], PANEL);
+    }
+    gk_dy = dy;
+}
 static __attribute__((noinline)) void gk_draw(void)
 {
     struct gk_status s;
@@ -2222,15 +2240,7 @@ static __attribute__((noinline)) void gk_draw(void)
         if (st >> 2) { strcat(line, "   NOTES "); char d[4] = {(char)('0' + (st >> 2) / 10U), (char)('0' + (st >> 2) % 10U), 0, 0}; strcat(line, (st >> 2) < 10 ? d + 1 : d); }
         text(8, 114, line, 1, ACCENT, BACK);
         text(8, 128, st & 1U ? "KEYS / MIDI BASS: HOLD NOTES" : "TAP ARP TO TURN IT ON", 1, DIM, BACK);
-        for (unsigned k = 0; k < 4; ++k) {
-            unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
-            paint_fill(x, y, 114, 38, PANEL);
-            if (!view.label[k]) continue;   /* a knob the page doesn't use */
-            char label[16] = "K1 "; label[1] = (char)('1' + k);
-            strncat(label, view.label[k] ? view.label[k] : "", 12);
-            text(x + 6, y + 5, label, 1, DIM, PANEL);
-            text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
-        }
+        gk_tiles(&view);
         text(8, 232, "ARP: ON/OFF ALGO: HOLD HOME: PADS", 1, DIM, BACK);
         return;
     }
@@ -2264,14 +2274,7 @@ static __attribute__((noinline)) void gk_draw(void)
             paint_fill(8 + 224U * 6U / 10U, 139, 1, 3, DIM); paint_fill(8 + 224U * 85U / 100U, 139, 1, 3, DIM);
         } else if (*dev) text(8, 128, dev, 1, TEXT, BACK);
         else if (pg == GK_GLO_MASTER) text(8, 128, "LEVEL, SWING: THIS SONG", 1, DIM, BACK);
-        for (unsigned k = 0; k < 4; ++k) {
-            unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
-            paint_fill(x, y, 114, 38, PANEL);
-            char label[16] = "K1 "; label[1] = (char)('1' + k);
-            strncat(label, view.label[k] ? view.label[k] : "", 12);
-            text(x + 6, y + 5, label, 1, DIM, PANEL);
-            text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
-        }
+        gk_tiles(&view);
         const char *hint = "OCT/GLO: PAGE   HOME: PADS";
         if (pg == GK_GLO_CPU) hint = "K4: RESET PEAK + GLITCHES";
         if (pg == GK_GLO_BT) hint = groove_settings_role_value() == FM1_BLE_CENTRAL ? "SAVE: SCAN/CONNECT  HOME: PADS" : "K3 HOST: FIND DEVICES";
@@ -2322,14 +2325,7 @@ static __attribute__((noinline)) void gk_draw(void)
             paint_fill(64, 133, 168, 6, PANEL);
             if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
         } else text(8, 132, fx >= GK_FX_EQ ? "ALGO: TRACK  PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
-        for (unsigned k = 0; k < 4; ++k) {
-            unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
-            paint_fill(x, y, 114, 38, PANEL);
-            char label[16] = "K1 "; label[1] = (char)('1' + k);
-            strncat(label, view.label[k] ? view.label[k] : "", 12);
-            text(x + 6, y + 5, label, 1, DIM, PANEL);
-            text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
-        }
+        gk_tiles(&view);
         text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
         return;
     }
@@ -2349,14 +2345,7 @@ static __attribute__((noinline)) void gk_draw(void)
         text(8, 88, title, 2, TEXT, BACK);
         text(8, 112, name, 2, ACCENT, BACK);
         text(8, 132, gk_bass_name(s.bass), 1, DIM, BACK);
-        for (unsigned k = 0; k < 4; ++k) {
-            unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
-            paint_fill(x, y, 114, 38, PANEL);
-            char label[16] = "K1 "; label[1] = (char)('1' + k);
-            strncat(label, view.label[k] ? view.label[k] : "", 12);
-            text(x + 6, y + 5, label, 1, DIM, PANEL);
-            text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
-        }
+        gk_tiles(&view);
         text(8, 232, "OCT/EDIT: PAGE   HOME: PADS", 1, DIM, BACK);
         return;
     }
@@ -2377,14 +2366,7 @@ static __attribute__((noinline)) void gk_draw(void)
         text(8, 88, title, 2, TEXT, BACK);
         text(8, 112, pg == GK_MOD_ENV ? (tg < GK_LANES ? "DRUM LANE" : "BASS ENVELOPE") : (tg ? "BASS TRACK" : "DRUM TRACK"), 2, ACCENT, BACK);
         text(8, 132, pg == GK_MOD_ENV ? "OCT: LANE 1-8 / BASS" : "OCT: DRUMS / BASS", 1, DIM, BACK);
-        for (unsigned k = 0; k < 4; ++k) {
-            unsigned x = 4 + (k % 2U) * 118U, y = 146 + (k / 2U) * 42U;
-            paint_fill(x, y, 114, 38, PANEL);
-            char label[16] = "K1 "; label[1] = (char)('1' + k);
-            strncat(label, view.label[k] ? view.label[k] : "", 12);
-            text(x + 6, y + 5, label, 1, DIM, PANEL);
-            text(x + 6, y + 18, view.value[k], 2, colors[k], PANEL);
-        }
+        gk_tiles(&view);
         text(8, 232, pg == GK_MOD_ENV ? "ENV: PADS   HOME: PADS" : "LFO: PADS   HOME: PADS", 1, DIM, BACK);
         return;
     }
