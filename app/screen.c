@@ -2090,6 +2090,10 @@ static __attribute__((noinline)) void gk_draw(void)
         unsigned on_808 = gk_kit_wants_samples(s.kit) && !gk_kit_sampled();
         mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U + on_808 * 7919U + gk_track_sel * 104729U +
               gk_user_on(0) * 1299709U + gk_user_on(1) * 15485863U;
+        /* The kit and bass lines show on the HOME pages only (pads, TRACKS, the lists). */
+        unsigned home = !gk_fx_page && !gk_song_page && !gk_seq_page && !gk_mod_page && !gk_sends_page &&
+                        !gk_osc_page && !gk_glo_page && !gk_arp_page;
+        mid = mid * 3U + home;
         if (mid != cache->middle_cache) {
             cache->middle_cache = mid;
             paint_fill(0, 31, 240, 49, BACK);
@@ -2100,12 +2104,16 @@ static __attribute__((noinline)) void gk_draw(void)
             /* The drum kit and the bass preset (ALGORITHM / PRESETS knobs) with their
              * numbers; the track K3 changes has an amber label. A queued slot takes the
              * bass line's place until the sound changes. */
-            char kit[36] = "";
-            gk_sound_line(kit, 1, s.kit);
-            if (on_808) strcat(kit, "*");   /* its samples are not on the FM1 */
-            text(8, 38, "DR", 1, gk_track_sel ? DIM : AMBER, BACK);
-            text(24, 36, kit, TEXT_MID, recent ? ACCENT : TEXT, BACK);
-            if (recent || next == GK_NONE) {
+            if (home) {
+                char kit[36] = "";
+                gk_sound_line(kit, 1, s.kit);
+                if (on_808) strcat(kit, "*");   /* its samples are not on the FM1 */
+                text(8, 38, "DR", 1, gk_track_sel ? DIM : AMBER, BACK);
+                text(24, 36, kit, TEXT_MID, recent ? ACCENT : TEXT, BACK);
+            }
+            if (!home && next == GK_NONE) {
+                /* other pages: no sound lines */
+            } else if (home && (recent || next == GK_NONE)) {
                 char bass[36] = "";
                 gk_sound_line(bass, 0, s.bass);
                 text(8, 56, "BS", 1, gk_track_sel ? AMBER : DIM, BACK);
