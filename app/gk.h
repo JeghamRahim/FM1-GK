@@ -143,8 +143,11 @@ const char *gk_fx_preset_name(unsigned fx, unsigned preset);
 void gk_fx_knob(unsigned fx, unsigned knob, int delta);
 void gk_fx_view(unsigned fx, struct gk_fx_view *view);
 unsigned gk_comp_reduction(void);
+unsigned gk_comp_reduction_x10(void);    /* tenths of a dB, for the COMP needle */
+unsigned gk_comp_ratio_step(void);       /* 0 OFF, 1-4 4 8 12 20 : 1, 5 ALL */
 /* The COMP page's compressor (its target): threshold dB, ratio (1 = off), knee dB; returns on. */
 unsigned gk_comp_shape(float *th, float *ratio, float *knee);
+void gk_comp_times(float *attack, float *release);   /* seconds */
 /* The EQ pages' track (drums or bass): its response in dB at n log-spaced frequencies lo..hi Hz,
  * and its bands (low shelf, 2 peaks, high shelf, high cut: frequency Hz, gain dB; high cut 20 kHz = off). */
 void gk_eq_curve(float lo, float hi, unsigned n, float *db);

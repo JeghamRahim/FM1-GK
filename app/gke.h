@@ -139,7 +139,8 @@ void gke_drum_hit(unsigned lane, unsigned velocity);
 void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release that note */
 unsigned gke_arp_count(void);                   /* bass notes the arpeggiator holds */
 unsigned gke_hits_take(void);                   /* lanes (bits 0-7) and bass (bit 8) played since the last call */
-unsigned gke_reduction_db(unsigned which);       /* 0 drum comp, 1 bass comp, 2 limiter; dB */
+unsigned gke_reduction_db(unsigned which);       /* 0 drum comp, 1 bass comp, 2 limiter, 3.. lane 1..8 comp; dB */
+unsigned gke_reduction_x10(unsigned which);      /* the same in tenths of a dB */
 int gke_meter_db(unsigned which);                /* 0 drum, 1 bass track: its peak level, dBFS (-60..0) */
 
 /* Audio interrupt: FM1_BLOCK_FRAMES stereo Q23 frames. */

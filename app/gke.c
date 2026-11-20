@@ -130,16 +130,20 @@ static AC void bq_set(struct bq *f, unsigned type, float freq, float q, float ga
 GI void bq_clear(struct bq *f) { f->z1 = f->z2 = 0; }
 GI void bq_pass(struct bq *f) { f->b0 = 1; f->b1 = f->b2 = f->a1 = f->a2 = 0; }
 
-/* Dynamics compressor (DynamicsCompressorNode + the app's compMakeup).
- * Chrome adds (1/full-range gain)^0.6 makeup, the app 0.4 more: together
- * -threshold x (1 - 1/ratio) dB. */
-struct comp { float th, ratio, knee, att, rel, makeup, g; uint8_t on; };
+/* Dynamics compressor, FET style: the web app's DynamicsCompressorNode curve (soft
+ * knee, peak detection, make-up gain: Chrome adds (1/full-range gain)^0.6, the app
+ * 0.4 more, together -threshold x (1 - 1/ratio) dB), then the FET stage's grit: a
+ * soft clip that grows with the gain reduction (comp_fet). on = 2 is ALL: every
+ * ratio at once, 20:1 with a hard knee, faster attack and much more grit. */
+struct comp { float th, ratio, knee, att, rel, makeup, g; uint8_t on, all; };
 static AC void comp_set(struct comp *c, const struct gke_comp *p, float knee, unsigned makeup_app)
 {
     float ra = p->on ? maxf(p->ra, 1.0f) : 1.0f;
+    c->all = p->on == 2;
+    if (c->all) { ra = 20.0f; knee = 1.0f; }
     c->on = ra > 1.001f;
     c->th = p->th; c->ratio = ra; c->knee = knee;
-    c->att = decay_mul(maxf(p->at, 0.0003f)); c->rel = decay_mul(maxf(p->re, 0.005f));
+    c->att = decay_mul(maxf(p->at * (c->all ? 0.5f : 1.0f), 0.00005f)); c->rel = decay_mul(maxf(p->re, 0.005f));
     c->makeup = c->on ? db2lin(-p->th * (1.0f - 1.0f / ra) * (makeup_app ? 1.0f : 0.6f)) : 1.0f;
 }
 GI float comp_gain(struct comp *c, float level)
@@ -152,6 +156,14 @@ GI float comp_gain(struct comp *c, float level)
     c->g = gr < c->g ? c->att * c->g + (1.0f - c->att) * gr : c->rel * c->g + (1.0f - c->rel) * gr;
     return db2lin(c->g) * c->makeup;
 }
+/* The FET stage: unity for small signals, its peaks rounded off more the more the
+ * compressor pulls down (0 dB: clean, 18 dB and more: full). */
+GI float comp_fet_a(const struct comp *c)
+{
+    float d = clampf(-c->g * (1.0f / 18.0f), 0, 1);
+    return 1.0f + d * (c->all ? 2.5f : 1.2f);
+}
+GI float comp_fet(float a, float x) { return a < 1.01f ? x : tanhf_(a * x) / a; }
 /* StereoPannerNode, equal power. Mono input: */
 GI void pan_mono(float pan, float *l, float *r)
 {
@@ -184,7 +196,7 @@ static void eq_defaults(struct gke_eq eq[GKE_EQ_BANDS])
     static const float f[GKE_EQ_BANDS] = {80, 400, 2500, 8000, 20000}, q[GKE_EQ_BANDS] = {0.7f, 1, 1, 0.7f, 0.71f};
     for (unsigned b = 0; b < GKE_EQ_BANDS; ++b) { eq[b].f = f[b]; eq[b].g = 0; eq[b].q = q[b]; eq[b].slope24 = 0; }
 }
-static void lane_comp(struct gke_comp *c) { c->on = 0; c->th = -18; c->ra = 4; c->at = 0.003f; c->re = 0.1f; }
+static void lane_comp(struct gke_comp *c) { c->on = 0; c->th = -18; c->ra = 4; c->at = 0.0008f; c->re = 0.1f; }   /* FET ranges */
 void gke_bass_load(struct gke_sound *s, unsigned preset)
 {
     if (preset >= GKE_BASS_PRESETS) return;
@@ -231,7 +243,7 @@ void gke_defaults(struct gke_sound *s)
     memset(s, 0, sizeof *s);
     s->bpm = 112; s->swing = 0; s->master = 0.85f;
     s->drums.level = 0.9f; s->drums.pan = 0; eq_defaults(s->drums.eq);
-    s->drums.comp = (struct gke_comp){1, -14, 3, 0.005f, 0.12f};
+    s->drums.comp = (struct gke_comp){1, -14, 4, 0.0008f, 0.12f};
     s->drums.lfo = (struct gke_lfo){0, GKE_LFO_CUTOFF, 2, 0};
     for (unsigned l = 0; l < GK_LANES; ++l) {
         struct gke_lane *L = &s->lane[l];
@@ -245,7 +257,7 @@ void gke_defaults(struct gke_sound *s)
     gke_bass_load(s, 0);
     s->gate = 0.6f;
     s->bass.level = 0.8f; s->bass.pan = 0; eq_defaults(s->bass.eq);
-    s->bass.comp = (struct gke_comp){1, -16, 4, 0.01f, 0.15f};
+    s->bass.comp = (struct gke_comp){1, -16, 4, 0.0008f, 0.15f};
     s->bass.lfo = (struct gke_lfo){0, GKE_LFO_CUTOFF, 3, 0};
     s->bsend[0] = 0.06f; s->bsend[1] = 0.08f; s->bsend[2] = 0.15f; s->bsend[3] = 0;
     /* fx:[{on,p:[.45,.4,.75]},{on,p:[5,.3,.6]},{on,p:[.5,.4,.8]},{on,p:[.5,.6,.5]}], reverb hall pd .015, delay tone 4500 */
@@ -266,7 +278,7 @@ unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx)
 #define FV(x, k, l, h) (f = (struct gke_field){&(x), GKE_FIELD_FLOAT, (k), (l), (h)}, fn(ctx, &f), ++n)
 #define FB(x, h) (f = (struct gke_field){&(x), GKE_FIELD_U8, 1, 0, (h)}, fn(ctx, &f), ++n)
 #define FI(x, l, h) (f = (struct gke_field){&(x), GKE_FIELD_I8, 1, (l), (h)}, fn(ctx, &f), ++n)
-#define COMP(c) (FB((c).on, 1), FV((c).th, 1000, -60, 0), FV((c).ra, 1000, 1, 20), FV((c).at, 100000, 0.0001f, 1), FV((c).re, 100000, 0.001f, 3))
+#define COMP(c) (FB((c).on, 2), FV((c).th, 1000, -60, 0), FV((c).ra, 1000, 1, 20), FV((c).at, 100000, 0.0001f, 1), FV((c).re, 100000, 0.001f, 3))
     FV(s->bpm, 100, 40, 240); FV(s->swing, 10000, 0, 0.75f); FV(s->master, 10000, 0, 1); FV(s->gate, 10000, 0.05f, 1);
     for (unsigned t = 0; t < 2; ++t) {
         struct gke_track *k = t ? &s->bass : &s->drums;
@@ -961,7 +973,10 @@ static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, f
         float x = L[k], y = R ? R[k] : 0;
         for (unsigned b = 0; b < 6; ++b)
             if (s->on[b]) { x = bq_run(&s->eq[0][b], x); if (R) y = bq_run(&s->eq[1][b], y); }
-        if (s->c.on) { float g = comp_gain(&s->c, maxf(absf(x), absf(y))); x *= g; y *= g; }
+        if (s->c.on) {
+            float g = comp_gain(&s->c, maxf(absf(x), absf(y))), a = comp_fet_a(&s->c);
+            x = comp_fet(a, x * g); y = comp_fet(a, y * g);
+        }
         if (cut) {
             if ((k & 15U) == 0) {
                 float fc = 20000.0f * exp2f_(l->depth * 4.0f * w);
@@ -1504,8 +1519,9 @@ AC void gke_render(int32_t *out)
         struct comp *c = &lane_c[l];
         float *L = lane_buf[l][0], *R = lane_buf[l][1];
         for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
-            float g = c->on ? comp_gain(c, maxf(absf(L[k]), absf(R[k]))) : 1.0f;
-            drum_buf[0][k] += L[k] * g; drum_buf[1][k] += R[k] * g;
+            if (!c->on) { drum_buf[0][k] += L[k]; drum_buf[1][k] += R[k]; continue; }
+            float g = comp_gain(c, maxf(absf(L[k]), absf(R[k]))), a = comp_fet_a(c);
+            drum_buf[0][k] += comp_fet(a, L[k] * g); drum_buf[1][k] += comp_fet(a, R[k] * g);
         }
     }
     strip_run(&st_drums, &live.drums, drum_buf[0], drum_buf[1], mixL, mixR, tp.mute_d, 1, &lfo_val[0]);
@@ -1631,10 +1647,12 @@ unsigned gke_hits_take(void)
     UNLOCK();
     return h;
 }
-unsigned gke_reduction_db(unsigned which)
+unsigned gke_reduction_db(unsigned which) { return (gke_reduction_x10(which) + 5U) / 10U; }
+unsigned gke_reduction_x10(unsigned which)
 {
-    float g = which == 0 ? st_drums.gr : which == 1 ? st_bass.gr : -limiter.g;
-    return g > 0 ? (unsigned)(g + 0.5f) : 0U;
+    float g = which == 0 ? st_drums.gr : which == 1 ? st_bass.gr : which == 2 ? -limiter.g
+            : which < 3 + GK_LANES && lane_c[which - 3].on ? -lane_c[which - 3].g : 0;
+    return g > 0 ? (unsigned)(g * 10.0f + 0.5f) : 0U;
 }
 int gke_meter_db(unsigned which)
 {

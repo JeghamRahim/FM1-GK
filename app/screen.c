@@ -366,7 +366,7 @@ static char edit_character(char old, int delta)
 }
 struct draw_cache {
     unsigned shown_page;
-    uint32_t header_cache, title_cache, middle_cache, hint_cache, hold_cache, seq_cache;
+    uint32_t header_cache, title_cache, middle_cache, hint_cache, hold_cache, seq_cache, needle_cache;
     uint32_t foot_cache[4], row_cache[8], middle_shape, cell_cache[8][16], tile_cache[16];
     unsigned meter_cache[8];
 };
@@ -1989,67 +1989,103 @@ static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, 
         text(x + 110 - (w > 106 ? 106 : w), y + 11, view->value[k], 2, colors[k], PANEL);
     }
 }
-/* COMP page: the transfer curve (input -60..0 dB across, output up), the threshold,
- * the live gain reduction on the curve and as a meter, and K1-K4 beside it. */
-static float gk_comp_out(float in, float th, float ra, float w)
+/* COMP page, FET style (drawn on the screen directly, gk_dy off): a gain-reduction
+ * meter with a needle on a cream face (0 dB right, 20 dB left), and the four knobs as
+ * round dials (INPUT, RATIO, ATTACK, RELEASE) with an arc to the value in their colour. */
+enum { GKC_FACE = 0xf739, GKC_INK = 0x2104, GKC_RED = 0xb000, GKC_RING = 0x4208 };
+enum { GKC_PX = 120, GKC_PY = 156 };   /* the needle's pivot, below the face */
+static float gk_sin(float x)   /* |x| <= pi */
 {
-    float d = in - th;
-    if (2.0f * d < -w) return in;
-    if (w > 0 && 2.0f * d <= w) { float t = d + w * 0.5f; return in + (1.0f / ra - 1.0f) * t * t / (2.0f * w); }
-    return th + d / ra;
+    float x2 = x * x;
+    return x * (1.0f + x2 * (-0.166666667f + x2 * (0.00833333310f + x2 * (-0.000198408741f + x2 * 2.75255616e-6f))));
 }
-static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view, unsigned preset, unsigned reduction)
+static float gk_cos(float x) { return gk_sin(1.57079633f - (x < 0 ? -x : x)); }   /* |x| <= pi */
+/* The meter's angle for a reduction (dB): +0.7 rad at 0 dB, -0.7 at 20 dB, small reductions spread out. */
+static float gk_needle_angle(float db)
 {
-    enum { GX = 8, GY = 122, GS = 100 };
-    float th, ra, kn;
-    unsigned on = gk_comp_shape(&th, &ra, &kn);
-    text(8, 108, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(GK_FX_COMP, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
-    char gr[12] = "GR -"; size_t n = 4;
-    if (reduction >= 10U) gr[n++] = (char)('0' + reduction / 10U);
-    gr[n++] = (char)('0' + reduction % 10U); memcpy(gr + n, "dB", 3);
-    text(236 - 6 * (unsigned)strlen(gr), 108, gr, 1, reduction ? AMBER : DIM, BACK);
-    /* Frame, 12 dB grid, unity line. */
-    paint_fill(GX - 1, GY - 1, GS + 2, GS + 2, PANEL);
-    paint_fill(GX, GY, GS, GS, BACK);
-    for (unsigned d = 1; d < 5; ++d)
-        for (unsigned t = 0; t < GS; t += 4) { paint_fill(GX + d * GS / 5U, GY + t, 1, 1, PANEL); paint_fill(GX + t, GY + d * GS / 5U, 1, 1, PANEL); }
-    for (unsigned t = 0; t < GS; t += 3) paint_fill(GX + t, GY + GS - 1 - t, 1, 1, DIM);
-    /* Threshold. */
-    unsigned tx = GX + (unsigned)((th + 60.0f) / 60.0f * (GS - 1) + 0.5f);
-    for (unsigned t = 0; t < GS; t += 2) paint_fill(tx, GY + t, 1, 1, on ? AMBER : DIM);
-    /* Curve. */
-    int prev = -1;
-    for (unsigned x = 0; x < GS; ++x) {
-        float in = -60.0f + 60.0f * (float)x / (GS - 1);
-        float out = on ? gk_comp_out(in, th, ra, kn) : in;
-        int y = GY + GS - 1 - (int)((out + 60.0f) / 60.0f * (GS - 1) + 0.5f);
-        if (y < GY) y = GY;
-        if (y > GY + GS - 2) y = GY + GS - 2;
-        int lo = prev < 0 || y < prev ? y : prev, hi = prev < 0 || y > prev ? y : prev;
-        paint_fill(GX + x, (unsigned)lo, x + 1 < GS ? 2 : 1, (unsigned)(hi - lo + 2), on ? ACCENT : DIM);
-        prev = y;
-    }
-    /* Where the signal sits now: the input whose reduction is the meter's. */
-    if (on && reduction) {
-        float in = th + (float)reduction / (1.0f - 1.0f / ra);
-        if (in <= 0) {
-            unsigned px = GX + (unsigned)((in + 60.0f) / 60.0f * (GS - 1) + 0.5f);
-            int py = GY + GS - 1 - (int)((gk_comp_out(in, th, ra, kn) + 60.0f) / 60.0f * (GS - 1) + 0.5f);
-            if (px > GX + GS - 4) px = GX + GS - 4;
-            if (py < GY + 2) py = GY + 2;
-            paint_fill(px - 2, (unsigned)py - 2, 6, 6, AMBER);
+    float f = db <= 0 ? 0 : db >= 20.0f ? 1.0f : db / 20.0f;
+    f = f * (1.6f - 0.6f * f);
+    return 0.7f - 1.4f * f;
+}
+static void gk_comp_meter(unsigned r10)
+{
+    paint_fill(18, 74, 204, 70, PANEL);
+    paint_fill(20, 76, 200, 66, GKC_FACE);
+    static const uint8_t ticks[9] = {0, 1, 2, 3, 5, 7, 10, 15, 20};
+    for (unsigned t = 0; t < 9; ++t) {
+        float a = gk_needle_angle((float)ticks[t]), sx = gk_sin(a), cy = gk_cos(a);
+        uint16_t ink = ticks[t] >= 10 ? GKC_RED : GKC_INK;
+        for (unsigned r = 58; r <= 66; ++r) paint_fill((unsigned)(GKC_PX + sx * (float)r), (unsigned)(GKC_PY - cy * (float)r), 2, 1, ink);
+        if (t == 0 || t == 3 || t == 6 || t == 8) {   /* 0 3 10 20 */
+            char n[4]; unsigned v = ticks[t], k = 0;
+            if (v >= 10) n[k++] = (char)('0' + v / 10U);
+            n[k++] = (char)('0' + v % 10U); n[k] = 0;
+            text((unsigned)(GKC_PX + sx * 50.0f) - 3U * k, (unsigned)(GKC_PY - cy * 50.0f) - 3U, n, 1, ink, GKC_FACE);
         }
     }
-    /* Gain reduction meter, 0..20 dB down from the top. */
-    paint_fill(GX + GS + 4, GY, 6, GS, PANEL);
-    if (reduction) paint_fill(GX + GS + 4, GY, 6, reduction * GS / 20U, AMBER);
-    /* K1-K4. */
-    static const char *const labels[4] = {"K1 THRESHOLD", "K2 RATIO", "K3 ATTACK", "K4 RELEASE"};
-    for (unsigned k = 0; k < 4; ++k) {
-        unsigned y = GY + k * 26U;
-        text(128, y, labels[k], 1, DIM, BACK);
-        text(128, y + 9, view->value[k], 2, colors[k], BACK);
+    for (int a = -40; a <= 40; ++a) {   /* the scale's arc */
+        float x = (float)a * 0.0175f;
+        paint_fill((unsigned)(GKC_PX + gk_sin(x) * 66.0f), (unsigned)(GKC_PY - gk_cos(x) * 66.0f), 1, 1, GKC_INK);
     }
+    text(GKC_PX - 15, 120, "GR dB", 1, GKC_INK, GKC_FACE);
+    /* The needle, from inside the face to the scale. */
+    float a = gk_needle_angle((float)r10 / 10.0f), sx = gk_sin(a), cy = gk_cos(a);
+    for (unsigned r = 26; r <= 64; ++r) {
+        unsigned x = (unsigned)(GKC_PX + sx * (float)r), y = (unsigned)(GKC_PY - cy * (float)r);
+        if (y > 140) continue;
+        paint_fill(x, y, 2, 1, r > 56 && r10 >= 100 ? GKC_RED : 0x0000);
+    }
+}
+static void gk_dial(unsigned cx, unsigned cy, float f, uint16_t col)
+{
+    f = f < 0 ? 0 : f > 1 ? 1 : f;
+    for (int k = 0; k <= 54; ++k) {   /* -135..+135 degrees in 5 degree steps */
+        float a = (-135.0f + 5.0f * (float)k) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
+        unsigned on = (float)k <= f * 54.0f + 0.01f;
+        for (unsigned r = 15; r <= 17; ++r)
+            paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, on ? col : GKC_RING);
+    }
+    paint_fill(cx - 10, cy - 10, 21, 21, PANEL);
+    float a = (-135.0f + 270.0f * f) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
+    for (unsigned r = 0; r <= 10; ++r) paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, TEXT);
+}
+static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view, unsigned preset)
+{
+    unsigned dy = gk_dy; gk_dy = 0;
+    text(8, 65, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(GK_FX_COMP, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
+    static const char *const labels[4] = {"INPUT", "RATIO", "ATTACK", "RELEASE"};
+    struct gke_comp_now { float th, ra, kn; } c;
+    unsigned on = gk_comp_shape(&c.th, &c.ra, &c.kn), step = gk_comp_ratio_step();
+    float at = 0, re = 0; gk_comp_times(&at, &re);
+    float f[4] = {-c.th / 60.0f, (float)step / 5.0f, gk_log2(at / 0.0001f) / gk_log2(20.0f), gk_log2(re / 0.05f) / gk_log2(22.0f)};
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned cx = 30 + k * 60U, n = (unsigned)strlen(labels[k]), v = (unsigned)strlen(view->value[k]);
+        text(cx - 3U * n, 150, labels[k], 1, colors[k], BACK);
+        gk_dial(cx, 179, f[k], k == 1 && !on ? DIM : colors[k]);
+        text(cx - (v * 9U) / 2U, 201, view->value[k], TEXT_MID, k == 1 && !on ? DIM : TEXT, BACK);
+    }
+    gk_dy = dy;
+}
+/* The needle and the GR readout, redrawn on their own while the reduction moves. */
+static void gk_comp_needle(unsigned force)
+{
+    unsigned r10 = gk_comp_reduction_x10();
+    if (r10 > 200) r10 = 200;
+    r10 = (r10 + 2U) / 5U * 5U;   /* half-dB steps */
+    if (!force && r10 == cache->needle_cache) return;
+    cache->needle_cache = r10;
+    unsigned dy = gk_dy; gk_dy = 0;
+    char gr[16] = "GR 0dB"; size_t n = 4;
+    if (r10) {
+        n = 4; memcpy(gr, "GR -", 4);
+        if (r10 >= 100) gr[n++] = (char)('0' + r10 / 100U);
+        gr[n++] = (char)('0' + r10 / 10U % 10U); gr[n++] = '.'; gr[n++] = (char)('0' + r10 % 10U);
+        memcpy(gr + n, "dB", 3);
+    }
+    paint_fill(236 - 6 * 10, 65, 60, 7, BACK);
+    text(236 - 6 * (unsigned)strlen(gr), 65, gr, 1, r10 ? AMBER : DIM, BACK);
+    gk_comp_meter(r10);
+    gk_dy = dy;
 }
 /* The four knob tiles of a GK page (K1-K4: label, value). Moved up pages (gk_dy) get
  * the freed rows: taller tiles from row 106 to 222, values in large type. */
@@ -2285,13 +2321,12 @@ static __attribute__((noinline)) void gk_draw(void)
         /* FX page: name, preset, four knobs. */
         static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOWS", "EQ HIGHS", "HI CUT", "COMP"};
         unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U, preset = gk_fx_preset(fx), more = gk_fx_order[gk_fx_page - 1U] & GK_FX_MORE;
-        unsigned reduction = fx == GK_FX_COMP ? gk_comp_reduction() : 0U;
-        if (reduction > 20U) reduction = 20U;
+        unsigned reduction = 0;   /* COMP: the needle redraws on its own (gk_comp_needle) */
         struct gk_fx_view view; gk_fx_view(fx | more, &view);
         const char *target = gk_fx_target_name(fx);
         uint32_t sig = signature(gk_fx_page * 7919U + fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
         if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
-        if (sig == cache->hint_cache) return;
+        if (sig == cache->hint_cache) { if (fx == GK_FX_COMP) gk_comp_needle(0); return; }
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
         /* Title: the track and the page ("BASS EQ LOWS", "DRUMS COMP", a lane: "COMP KICK"),
@@ -2311,7 +2346,8 @@ static __attribute__((noinline)) void gk_draw(void)
             return;
         }
         if (fx == GK_FX_COMP) {
-            gk_comp_draw(&view, preset, reduction);
+            gk_comp_draw(&view, preset);
+            gk_comp_needle(1);
             text(8, 232, gk_fx_target() == 1 ? "OCT/SEL: PAGE   HOME: PADS" : "OCT/SEL: PAGE ALGO: LANE HOME: PADS", 1, DIM, BACK);
             return;
         }

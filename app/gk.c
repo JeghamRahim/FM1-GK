@@ -441,16 +441,17 @@ unsigned gk_hits_take(void) { unsigned h = gke_hits_take(); return (h & 0xffU ? 
  * or bass track's compressor, or one drum lane's (SELECT chooses). */
 struct gk_eq_preset { const char *name; int8_t db[4]; };
 struct gk_comp_preset { const char *name; int8_t th; uint8_t ratio; uint16_t at_us, re_ms; };
-enum { GK_EQ_PRESETS = 9, GK_COMP_PRESETS = 5, GK_RATIO_STEPS = 8 };
+enum { GK_EQ_PRESETS = 9, GK_COMP_PRESETS = 5, GK_RATIO_STEPS = 6, GK_RATIO_ALL = 5 };
 static const struct gk_eq_preset gk_eqs[GK_EQ_PRESETS] = {
     {"FLAT", {0, 0, 0, 0}}, {"WARM", {3, 1, -2, -3}}, {"BRIGHT", {-1, 0, 2, 4}}, {"LOUD", {4, -2, 1, 3}},
     {"MID PUNCH", {0, 2, 3, -1}}, {"BASS BOOST", {6, -1, 0, 0}}, {"DARK", {1, 0, -2, -5}}, {"LO-FI", {-6, 2, 3, -6}},
     {"TELEPHONE", {-12, 4, 4, -12}}};
-/* Ratio steps: OFF, then 1.5 2 3 4 6 10 20 : 1. */
-static const float ratios[GK_RATIO_STEPS] = {1, 1.5f, 2, 3, 4, 6, 10, 20};
+/* FET ratio steps: OFF, 4 8 12 20 : 1, then ALL (every button in: on = 2). */
+static const float ratios[GK_RATIO_STEPS] = {1, 4, 8, 12, 20, 20};
+/* FET ranges: attack 0.1-2 ms, release 50 ms - 1.1 s. */
 static const struct gk_comp_preset gk_comps[GK_COMP_PRESETS] = {
-    {"OFF", -18, 0, 3000, 100}, {"GLUE", -10, 2, 10000, 150}, {"PUNCH", -14, 4, 5000, 60},
-    {"SMASH", -28, 6, 500, 40}, {"LIMIT", -3, 7, 100, 100}};
+    {"OFF", -18, 0, 800, 300}, {"GLUE", -12, 1, 800, 400}, {"PUNCH", -18, 2, 400, 120},
+    {"SMASH", -30, GK_RATIO_ALL, 100, 80}, {"LIMIT", -4, 4, 100, 150}};
 static const uint8_t page_fx[4] = {GKE_FX_REVERB, GKE_FX_DELAY, GKE_FX_DIST, GKE_FX_CHORUS};
 static const float eq_lo[GKE_EQ_BANDS] = {20, 60, 300, 1500, 200}, eq_hi[GKE_EQ_BANDS] = {500, 4000, 10000, 18000, 20000};
 static uint8_t fx_target;                        /* 0 drums, 1 bass, 2..9 lane 1..8 (COMP only) */
@@ -494,7 +495,7 @@ static void fx_choose(unsigned fx, unsigned preset, uint32_t now)
     else if (fx == GK_FX_COMP) {
         const struct gk_comp_preset *c = &gk_comps[preset];
         struct gke_comp *t = target_comp();
-        t->on = c->ratio != 0; t->th = c->th; t->ra = c->ratio ? ratios[c->ratio] : 4;
+        t->on = c->ratio == GK_RATIO_ALL ? 2 : c->ratio != 0; t->th = c->th; t->ra = c->ratio ? ratios[c->ratio] : 4;
         t->at = (float)c->at_us / 1e6f; t->re = (float)c->re_ms / 1000.0f;
         comp_choice = (uint8_t)preset;
     } else {
@@ -840,18 +841,29 @@ void gk_return_edit(unsigned fx, int delta)
     f->on = 1; f->preset = 255;   /* edited, as the web app's knobs */
     sound_publish(); mark_dirty(fm1_millis());
 }
-unsigned gk_comp_reduction(void) { return fx_target < 2 ? gke_reduction_db(fx_target) : 0U; }
+unsigned gk_comp_reduction(void) { return (gk_comp_reduction_x10() + 5U) / 10U; }
+unsigned gk_comp_reduction_x10(void) { return gke_reduction_x10(fx_target < 2 ? fx_target : fx_target + 1U); }   /* lanes: 3.. */
+unsigned gk_comp_ratio_step(void)   /* 0 OFF, 1-4 the ratios, 5 ALL */
+{
+    const struct gke_comp *c = target_comp();
+    if (!c->on) return 0;
+    if (c->on == 2) return GK_RATIO_ALL;
+    unsigned r = 0;
+    for (unsigned k = 1; k < GK_RATIO_ALL; ++k) if (c->ra >= ratios[k] - 0.01f) r = k;
+    return r ? r : 1U;
+}
 void gk_eq_curve(float lo, float hi, unsigned n, float *db) { gke_eq_curve(target_track(), lo, hi, n, db); }
 void gk_eq_bands(float f[5], float g[5])
 {
     const struct gke_track *t = target_track();
     for (unsigned b = 0; b < GKE_EQ_BANDS; ++b) { f[b] = t->eq[b].f; g[b] = t->eq[b].g; }
 }
+void gk_comp_times(float *attack, float *release) { const struct gke_comp *c = target_comp(); *attack = c->at; *release = c->re; }
 unsigned gk_comp_shape(float *th, float *ratio, float *knee)
 {
     const struct gke_comp *c = target_comp();
-    *th = c->th; *ratio = c->on && c->ra > 1.0f ? c->ra : 1.0f;
-    *knee = fx_target < 2 ? 6.0f : 4.0f;   /* as gke's comp_set: tracks 6 dB, lanes 4 dB */
+    *th = c->th; *ratio = c->on == 2 ? 20.0f : c->on && c->ra > 1.0f ? c->ra : 1.0f;
+    *knee = c->on == 2 ? 1.0f : fx_target < 2 ? 6.0f : 4.0f;   /* as gke's comp_set: tracks 6 dB, lanes 4 dB, ALL 1 dB */
     return *ratio > 1.001f;
 }
 /* The EQ pages' knobs: band | what << 4. */
@@ -892,9 +904,15 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
     }
     if (fx == GK_FX_COMP) {
         const struct gke_comp *c = target_comp();
-        put_db(view->value[0], (int)(c->th - 0.5f));
-        if (!c->on) strcpy(view->value[1], "OFF"); else put_tenths(view->value[1], (int)(c->ra * 10.0f + 0.5f), ":1");
-        put_ms(view->value[2], c->at); put_ms(view->value[3], c->re);
+        /* FET: INPUT drives the signal into the threshold (INPUT 27 = threshold -27 dB). */
+        put_number(view->value[0], (int)(-c->th + 0.5f)); strcat(view->value[0], "dB");
+        unsigned r = gk_comp_ratio_step();
+        if (!r) strcpy(view->value[1], "OFF"); else if (r == GK_RATIO_ALL) strcpy(view->value[1], "ALL");
+        else if (c->ra > ratios[r] - 0.01f && c->ra < ratios[r] + 0.01f) { put_number(view->value[1], (int)ratios[r]); strcat(view->value[1], ":1"); }
+        else put_tenths(view->value[1], (int)(c->ra * 10.0f + 0.5f), ":1");   /* an older song's ratio, until K2 turns */
+        if (c->at < 0.00095f) { put_number(view->value[2], (int)(c->at * 1e6f + 0.5f)); strcat(view->value[2], "us"); }
+        else put_ms(view->value[2], c->at);
+        put_ms(view->value[3], c->re);
         return;
     }
     const struct gke_track *t = target_track();
@@ -939,15 +957,13 @@ void gk_fx_knob(unsigned fx, unsigned knob, int delta)
         }
     } else if (fx == GK_FX_COMP) {
         struct gke_comp *c = target_comp();
-        if (knob == 0) c->th = stepf(c->th, delta, 1, -60, 0);
+        if (knob == 0) c->th = stepf(c->th, -delta, 1, -60, 0);   /* INPUT: more input, lower threshold */
         else if (knob == 1) {
-            unsigned r = 0;
-            if (c->on) for (unsigned k = 1; k < GK_RATIO_STEPS; ++k) if (c->ra >= ratios[k] - 0.01f) r = k;
-            int n = (int)r + (delta > 0 ? 1 : -1);
+            int n = (int)gk_comp_ratio_step() + (delta > 0 ? 1 : -1);
             n = n < 0 ? 0 : n >= GK_RATIO_STEPS ? GK_RATIO_STEPS - 1 : n;
-            c->on = n > 0; if (n) c->ra = ratios[n];
-        } else if (knob == 2) c->at = stepf(c->at * (delta > 0 ? 1.25f : 0.8f), 0, 0, 0.0001f, 0.5f);
-        else c->re = stepf(c->re * (delta > 0 ? 1.2f : 0.833f), 0, 0, 0.01f, 1.5f);
+            c->on = (uint8_t)(n == GK_RATIO_ALL ? 2 : n > 0); if (n) c->ra = ratios[n];
+        } else if (knob == 2) c->at = stepf(c->at * (delta > 0 ? 1.2f : 0.833f), 0, 0, 0.0001f, 0.002f);
+        else c->re = stepf(c->re * (delta > 0 ? 1.15f : 0.87f), 0, 0, 0.05f, 1.1f);
         comp_choice = GK_NONE;
     } else {
         struct gke_track *t = target_track();
