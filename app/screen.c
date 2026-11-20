@@ -50,8 +50,21 @@ static void paint_mark(unsigned x, unsigned y, unsigned w, unsigned h)
         if (x + w > paint_right[b]) paint_right[b] = (uint8_t)(x + w);
     }
 }
-/* Many LCD pages share this bounded fill; keep a single native copy. */
+/* GK pages other than HOME draw their body gk_dy rows higher (into the header's free
+ * kit / bass lines); rows from gk_foot down (the hint lines) stay where they are. */
+static unsigned gk_dy, gk_foot = FM1_SCREEN_HEIGHT;
+static void paint_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color);
 static __attribute__((noinline)) void paint_fill(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
+{
+    if (gk_dy && y < gk_foot && h) {
+        if (y + h <= gk_foot) y -= gk_dy;
+        else if (color == BACK) { y -= gk_dy; h += gk_dy; }   /* a clear also clears the gap above the hints */
+        else { unsigned top = gk_foot - y; paint_rect(x, y - gk_dy, w, top, color); y = gk_foot; h -= top; }
+    }
+    paint_rect(x, y, w, h, color);
+}
+/* Many LCD pages share this bounded fill; keep a single native copy. */
+static __attribute__((noinline)) void paint_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
     if (!w || !h || x >= FM1_SCREEN_WIDTH || y >= FM1_SCREEN_HEIGHT) return;
     if (w > FM1_SCREEN_WIDTH - x) w = FM1_SCREEN_WIDTH - x;
@@ -87,6 +100,7 @@ static void text(unsigned x, unsigned y, const char *s, unsigned scale, uint16_t
     /* scale TEXT_MID: one and a half (9 x 11 cells), between sizes 1 and 2. */
     unsigned num = scale == TEXT_MID ? 2U : 1U, den = scale == TEXT_MID ? 3U : scale;
     unsigned w = scale == TEXT_MID ? 9U : 6U * scale, h = scale == TEXT_MID ? 11U : 7U * scale;
+    if (gk_dy && y < gk_foot) y -= gk_dy;
     if (!s || !scale || (scale > 4 && scale != TEXT_MID) || x >= FM1_SCREEN_WIDTH ||
         y >= FM1_SCREEN_HEIGHT || h > FM1_SCREEN_HEIGHT - y) return;
     if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + h <= paint_top)) return;
@@ -510,8 +524,9 @@ static void frame(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color
 }
 static void line(int x, int y, int end_x, int end_y, uint16_t color)
 {
-    if (paint_rendering && ((y < end_y ? y : end_y) >= (int)(paint_top + PAINT_ROWS) ||
-        (y > end_y ? y : end_y) < (int)paint_top)) return;
+    int shift = gk_dy && y < (int)gk_foot ? (int)gk_dy : 0;   /* GK graphs: as paint_fill moves them */
+    if (paint_rendering && ((y < end_y ? y : end_y) - shift >= (int)(paint_top + PAINT_ROWS) ||
+        (y > end_y ? y : end_y) - shift < (int)paint_top)) return;
     /* Algorithm wires are axis-aligned: one LCD window covers the whole wire. */
     if (x == end_x) {
         paint_fill((unsigned)x, (unsigned)(y < end_y ? y : end_y), 1,
@@ -1554,7 +1569,7 @@ static __attribute__((noinline)) void gk_seq_draw(void)
                              (uint32_t)(play + 1) * 7919U + showing * 3U + gk_seq_vel * 13U + gk_seq_len * 17U +
                              (uint32_t)(gk_seq_cursor + 1) * 101U + gk_seq_curmode * 50021U, p, sizeof *p);
     if (showing) sig = signature(sig, gk_seq_msg, strlen(gk_seq_msg));   /* a new message on the same pattern */
-    if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+    if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
     if (sig == cache->hint_cache) return;
     cache->hint_cache = sig;
     paint_fill(0, 82, 240, 158, BACK);
@@ -1849,9 +1864,9 @@ static __attribute__((noinline)) void gk_sends_draw(void)
     unsigned fx = gk_sends_page - 1U, part = gk_sends_part;
     int ret = gk_return_value(fx);
     uint32_t tsig = 0x5e00U | fx | part << 4;
-    if (!(paint_rendering && (paint_top >= 104 || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != tsig) {
+    if (!(paint_rendering && (paint_top + gk_dy >= 104 || paint_top + PAINT_ROWS + gk_dy <= 82)) && cache->title_cache != tsig) {
         cache->title_cache = tsig;
-        paint_fill(0, 84, 240, 20, BACK);
+        paint_fill(0, 82, 240, 22, BACK);
         char t[24] = ""; strcat(t, names[fx]); strcat(t, " SENDS ");
         size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
         text(8, 86, t, 2, TEXT, BACK);
@@ -1861,7 +1876,7 @@ static __attribute__((noinline)) void gk_sends_draw(void)
     }
     for (unsigned k = 0; k < 4; ++k) {
         unsigned y = 110 + k * 28U;
-        if (paint_rendering && ((k ? y : 104) >= paint_top + PAINT_ROWS || (k == 3 ? 229 : y + 28) <= paint_top)) continue;
+        if (paint_rendering && ((k ? y : 104) >= paint_top + PAINT_ROWS + gk_dy || (k == 3 ? 229U <= paint_top : y + 28 <= paint_top + gk_dy))) continue;
         /* What K(k+1) turns: a lane or the bass send (r), the return, or nothing. */
         unsigned r = part < 2 ? part * 4U + k : k == 0 ? GK_LANES : GK_NONE, is_ret = part == 2 && k == 3;
         const char *name = r != GK_NONE ? gk_mod_target_name(GK_MOD_ENV, r) : is_ret ? "RET" : "";
@@ -2079,6 +2094,10 @@ static __attribute__((noinline)) void gk_draw(void)
         number(196, 8, (int)tempo, 3, 2, TEXT, BACK);
         text(196, 0, s.storage < 0 ? "NO SAV" : s.storage ? "SAVING" : ext ? "EXT   " : "BPM   ", 1, s.storage < 0 ? AMBER : ext ? ACCENT : DIM, BACK);
     }
+    /* The kit and bass lines show on the HOME pages only (pads, TRACKS, the lists); the
+     * other pages move up into their place (gk_dy) under a thin progress strip. */
+    unsigned home = !gk_fx_page && !gk_song_page && !gk_seq_page && !gk_mod_page && !gk_sends_page &&
+                    !gk_osc_page && !gk_glo_page && !gk_arp_page;
     /* Middle: playing slot, next slot, progress. */
     if (!(paint_rendering && (paint_top >= 80 || paint_top + PAINT_ROWS <= 30))) {
         unsigned next = s.planned_slot != GK_NONE && s.planned_slot != s.slot ? s.planned_slot : GK_NONE;
@@ -2090,10 +2109,24 @@ static __attribute__((noinline)) void gk_draw(void)
         unsigned on_808 = gk_kit_wants_samples(s.kit) && !gk_kit_sampled();
         mid = mid * 31U + s.bass * 7U + s.kit * 131U + recent * 977U + on_808 * 7919U + gk_track_sel * 104729U +
               gk_user_on(0) * 1299709U + gk_user_on(1) * 15485863U;
-        /* The kit and bass lines show on the HOME pages only (pads, TRACKS, the lists). */
-        unsigned home = !gk_fx_page && !gk_song_page && !gk_seq_page && !gk_mod_page && !gk_sends_page &&
-                        !gk_osc_page && !gk_glo_page && !gk_arp_page;
         mid = mid * 3U + home;
+        if (mid != cache->middle_cache && !home) {
+            /* Other pages: only NEXT (a queued slot) and the progress bar, rows 31-41. */
+            cache->middle_cache = mid;
+            paint_fill(0, 31, 240, 11, BACK);
+            unsigned x = 8;
+            if (next != GK_NONE) {
+                char line[24] = "NEXT ";
+                if (s.planned_scene != s.scene) { line[5] = (char)('1' + s.planned_scene); line[6] = '/'; line[7] = 0; }
+                strncat(line, gk_slot_name(next), sizeof line - strlen(line) - 1);
+                text(8, 33, line, 1, ACCENT, BACK);
+                x = 16 + 6 * (unsigned)strlen(line);
+            }
+            unsigned len = s.length ? s.length : 16U, w = 232 - x;
+            paint_fill(x, 35, w, 3, PANEL);
+            if (s.playing) paint_fill(x, 35, (s.step + 1U) * w / len, 3, AMBER);
+            for (unsigned b = 16; b < len; b += 16) paint_fill(x + b * w / len, 34, 1, 5, BACK);
+        }
         if (mid != cache->middle_cache) {
             cache->middle_cache = mid;
             paint_fill(0, 31, 240, 49, BACK);
@@ -2130,6 +2163,8 @@ static __attribute__((noinline)) void gk_draw(void)
             for (unsigned b = 16; b < len; b += 16) paint_fill(8 + b * 224U / len, 72, 1, 8, BACK);
         }
     }
+    gk_dy = home ? 0U : 40U;
+    gk_foot = gk_song_page ? 210U : gk_seq_page ? 216U : 226U;   /* their hint lines stay at the bottom */
     if (gk_seq_page) {
         gk_seq_draw();
         return;
@@ -2143,7 +2178,7 @@ static __attribute__((noinline)) void gk_draw(void)
         sig = signature(sig, gk_song_name(), GK_NAME);
         for (unsigned i = 0; i < GK_SONGS; ++i) { const char *n = gk_song_slot_name(i); sig = n ? signature(sig, n, GK_NAME) : sig * 3U + i; }
         if (showing) sig = signature(sig, gk_song_msg, 8);
-        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2176,7 +2211,7 @@ static __attribute__((noinline)) void gk_draw(void)
         struct gk_fx_view view; gk_arp_view(&view);
         unsigned st = gk_arp_state();
         uint32_t sig = signature(0x7a1U + st * 131U, view.value, sizeof view.value);
-        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2208,7 +2243,7 @@ static __attribute__((noinline)) void gk_draw(void)
         uint32_t sig = signature(0x610U + pg * 977U, view.value, sizeof view.value);
         sig = signature(sig, status, sizeof status);
         sig = signature(sig, dev, strlen(dev));
-        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2252,7 +2287,7 @@ static __attribute__((noinline)) void gk_draw(void)
         struct gk_fx_view view; gk_fx_view(fx | more, &view);
         const char *target = gk_fx_target_name(fx);
         uint32_t sig = signature(gk_fx_page * 7919U + fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
-        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2304,7 +2339,7 @@ static __attribute__((noinline)) void gk_draw(void)
         unsigned n = gk_osc_pages(), pg = gk_osc_page > n ? n : gk_osc_page;
         struct gk_fx_view view; const char *name = gk_osc_view(pg - 1U, &view);
         uint32_t sig = signature(0x05cU + pg * 977U + n * 31U + s.bass * 7919U + (uint32_t)(uintptr_t)name, view.value, sizeof view.value);
-        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2331,7 +2366,7 @@ static __attribute__((noinline)) void gk_draw(void)
         struct gk_fx_view view; gk_mod_view(pg, tg, &view);
         const char *name = gk_mod_target_name(pg, tg);
         uint32_t sig = signature(0x3c1U + pg * 977U + tg * 31U + (uint32_t)(uintptr_t)name * 7U, view.value, sizeof view.value);
-        if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
+        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2644,7 +2679,9 @@ static void draw_page_body(const struct fm1_ble_status *ble)
 }
 static void draw_page(const struct fm1_ble_status *ble)
 {
+    gk_dy = 0;
     draw_page_body(ble);
+    gk_dy = 0;   /* only the GK body moves */
     if (boot_active || (paint_rendering && paint_top >= 30)) return;
     uint32_t since = 0;
     unsigned active = 1;
