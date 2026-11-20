@@ -1546,6 +1546,10 @@ static void gk_center(unsigned x, unsigned y, unsigned w, const char *t, uint16_
     text(x + (w > n ? (w - n) / 2U : 0U), y, t, 1, color, bg);
 }
 static const char *const gk_lane_names[GK_LANES] = {"KK", "SN", "CH", "OH", "CP", "LT", "HT", "CR"};
+/* Each drum lane's colour on the SEQ grid: kick red, snare orange, closed hat yellow,
+ * open hat lime, clap cyan, low tom blue, high tom violet, crash magenta. */
+static const uint16_t gk_lane_colors[GK_LANES] = {0xf8a2, 0xfd20, 0xffe0, 0x87e0, 0x07ff, 0x3c9f, 0xa81f, 0xf81f};
+static uint16_t gk_half(uint16_t c) { return (uint16_t)((c >> 1) & 0x7befU); }
 static const char *const gk_note_names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 static void gk_note_name(char out[6], unsigned note)
 {
@@ -1593,16 +1597,19 @@ static __attribute__((noinline)) void gk_seq_draw(void)
         unsigned sel = bass ? value == gk_seq_pitch : value == gk_seq_row;
         char label[6];
         if (bass) gk_note_name(label, value); else strcpy(label, gk_lane_names[r]);
-        text(2, y + (rh - 7U) / 2U, label, 1, sel ? AMBER : DIM, BACK);
+        text(2, y + (rh - 7U) / 2U, label, 1, bass ? (sel ? AMBER : DIM) : sel ? gk_lane_colors[r] : gk_half(gk_lane_colors[r]), BACK);
+        if (!bass && sel) paint_fill(15, y, 2, rh - 1U, AMBER);   /* the chosen lane */
         unsigned black = bass && (value % 12U == 1 || value % 12U == 3 || value % 12U == 6 || value % 12U == 8 || value % 12U == 10);
         for (unsigned c = 0; c < spb; ++c) {
             unsigned st = bar_first + c, x = x0 + c * cw;
             uint16_t ink = black ? 0x0861 : PANEL;
+            unsigned accent = 0;
             if (sel) ink = 0x3186;
             if (!bass) {
                 if ((v->drum[st] >> r) & 1U) {
                     unsigned dv = v->dvel[st] ? v->dvel[st] : 100U;
-                    ink = sel ? ACCENT : dv >= 110U ? AMBER : dv < 70U ? DIM : TEXT;
+                    ink = dv < 70U ? gk_half(gk_lane_colors[r]) : gk_lane_colors[r];   /* soft: dimmer */
+                    accent = dv >= 110U;
                 }
             } else {
                 /* A note covers its start step and its length. */
@@ -1615,6 +1622,7 @@ static __attribute__((noinline)) void gk_seq_draw(void)
                 }
             }
             paint_fill(x, y, cw - 1U, rh - 1U, ink);
+            if (accent) paint_fill(x, y, cw - 1U, 2, TEXT);   /* accented: a white top edge */
             if (gk_seq_curmode && sel && (int)st == gk_seq_cursor) {
                 /* Cursor: an amber frame around the cell. */
                 paint_fill(x, y, cw - 1U, 1, AMBER); paint_fill(x, y + rh - 2U, cw - 1U, 1, AMBER);
