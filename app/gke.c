@@ -736,7 +736,22 @@ GI float osc(unsigned wave, float ph, float dt, float pw)
     }
 }
 enum { KS_MAX = 2048 };
-struct ks { uint8_t on; uint16_t n, i; float damp, fph, fdt, fe, fem, t, norm; struct ramp amp; uint32_t left; float line[KS_MAX]; };
+struct ks { uint8_t on; uint16_t n, i; float damp, fph, fdt, fe, fem, t, norm, fund;
+            float pop, pe, pem, pph, pdt, pn;   /* slap: a bright noise click and a sine 2 octaves up */
+            struct ramp amp; uint32_t left; float line[KS_MAX]; };
+/* The guitar basses' string characters (the web app plays a sample set for each; here one
+ * plucked string, shaped per preset): damp (sustain), bright (pluck noise), pos (pluck
+ * position: small = brighter, thinner), pop (slap), fund (body sine), fdec (its decay, s). */
+struct ks_char { float damp, bright, pos, pop, fund, fdec; };
+static const struct ks_char ks_chars[8] = {
+    {0.996f, 0.35f, 0.22f, 0.0f, 0.65f, 1.1f},    /* FINGER BASS: round, warm */
+    {0.997f, 0.80f, 0.08f, 0.15f, 0.40f, 0.9f},   /* PICK BASS: bright, a pick click */
+    {0.995f, 0.95f, 0.06f, 1.0f, 0.55f, 0.6f},    /* SLAP BASS: thumb thump and pop */
+    {0.992f, 0.75f, 0.12f, 2.2f, 0.60f, 0.35f},   /* SLAP BASS 2: harder pop, shorter, more thump */
+    {0.9985f, 0.18f, 0.32f, 0.0f, 0.80f, 2.0f},   /* FRETLESS: soft, long, singing */
+    {0.988f, 0.25f, 0.28f, 0.0f, 0.95f, 0.45f},   /* UPRIGHT: woody, short, deep thump */
+    {0.985f, 0.60f, 0.10f, 0.1f, 0.45f, 0.25f},   /* MUTED PICK: palm muted */
+    {0.996f, 0.40f, 0.20f, 0.0f, 0.55f, 1.1f}};   /* USER BASS: the web app's KS_DEFAULT */
 static struct {
     struct ramp vca, cut, mg;
     float f, ftgt, fk;                 /* base pitch (Hz), glide target, approach factor */
@@ -750,17 +765,21 @@ static float lfo_val[2];               /* drums, bass: current LFO output -1..1 
 GI float vel_of(unsigned v) { return (float)v / 127.0f; }
 static AC void ks_start(struct ks *k, float midi, float vel)
 {
-    /* ksRender with KS_DEFAULT {damp .996, bright .4, pos .2, pop 0, fund .55}, then norm(.9). */
+    /* ksRender with the preset's character (ks_chars; others KS_DEFAULT), then norm(.9). */
+    unsigned pi = live.bass_preset;
+    const struct ks_char *c = &ks_chars[pi >= 8 && pi < 16 ? pi - 8U : 7U];
     float f = mtof(midi);
     unsigned N = (unsigned)(FS / f + 0.5f);
     if (N < 2) N = 2;
     if (N > KS_MAX) N = KS_MAX;
     float y = 0, peak = 0;
-    for (unsigned i = 0; i < N; ++i) { y += (rnd() - y) * 0.4f; ks_tmp[i] = y; }
-    unsigned off = (unsigned)((float)N * 0.2f + 0.5f); if (off < 1) off = 1;
+    float bright = c->bright * (0.75f + 0.35f * vel);   /* harder hits are brighter */
+    for (unsigned i = 0; i < N; ++i) { y += (rnd() - y) * bright; ks_tmp[i] = y; }
+    unsigned off = (unsigned)((float)N * c->pos + 0.5f); if (off < 1) off = 1;
     for (unsigned i = 0; i < N; ++i) { k->line[i] = ks_tmp[i] - ks_tmp[(i + off) % N] * 0.8f; if (absf(k->line[i]) > peak) peak = absf(k->line[i]); }
-    k->n = (uint16_t)N; k->i = 0; k->damp = 0.996f; k->fph = 0; k->fdt = f / FS; k->fe = 1; k->fem = decay_mul(1.1f); k->t = 0;
-    k->norm = 0.9f / (peak + 0.55f);
+    k->n = (uint16_t)N; k->i = 0; k->damp = c->damp; k->fph = 0; k->fdt = f / FS; k->fe = 1; k->fem = decay_mul(c->fdec); k->t = 0;
+    k->fund = c->fund; k->norm = 0.9f / (peak + c->fund);
+    k->pop = c->pop * (0.5f + 0.5f * vel); k->pe = 1; k->pem = decay_mul(0.012f); k->pph = 0; k->pdt = 4.0f * f / FS; k->pn = 0;
     k->left = (uint32_t)(2.4f * FS); k->on = 1;
     const struct gke_benv *e = &live.benv;
     float pk = 0.25f + 0.75f * vel;
@@ -775,8 +794,14 @@ GI float ks_tick(struct ks *k)
     k->fph += k->fdt; if (k->fph >= 1) k->fph -= 1;
     float att = k->t < 0.004f ? k->t / 0.004f : 1.0f;
     k->t += 1.0f / FS;
-    float x = cur + sinf_(TAU * k->fph) * 0.55f * k->fe * att;
+    float x = cur + sinf_(TAU * k->fph) * k->fund * k->fe * att;
     k->fe *= k->fem;
+    if (k->pop > 0 && k->pe > 0.001f) {   /* slap / pick: highpassed noise and a pop 2 octaves up */
+        float nz = rnd(), hp = nz - k->pn; k->pn = nz;
+        k->pph += k->pdt; if (k->pph >= 1) k->pph -= 1;
+        x += k->pop * k->pe * (hp * 0.35f + sinf_(TAU * k->pph) * 0.4f);
+        k->pe *= k->pem;
+    }
     if (k->left) --k->left; else k->on = 0;
     return x * k->norm * ramp_tick(&k->amp);
 }
