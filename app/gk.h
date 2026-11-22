@@ -173,6 +173,20 @@ void gk_global_save(unsigned page);                    /* SAVE on a page: BLUETO
 void gk_arp_view(struct gk_fx_view *view);             /* K1 RATE, K2 DIRECTION, K3 OCTAVES, K4 GATE */
 unsigned gk_arp_state(void);                           /* bit 0 on, bit 1 hold, bits 2.. notes held */
 void gk_arp_knob(unsigned knob, int delta);             /* 0-3 K1-K4, 4 HOLD (+on/-off), 5 ARP (0x7fff toggles) */
+/* REC page: live recording into the slot that plays (see gk.c). */
+void gk_rec_open(unsigned on);                          /* the page opens / closes */
+void gk_rec_poll(void);                                 /* every frame (also the metronome's level) */
+int gk_rec_drum(unsigned lane, unsigned velocity);      /* a pad played */
+int gk_rec_bass(unsigned note, unsigned velocity);      /* a bass key on (velocity 0: off) */
+int gk_rec_play(void);                                  /* PLAY: count in and start, or stop */
+void gk_rec_lane(int delta);                            /* ALGORITHM: lanes 1-8, then BASS (8) */
+unsigned gk_rec_selected(void);
+unsigned gk_rec_undo(void);                             /* HOME: back to before this pass (0: none) */
+unsigned gk_rec_can_undo(void);
+void gk_rec_clear(void);                                /* SAVE: the selected lane cleared */
+void gk_rec_view(struct gk_fx_view *view);              /* K1 QUANTIZE, K2 VELOCITY, K3 MODE, K4 CLICK */
+void gk_rec_knob(unsigned knob, int delta);             /* 0-3 K1-K4, 4 the click level */
+void gk_click_text(char out[8]);
 unsigned gk_tempo_display(unsigned *external);
 const char *gk_ble_device_name(void);                 /* BLUETOOTH HOST: the device K4 picks, "" if none */         /* the tempo shown: the followed MIDI clock's when following */
 /* SYNTH pages (EDIT): the bass engine's settings, 4 knobs a page (MOOG 6 pages, ACID 2, FM 2, GUITAR 1). */

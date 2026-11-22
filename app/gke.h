@@ -111,6 +111,12 @@ struct gke_global {
     uint8_t arp_range;           /* octaves - 1 (0..3) */
     uint8_t arp_gate;            /* 25 50 75 100 % (0..3); 100 = legato */
     uint8_t arp_hold;            /* the chord stays after the keys are let go */
+    /* The REC page (gk.c; the engine does not read them). */
+    uint8_t rec_quant;           /* OFF 1/16 1/16T 1/8 1/8T GRID (the pattern's own) */
+    uint8_t rec_vel;             /* AS PLAYED, FIXED 100, FIXED 127 */
+    uint8_t rec_mode;            /* OVERDUB, REPLACE, LANE */
+    uint8_t rec_click;           /* metronome: OFF, REC, ALWAYS, REC + 1 BAR / 2 BARS count-in */
+    uint8_t click_lvl;           /* 0 OFF, n: (n - 31) dB */
 };
 enum { GKE_ARP_RATES = 6, GKE_ARP_DIRS = 5 };
 void gke_global_set(const struct gke_global *g);
@@ -141,6 +147,12 @@ void gke_queue(unsigned which, unsigned value);  /* 0 var, 1 fill, 2 outro, 3 sc
 void gke_set_active_var(unsigned var);
 void gke_loop(unsigned on);   /* 1: the playing slot repeats (SEQ page); queued choices replace it at the pattern's end */
 void gke_mute(unsigned bass, unsigned on);
+/* Live recording and the metronome. */
+void gke_click(float gain);                        /* the tick on each beat while the song plays (0 = off) */
+void gke_count_in(unsigned scene, unsigned slot, unsigned beats, float gain);   /* click the beats, then start */
+unsigned gke_count_left(void);                     /* count-in beats still to click (0 = none) */
+int gke_play_pos16(void);                          /* the playhead in 1/16 ticks, -1 stopped */
+void gke_rec_skip(unsigned tick, unsigned lanes);  /* the lanes (8 = bass) played live: not again on this tick */
 /* Audition (pads, keys): drum lane or bass note now. */
 void gke_drum_hit(unsigned lane, unsigned velocity);
 void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release that note */

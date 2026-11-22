@@ -1232,6 +1232,28 @@ static AC void fx_render(float *outL, float *outR)
  * scheduleStep / barEnd / tick of the web app, sample-accurate. */
 static struct { uint8_t valid, scene, slot, step; float in; } pend;   /* a swung tick waits */
 static float boff_in = -1;                                          /* scheduled synthOff */
+/* Live recording: a lane just recorded ahead of the playhead is not played again on
+ * its tick (bits 0-7 the lanes, 8 the bass). The metronome: a short tick (higher on
+ * the bar), dry to the output; a count-in clicks the beats before the song starts. */
+static uint8_t skip_tick = 255; static uint16_t skip_mask;
+static volatile float click_gain;   /* while the song plays (0 = off) */
+static float clk_y1, clk_y2, clk_c, clk_env, clk_dec, clk_amp;
+static float cin_in; static uint16_t cin_k, cin_n; static uint8_t cin_scene, cin_slot; static float cin_gain;
+static AC void click_start(unsigned bar, float gain)
+{
+    if (gain <= 0) return;
+    float w = TAU * (bar ? 1760.0f : 1175.0f) / FS;
+    clk_c = 2.0f * cosf_(w); clk_y1 = -sinf_(w); clk_y2 = -sinf_(2.0f * w);
+    clk_env = 1.0f; clk_dec = decay_mul(0.012f); clk_amp = gain * (bar ? 0.5f : 0.36f);
+}
+static AC void click_render(float *o, unsigned n)
+{
+    for (unsigned k = 0; k < n; ++k) {
+        if (clk_env < 0.0005f) { o[k] = 0; continue; }
+        float y = clk_c * clk_y1 - clk_y2; clk_y2 = clk_y1; clk_y1 = y;
+        o[k] = y * clk_env * clk_amp; clk_env *= clk_dec;
+    }
+}
 GI unsigned is_var(unsigned s) { return s >= GK_V1 && s <= GK_V4; }
 /* The engine steps in ticks, 48 per bar; notes sit on cells (see gk.h). */
 static AD const int8_t tick_cells[12] = {0, -1, 1, 2, 3, -1, 4, -1, 5, 6, 7, -1};
@@ -1257,17 +1279,20 @@ static AC void schedule_step(unsigned sc, unsigned sl, unsigned t)
     if (!p) return;
     unsigned len = len_of(p);
     float sd = sd_of();
+    unsigned skip = 0;
+    if (skip_tick == t) { skip = skip_mask; skip_tick = 255; skip_mask = 0; }
     for (unsigned w = 0; w < 2 && !tp.mute_d; ++w) {
         int c = play_cell(p, t, w);
-        if (c < 0 || !p->drum[c]) continue;
+        if (c < 0 || !(p->drum[c] & ~skip)) continue;
         unsigned v = p->dvel[c] ? p->dvel[c] : 100U;
         float vel = vel_of(v);
-        for (unsigned l = 0; l < GK_LANES; ++l) if ((p->drum[c] >> l) & 1U) { drum_trigger(l, vel, -1); out_drum(l, v); }
+        for (unsigned l = 0; l < GK_LANES; ++l) if (((p->drum[c] & ~skip) >> l) & 1U) { drum_trigger(l, vel, -1); out_drum(l, v); }
     }
     unsigned synth = live.synth.type != GKE_GTR;
     if (tp.mute_b) { if (bass_slide && synth) bass_off(); bass_slide = 0; bass_tail = 0; return; }
     if (arp_active()) { bass_slide = 0; bass_tail = 0; return; }   /* the arpeggiator has the bass */
     int c = note_on_tick(p, t);
+    if (c >= 0 && (skip & 0x100U)) { bass_slide = 0; bass_tail = (uint8_t)((p->blen[c] ? p->blen[c] : 1U) - 1U); return; }   /* played live */
     if (c >= 0) {
         unsigned flags = p->bflag[c], ln = p->blen[c] ? p->blen[c] : 1U, slide = (flags >> 1) & 1U;
         unsigned nx = t + ln < len && note_on_tick(p, t + ln) >= 0;
@@ -1313,6 +1338,7 @@ static AC void step_boundary(void)
     float sd = sd_of(), sw = i % 6U == 3U && p->grid != GK_GRID_ALLT ? live.swing * 3.0f * sd * 0.66f : 0;
     if (sw > 0) { pend.valid = 1; pend.scene = tp.scene; pend.slot = tp.slot; pend.step = (uint8_t)i; pend.in = sw; }
     else schedule_step(tp.scene, tp.slot, i);
+    if (i % 12U == 0) click_start(i % GK_TICKS_BAR == 0, click_gain);
     next_in += sd;
     if (++i >= len) { i = 0; bar_end(); }
     tp.step = (uint8_t)i;
@@ -1561,7 +1587,7 @@ static AC void design_all(void)
 }
 AC void gke_render(int32_t *out)
 {
-    static float mixL[FM1_BLOCK_FRAMES], mixR[FM1_BLOCK_FRAMES];
+    static float mixL[FM1_BLOCK_FRAMES], mixR[FM1_BLOCK_FRAMES], clk_buf[FM1_BLOCK_FRAMES];
     if (flash_busy) {   /* the app is writing Flash: no audio code may touch it (kit, tables) */
         for (unsigned k = 0; k < 2U * FM1_BLOCK_FRAMES; ++k) out[k] = 0;
         return;
@@ -1595,18 +1621,26 @@ AC void gke_render(int32_t *out)
     unsigned pos = 0;
     while (pos < FM1_BLOCK_FRAMES) {
         if (timed && next_in <= 0) step_boundary();
+        if (cin_n && cin_in <= 0) {
+            if (cin_k % 12U == 0) click_start(cin_k % GK_TICKS_BAR == 0, cin_gain);
+            cin_in += sd_of();
+            if (++cin_k >= cin_n) { cin_n = 0; tp.scene = cin_scene; tp_start(cin_slot, cin_in); }
+        }
         if (pend.valid && pend.in <= 0) { pend.valid = 0; schedule_step(pend.scene, pend.slot, pend.step); }
         if (boff_in >= 0 && boff_in <= 0.5f) { boff_in = -1; bass_off(); if (arp_cur != 255) arp_cur = 255; }
         if (arp_in >= 0 && arp_in <= 0.5f) { if (arp_active()) arp_step(); else arp_in = -1; }
         unsigned n = FM1_BLOCK_FRAMES - pos;
         if (timed && next_in < (float)n) n = next_in < 1 ? 1U : (unsigned)(next_in + 0.999f);
+        if (cin_n && cin_in < (float)n) n = cin_in < 1 ? 1U : (unsigned)(cin_in + 0.999f);
         if (pend.valid && pend.in < (float)n) n = pend.in < 1 ? 1U : (unsigned)(pend.in + 0.999f);
         if (boff_in > 0.5f && boff_in < (float)n) n = boff_in < 1 ? 1U : (unsigned)(boff_in + 0.999f);
         if (arp_in > 0.5f && arp_in < (float)n) n = arp_in < 1 ? 1U : (unsigned)(arp_in + 0.999f);
         if (n > FM1_BLOCK_FRAMES - pos) n = FM1_BLOCK_FRAMES - pos;
         drums_render(pos, n);
         bass_render(pos, n);
+        click_render(clk_buf + pos, n);
         if (timed) next_in -= (float)n;
+        if (cin_n) cin_in -= (float)n;
         if (pend.valid) pend.in -= (float)n;
         /* Countdowns (-1 = idle) stop at 0: the rounded-up n can pass it. */
         if (boff_in > 0) { boff_in -= (float)n; if (boff_in < 0) boff_in = 0; }
@@ -1641,7 +1675,7 @@ AC void gke_render(int32_t *out)
     /* master -> pre (0.6) -> limiter (-8 dB, 20:1, 2 ms / 100 ms). */
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         float l = mixL[k] * m, r = mixR[k] * m, g = comp_gain(&limiter, maxf(absf(l), absf(r)));
-        l = clampf(l * g, -1, 1); r = clampf(r * g, -1, 1);
+        l = clampf(l * g + clk_buf[k], -1, 1); r = clampf(r * g + clk_buf[k], -1, 1);
         out[2 * k] = (int32_t)(l * 8388607.0f); out[2 * k + 1] = (int32_t)(r * 8388607.0f);
     }
 }
@@ -1703,12 +1737,56 @@ void gke_stop(void)
 {
     LOCK();
     unsigned gtr = live.synth.type == GKE_GTR;
-    tp.running = 0; pend.valid = 0;
+    tp.running = 0; pend.valid = 0; cin_n = 0;
     tp.q_var = tp.q_fill = tp.q_outro = GK_NONE;
     if (tp.q_scene != GK_NONE) { tp.scene = tp.q_scene; tp.q_scene = GK_NONE; }
     if (!gtr) note_req = 0x8000U;   /* synthOff */
     else out_flush |= 2U;           /* the guitar rings on; its MIDI note ends */
     stop_out = 1;
+    UNLOCK();
+}
+void gke_click(float gain) { click_gain = gain; }
+void gke_count_in(unsigned scene, unsigned slot, unsigned beats, float gain)
+{
+    if (scene >= GK_SCENES || slot >= GK_SLOTS) return;
+    if (!beats || glob.follow) { gke_start(scene, slot); return; }
+    LOCK();
+    cin_scene = (uint8_t)scene; cin_slot = (uint8_t)slot; cin_k = 0; cin_n = (uint16_t)(beats * 12U);
+    cin_gain = gain; cin_in = 0.06f * FS;
+    UNLOCK();
+}
+unsigned gke_count_left(void)
+{
+    LOCK();
+    unsigned n = cin_n ? (cin_n - cin_k + 11U) / 12U : 0U;
+    UNLOCK();
+    return n;
+}
+int gke_play_pos16(void)
+{
+    LOCK();
+    int r = -1;
+    if (tp.running && tp.length) {
+        float t = (float)tp.step;
+        if (next_in < 1e29f) t -= next_in / sd_of();
+        else t -= pulse_acc ? 1.0f : 0.5f;   /* following the clock: two pulses a tick */
+        float L = (float)tp.length;
+        while (t < 0) t += L;
+        while (t >= L) t -= L;
+        r = (int)(t * 16.0f);
+    }
+    UNLOCK();
+    return r;
+}
+void gke_rec_skip(unsigned tick, unsigned lanes)
+{
+    LOCK();
+    /* Only a tick the sequencer has still to play (within a beat). */
+    unsigned len = tp.length ? tp.length : GK_TICKS_BAR;
+    if (tp.running && (tick + len - tp.step) % len < 12U) {
+        if (skip_tick != tick) skip_mask = 0;
+        skip_tick = (uint8_t)tick; skip_mask |= (uint16_t)lanes;
+    }
     UNLOCK();
 }
 void gke_loop(unsigned on) { LOCK(); tp.loop = on != 0; UNLOCK(); }

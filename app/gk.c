@@ -1114,14 +1114,15 @@ static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NON
  * Device settings. The GK ones are saved with the working song (after its
  * sound fields, marked GLOB, which older firmware skips); a song slot's copy
  * is never loaded. Bluetooth, clock and MIDI Thru are the FM1's own settings. */
-static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1, 0};
+static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1, 0, 5, 0, 0, 1, 19};
 /* The block holds GLOB_N values; older ones hold the first 10 (no arpeggiator). */
-enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 16, USR_MAGIC = 0x50525355 /* "USRP" */, RVB_MAGIC = 0x31425652 /* "RVB1" */ };
+enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 21, USR_MAGIC = 0x50525355 /* "USRP" */, RVB_MAGIC = 0x31425652 /* "RVB1" */ };
 static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
                                          &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL,
-                                         &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold};
-static const int8_t glob_lo[GLOB_N] = {0, 0, 0, 0, 0, 0, 0, 0, 0, -12, 0, 0, 0, 0, 0, 0},
-                    glob_hi[GLOB_N] = {16, 16, 1, 1, 15, 15, 3, 1, 1, 0, 1, GKE_ARP_RATES - 1, GKE_ARP_DIRS - 1, 3, 3, 1};
+                                         &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold,
+                                         &glob.rec_quant, &glob.rec_vel, &glob.rec_mode, &glob.rec_click, &glob.click_lvl};
+static const int8_t glob_lo[GLOB_N] = {0, 0, 0, 0, 0, 0, 0, 0, 0, -12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+                    glob_hi[GLOB_N] = {16, 16, 1, 1, 15, 15, 3, 1, 1, 0, 1, GKE_ARP_RATES - 1, GKE_ARP_DIRS - 1, 3, 3, 1, 5, 2, 2, 4, 31};
 static int32_t glob_get(unsigned i) { return glob_u8[i] ? *glob_u8[i] : glob.ceiling; }
 static void glob_set(unsigned i, int32_t v)
 {
@@ -1554,6 +1555,212 @@ void gk_arp_knob(unsigned knob, int delta)
     else if (knob >= 4) glob_set(f, delta > 0);
     else glob_step(f, delta);
     global_publish(); mark_dirty(fm1_millis());
+}
+/* REC page: live recording into the slot that plays. What the keys play goes in at
+ * the playhead, on the quantize grid; its settings are device settings (GLOBAL). */
+static const char *const rec_quants[6] = {"OFF", "1/16", "1/16T", "1/8", "1/8T", "GRID"};
+static const char *const rec_vels[3] = {"PLAYED", "100", "127"};
+static const char *const rec_modes[3] = {"OVERDUB", "REPLACE", "LANE"};
+static const char *const rec_clicks[5] = {"OFF", "REC", "ALWAYS", "REC+1BAR", "REC+2BAR"};
+static struct {
+    uint8_t on, lane, punched, pass, undo_ok, usc, usl;   /* undo: the slot before this pass */
+    uint8_t bnote, btick, bunit;                         /* the bass note held (0 = none) */
+    int last16;                                          /* the playhead last seen, 1/16 ticks */
+    uint8_t fresh[GK_STEPS / 8];                         /* REPLACE: cells just played in, not wiped once */
+} rec = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, {0}};
+static unsigned pat_len(const struct gk_pattern *p) { return (p->bars >= 1 && p->bars <= 4 ? p->bars : 1U) * GK_TICKS_BAR; }
+static unsigned rec_unit(const struct gk_pattern *p)
+{
+    static const uint8_t u[6] = {1, 3, 2, 6, 4, 0};
+    unsigned v = u[glob.rec_quant < 6 ? glob.rec_quant : 5];
+    if (!v) v = p->grid == GK_GRID_16 ? 3U : p->grid == GK_GRID_8T ? 4U : 2U;
+    return v;
+}
+/* The playhead on the grid: its tick (a tick that has a cell). */
+static unsigned rec_snap(const struct gk_pattern *p, int pos16, unsigned u)
+{
+    unsigned len = pat_len(p), t = ((unsigned)pos16 + u * 8U) / (u * 16U) * u;
+    if (u == 1 && gk_tick_cell(t % len) < 0) t = (unsigned)pos16 >= t * 16U ? t + 1U : t - 1U;
+    return t % len;
+}
+static unsigned play_tick(const struct gk_pattern *p, unsigned t) { return p->grid == GK_GRID_ALLT && (t & 1U) ? t + 1U : t; }
+static unsigned ahead(const struct gk_pattern *p, unsigned t, int pos16)
+{
+    unsigned L = pat_len(p) * 16U;
+    return ((t * 16U + L - (unsigned)pos16) % L) < L / 2U && t * 16U != (unsigned)pos16;
+}
+static float click_db(void)
+{
+    if (!glob.click_lvl) return 0;
+    float g = 1.0f;
+    for (unsigned d = glob.click_lvl; d < 31U; ++d) g *= 0.891251f;
+    return g;
+}
+/* The first change of each pass keeps the slot for HOME (undo). */
+static struct gk_pattern *rec_touch(unsigned sc, unsigned sl)
+{
+    if (rec.pass || !rec.undo_ok || rec.usc != sc || rec.usl != sl) {
+        undo = store[sc][sl]; rec.undo_ok = 1; rec.usc = (uint8_t)sc; rec.usl = (uint8_t)sl; rec.pass = 0;
+    }
+    return &store[sc][sl];
+}
+static void fresh_set(unsigned c) { rec.fresh[c >> 3] |= (uint8_t)(1U << (c & 7U)); }
+static int rec_where(struct gke_transport *t, int *pos)
+{
+    gke_transport_read(t);
+    *pos = gke_play_pos16();
+    return rec.on && t->running && *pos >= 0 && t->scene < GK_SCENES && t->slot < GK_SLOTS;
+}
+static void rec_bass_end(int pos16)
+{
+    if (!rec.bnote) return;
+    struct gke_transport t; gke_transport_read(&t);
+    unsigned note = rec.bnote; rec.bnote = 0;
+    if (rec.usc >= GK_SCENES || rec.usl >= GK_SLOTS) return;
+    struct gk_pattern *p = &store[rec.usc][rec.usl];
+    int c = gk_tick_cell(rec.btick);
+    if (c < 0 || p->note[c] != note) return;
+    unsigned len = pat_len(p), u = rec.bunit, n = u;
+    if (pos16 >= 0) {
+        unsigned L = len * 16U, d = ((unsigned)pos16 + L - rec.btick * 16U) % L;
+        n = u > 1 ? (d + u * 8U) / (u * 16U) * u : (d + 8U) / 16U;
+        if (n < u) n = u;
+    }
+    if (n > len) n = len;
+    if (n > 255U) n = 255U;
+    p->blen[c] = (uint8_t)n;
+    /* One bass voice: notes under the new one go. */
+    for (unsigned k = 1; k < n; ++k) {
+        int e = gk_tick_cell((rec.btick + k) % len);
+        if (e >= 0 && e != c && p->note[e]) { p->note[e] = p->bvel[e] = p->bflag[e] = p->blen[e] = 0; }
+    }
+    (void)edited(rec.usc, rec.usl);
+}
+int gk_rec_drum(unsigned lane, unsigned velocity)
+{
+    struct gke_transport t; int pos;
+    if (lane >= GK_LANES || !rec_where(&t, &pos)) return 0;
+    if (glob.rec_mode == 2 && rec.lane != lane) return 0;
+    struct gk_pattern *p = &store[t.scene][t.slot];
+    unsigned tk = rec_snap(p, pos, rec_unit(p));
+    int c = gk_tick_cell(tk);
+    if (c < 0) return 0;
+    p = rec_touch(t.scene, t.slot);
+    unsigned v = glob.rec_vel == 1 ? 100U : glob.rec_vel == 2 ? 127U : velocity > 127 ? 127U : velocity < 1 ? 1U : velocity;
+    if (!p->drum[c] || v > (p->dvel[c] ? p->dvel[c] : 100U)) p->dvel[c] = (uint8_t)v;
+    p->drum[c] |= (uint8_t)(1U << lane);
+    if (ahead(p, tk, pos)) { fresh_set((unsigned)c); gke_rec_skip(play_tick(p, tk), 1U << lane); }
+    rec.punched = 1;
+    return edited(t.scene, t.slot);
+}
+int gk_rec_bass(unsigned note, unsigned velocity)
+{
+    struct gke_transport t; int pos;
+    if (!velocity) { if (note == rec.bnote) { gke_transport_read(&t); rec_bass_end(gke_play_pos16()); } return 0; }
+    if (!rec_where(&t, &pos) || note < 1 || note > 127) return 0;
+    if (glob.rec_mode == 2 && rec.lane != GK_LANES) return 0;
+    if (rec.bnote) rec_bass_end(pos);   /* legato: the last note ends here */
+    struct gk_pattern *p = &store[t.scene][t.slot];
+    unsigned u = rec_unit(p), tk = rec_snap(p, pos, u);
+    int c = gk_tick_cell(tk);
+    if (c < 0) return 0;
+    p = rec_touch(t.scene, t.slot);
+    unsigned v = glob.rec_vel == 1 ? 100U : glob.rec_vel == 2 ? 127U : velocity > 127 ? 127U : velocity;
+    p->note[c] = (uint8_t)note; p->bvel[c] = (uint8_t)v; p->bflag[c] = 0; p->blen[c] = (uint8_t)u;
+    if (ahead(p, tk, pos)) { fresh_set((unsigned)c); gke_rec_skip(play_tick(p, tk), 0x100U); }
+    rec.bnote = (uint8_t)note; rec.btick = (uint8_t)tk; rec.bunit = (uint8_t)u; rec.punched = 1;
+    return edited(t.scene, t.slot);
+}
+/* Every frame: REPLACE wipes the lane where the playhead passes; the metronome's level. */
+void gk_rec_poll(void)
+{
+    struct gke_transport t; int pos;
+    unsigned c = glob.rec_click, ok = rec_where(&t, &pos);
+    gke_click(c == 2 || (rec.on && c != 0) ? click_db() : 0);
+    if (!ok) { if (rec.bnote) rec_bass_end(-1); rec.last16 = -1; return; }
+    if (rec.last16 >= 0 && pos + 8 < rec.last16) rec.pass = 1;   /* the loop came round */
+    struct gk_pattern *p = &store[t.scene][t.slot];
+    if (glob.rec_mode == 1 && rec.punched && rec.last16 >= 0 && pos != rec.last16) {
+        unsigned len = pat_len(p), from = ((unsigned)rec.last16 + 15U) / 16U, to = (unsigned)pos / 16U, changed = 0;
+        if (pos < rec.last16) to += len;
+        for (unsigned k = from; k <= to && k < from + len; ++k) {
+            int e = gk_tick_cell(k % len);
+            if (e < 0) continue;
+            unsigned bit = 1U << (e & 7);
+            if (rec.fresh[e >> 3] & bit) { rec.fresh[e >> 3] &= (uint8_t)~bit; continue; }
+            if (rec.lane < GK_LANES ? !(p->drum[e] >> rec.lane & 1U) : !p->note[e] || (rec.bnote && (unsigned)e == (unsigned)gk_tick_cell(rec.btick))) continue;
+            p = rec_touch(t.scene, t.slot); changed = 1;
+            if (rec.lane < GK_LANES) { p->drum[e] &= (uint8_t)~(1U << rec.lane); if (!p->drum[e]) p->dvel[e] = 0; }
+            else p->note[e] = p->bvel[e] = p->bflag[e] = p->blen[e] = 0;
+        }
+        if (changed) (void)edited(t.scene, t.slot);
+    }
+    rec.last16 = pos;
+}
+void gk_rec_open(unsigned on)
+{
+    if (!on && rec.bnote) rec_bass_end(-1);
+    rec.on = (uint8_t)!!on; rec.punched = rec.pass = rec.undo_ok = 0; rec.last16 = -1;
+    memset(rec.fresh, 0, sizeof rec.fresh);
+}
+int gk_rec_play(void)
+{
+    struct gke_transport t; gke_transport_read(&t);
+    if (t.running || gke_count_left()) { if (rec.bnote) rec_bass_end(-1); gke_stop(); return 0; }
+    rec.punched = 0; rec.last16 = -1; memset(rec.fresh, 0, sizeof rec.fresh);
+    unsigned beats = glob.rec_click == 3 ? 4U : glob.rec_click == 4 ? 8U : 0U;
+    gke_count_in(t.scene, t.active_var, beats, click_db());
+    return 0;
+}
+void gk_rec_lane(int delta)
+{
+    int l = (int)rec.lane + (delta > 0 ? 1 : -1);
+    rec.lane = (uint8_t)(l < 0 ? 0 : l > GK_LANES ? GK_LANES : l);
+}
+unsigned gk_rec_selected(void) { return rec.lane; }
+/* HOME: the slot as it was before this pass (1), or nothing to undo (0). */
+unsigned gk_rec_undo(void)
+{
+    if (!rec.undo_ok || rec.usc >= GK_SCENES || rec.usl >= GK_SLOTS) return 0;
+    rec.bnote = 0;
+    store[rec.usc][rec.usl] = undo; rec.undo_ok = 0; rec.punched = 0;
+    mark_dirty(fm1_millis());
+    return 1;
+}
+unsigned gk_rec_can_undo(void) { return rec.undo_ok; }
+/* SAVE: the selected lane (or the bass) of the slot that plays, cleared. */
+void gk_rec_clear(void)
+{
+    struct gke_transport t; gke_transport_read(&t);
+    unsigned sc = t.scene, sl = t.running ? t.slot : t.active_var;
+    if (sc >= GK_SCENES || sl >= GK_SLOTS) return;
+    rec.pass = 1; rec.bnote = 0;
+    struct gk_pattern *p = rec_touch(sc, sl);
+    for (unsigned c = 0; c < GK_STEPS; ++c) {
+        if (rec.lane < GK_LANES) { p->drum[c] &= (uint8_t)~(1U << rec.lane); if (!p->drum[c]) p->dvel[c] = 0; }
+        else p->note[c] = p->bvel[c] = p->bflag[c] = p->blen[c] = 0;
+    }
+    (void)edited(sc, sl);
+}
+void gk_rec_view(struct gk_fx_view *v)
+{
+    static const char *const labels[4] = {"QUANTIZE", "VELOCITY", "MODE", "CLICK"};
+    memset(v, 0, sizeof *v);
+    for (unsigned k = 0; k < 4; ++k) v->label[k] = labels[k];
+    strcpy(v->value[0], rec_quants[glob.rec_quant % 6U]);
+    strcpy(v->value[1], rec_vels[glob.rec_vel % 3U]);
+    strcpy(v->value[2], rec_modes[glob.rec_mode % 3U]);
+    strcpy(v->value[3], rec_clicks[glob.rec_click % 5U]);
+}
+/* The click level as text: OFF or -n dB. */
+void gk_click_text(char out[8]) { if (!glob.click_lvl) strcpy(out, "OFF"); else put_db(out, (int)glob.click_lvl - 31); }
+/* knob 0-3: K1-K4; 4: the click level (1 dB a detent). */
+void gk_rec_knob(unsigned knob, int delta)
+{
+    if (!delta || knob > 4) return;
+    if (knob == 4) glob_set(20, (int)glob.click_lvl + delta);
+    else glob_step(16U + knob, delta);
+    mark_dirty(fm1_millis());
 }
 /* CPU page: the audio interrupt's load, read every 300 ms (readable numbers). */
 static unsigned cpu_now, cpu_peak, cpu_ok;
