@@ -1977,7 +1977,7 @@ static __attribute__((noinline)) void gk_ik_next(unsigned top)
 {
     unsigned dy = gk_dy; gk_dy = 0;
     paint_fill(0, top - 4U, 240, 244U - top, BACK);
-    if (gk_fx_page < GK_FX_SEQ) {
+    if (gk_fx_page < GK_FX_SEQ && gk_fx_page != GK_FX_MAIN) {   /* the last page of FX (DIST SND 3) or SEL: none */
         unsigned pg = gk_fx_page + 1U, e = gk_fx_order[pg - 1U], f = e & 15U;
         struct gk_fx_view v; memset(&v, 0, sizeof v);
         float pos[4] = {0, 0, 0, 0};
@@ -3468,9 +3468,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
              * the same for the BASS > pads. HOME on an FX, SEL or SONG page: pads. */
             unsigned next = 0;
             if (pressed & BUTTON(FX))
-                next = !gk_song_page && gk_fx_page ? 0U : 1U;                /* FX: into the FX pages (REVERB), again: out */
+                next = !gk_song_page && gk_fx_page && gk_fx_page <= GK_FX_MAIN ? 0U : 1U;                /* FX: REVERB .. DIST SND 3, again: out */
             else if (pressed & BUTTON(SCL))
-                next = !gk_song_page && gk_fx_page ? 0U : GK_FX_MAIN + 1U;   /* SEL: straight to DRUM EQ LOW, again: out */
+                next = !gk_song_page && gk_fx_page > GK_FX_MAIN ? 0U : GK_FX_MAIN + 1U;   /* SEL: the EQs and COMPs, again: out */
             if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
             gk_song_page = gk_seq_page = gk_seq_curmode = gk_glo_page = 0; gk_track_page = gk_mod_page = gk_sends_page = gk_osc_page = gk_arp_page = gk_rec_page = 0;
             gk_fx_goto(next);
@@ -3873,15 +3873,15 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 goto controls_done;
             }
             if (oct_step || e[0] || e[1]) {
-                /* SELECT / OCT: all the FX pages in turn (REVERB .. DIST SND 3, DRUM EQ LOW .. BASS COMP);
-                 * ALGORITHM: the first page of the next / previous effect. */
-                int v = (int)gk_fx_page;
+                /* SELECT / OCT: the pages of this block in turn (FX: REVERB .. DIST SND 3;
+                 * SEL: DRUM EQ LOW .. BASS COMP); ALGORITHM: the next / previous effect's first page. */
+                int v = (int)gk_fx_page, lo = gk_fx_page > GK_FX_MAIN ? GK_FX_MAIN + 1 : 1, hi = lo == 1 ? GK_FX_MAIN : GK_FX_SEQ;
                 if (e[1]) {
                     int d = e[1] > 0 ? 1 : -1;
-                    do v += d; while (v >= 1 && v <= GK_FX_SEQ && !gk_fx_first(v));
-                    if (v < 1 || v > GK_FX_SEQ) v = (int)gk_fx_page;
+                    do v += d; while (v >= lo && v <= hi && !gk_fx_first(v));
+                    if (v < lo || v > hi) v = (int)gk_fx_page;
                 } else v += e[0] ? e[0] : -oct_step;
-                v = v < 1 ? 1 : v > GK_FX_SEQ ? GK_FX_SEQ : v;
+                v = v < lo ? lo : v > hi ? hi : v;
                 if ((unsigned)v != gk_fx_page) {
                     gk_fx_goto((unsigned)v);
                     memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
