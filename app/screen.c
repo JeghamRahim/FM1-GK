@@ -249,19 +249,6 @@ static void gk_fx_goto(unsigned pg)
         else if ((e & 15U) >= GK_FX_EQ && (gk_fx_target() == 1 || (e & 15U) != GK_FX_COMP)) gk_fx_target_set(0);
     }
 }
-/* "FX n/17 " or "SEL n/8 " */
-static void gk_fx_title(char *t, unsigned pg)
-{
-    unsigned sel = pg > GK_FX_MAIN, n = sel ? pg - GK_FX_MAIN : pg, of = sel ? GK_FX_SEQ - GK_FX_MAIN : GK_FX_MAIN;
-    strcpy(t, sel ? "SEL " : "FX ");
-    char *q = t + strlen(t);
-    if (n >= 10U) *q++ = (char)('0' + n / 10U);
-    *q++ = (char)('0' + n % 10U);
-    *q++ = '/';
-    if (of >= 10U) *q++ = (char)('0' + of / 10U);
-    *q++ = (char)('0' + of % 10U);
-    strcpy(q, " ");
-}
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
 static uint32_t gk_hit_ms[2];
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
@@ -1924,11 +1911,9 @@ static __attribute__((noinline)) void gk_sends_draw(void)
     if (!(paint_rendering && paint_top + gk_dy >= 104) && cache->title_cache != tsig) {
         cache->title_cache = tsig;
         paint_fill(0, 82, 240, 22, BACK);
-        char t[24] = ""; strcat(t, names[fx]); strcat(t, " SENDS ");
+        char t[24] = ""; strcat(t, names[fx]); strcat(t, " SND ");   /* "CHORUS SND 3": 12 large letters */
         size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
-        char pg[12]; gk_fx_title(pg, gk_fx_page);
-        pg[strlen(pg) - 1U] = 0;
-        { unsigned d = gk_dy; gk_dy = 0; gk_list_band(t, strchr(pg, ' ') + 1); gk_dy = d; }   /* title band, no header */
+        { unsigned d = gk_dy; gk_dy = 0; gk_list_band(t, ""); gk_dy = d; }   /* title band, no header, no page number */
     }
     for (unsigned k = 0; k < 4; ++k) {
         unsigned y = 110 + k * 28U;
@@ -2503,7 +2488,7 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_fx_page && !gk_sends_page) {
         /* FX page: name, preset, four knobs. */
-        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOWS", "EQ HIGHS", "HI CUT", "COMP"};
+        static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOW", "EQ HIGH", "HI CUT", "COMP"};   /* titles fit 12 large letters */
         unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U, preset = gk_fx_preset(fx), more = gk_fx_order[gk_fx_page - 1U] & GK_FX_MORE;
         unsigned reduction = 0;   /* COMP: the needle redraws on its own (gk_comp_needle) */
         struct gk_fx_view view; gk_fx_view(fx | more, &view);
@@ -2516,12 +2501,11 @@ static __attribute__((noinline)) void gk_draw(void)
          * the page number small on the right. */
         char title[32] = "";
         unsigned lane = fx == GK_FX_COMP && gk_fx_target() >= 2;
-        if (fx >= GK_FX_EQ && !lane) { strcat(title, target); strcat(title, " "); }
+        if (fx >= GK_FX_EQ && !lane) { strcat(title, target[0] == 'D' ? "DRUM" : target); strcat(title, " "); }
         strcat(title, names[fx]);
         if (more) strcat(title, " 2");
         if (lane) { strcat(title, " "); strcat(title, target); }
-        char pg[12]; gk_fx_title(pg, gk_fx_page); pg[strlen(pg) - 1U] = 0;
-        { unsigned d = gk_dy; gk_dy = 0; gk_list_band(title, strchr(pg, ' ') + 1); gk_dy = d; }   /* title band, no header */
+        { unsigned d = gk_dy; gk_dy = 0; gk_list_band(title, ""); gk_dy = d; }   /* title band, no header, no page number */
         if (fx == GK_FX_REVERB) {
             gk_reverb_draw(&view, preset, more);
             text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
