@@ -53,6 +53,8 @@ static void paint_mark(unsigned x, unsigned y, unsigned w, unsigned h)
 /* GK pages other than HOME draw their body gk_dy rows higher (into the header's free
  * kit / bass lines); rows from gk_foot down (the hint lines) stay where they are. */
 static unsigned gk_dy, gk_foot = FM1_SCREEN_HEIGHT;
+/* GK FX pages: the black background drawn charcoal instead (0 = off). */
+static uint16_t gk_back;
 static void paint_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color);
 static __attribute__((noinline)) void paint_fill(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
@@ -66,6 +68,7 @@ static __attribute__((noinline)) void paint_fill(unsigned x, unsigned y, unsigne
 /* Many LCD pages share this bounded fill; keep a single native copy. */
 static __attribute__((noinline)) void paint_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
+    if (!color && gk_back) color = gk_back;
     if (!w || !h || x >= FM1_SCREEN_WIDTH || y >= FM1_SCREEN_HEIGHT) return;
     if (w > FM1_SCREEN_WIDTH - x) w = FM1_SCREEN_WIDTH - x;
     if (h > FM1_SCREEN_HEIGHT - y) h = FM1_SCREEN_HEIGHT - y;
@@ -100,6 +103,7 @@ static void text(unsigned x, unsigned y, const char *s, unsigned scale, uint16_t
     /* scale TEXT_MID: one and a half (9 x 11 cells), between sizes 1 and 2. */
     unsigned num = scale == TEXT_MID ? 2U : 1U, den = scale == TEXT_MID ? 3U : scale;
     unsigned w = scale == TEXT_MID ? 9U : 6U * scale, h = scale == TEXT_MID ? 11U : 7U * scale;
+    if (!background && gk_back) background = gk_back;
     if (gk_dy && y < gk_foot) y -= gk_dy;
     if (!s || !scale || (scale > 4 && scale != TEXT_MID) || x >= FM1_SCREEN_WIDTH ||
         y >= FM1_SCREEN_HEIGHT || h > FM1_SCREEN_HEIGHT - y) return;
@@ -1806,8 +1810,29 @@ static void gk_list_band(const char *title, const char *right)
     if (paint_rendering && paint_top >= 40) return;
     paint_fill(0, 0, 240, 38, GKL_BAND);
     paint_fill(0, 38, 240, 2, GKL_HOT);
-    text(8, 8, title, 3, GKL_TITLE, GKL_BAND);   /* large, as InfeKt's titles */
-    if (right[0]) text(234 - 18 * (unsigned)strlen(right), 8, right, 3, GKL_TITLE, GKL_BAND);
+    /* Large, as InfeKt's titles; a long title one size down. */
+    unsigned n = (unsigned)(strlen(title) + strlen(right)), sz = n <= 12 ? 3U : n <= 18 ? 2U : 1U, y = sz == 3 ? 8U : sz == 2 ? 12U : 16U;
+    text(8, y, title, sz, GKL_TITLE, GKL_BAND);
+    if (right[0]) text(234 - 6 * sz * (unsigned)strlen(right), y, right, sz, GKL_TITLE, GKL_BAND);
+}
+static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred);
+/* FX pages, InfeKt style: K1-K4 as knobs in an orange-outlined panel, each with its
+ * orange arc, its name in grey and its value large in white (f < 0: unused). */
+static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view, const float f[4], unsigned top, unsigned centred, unsigned dim)
+{
+    unsigned dy = gk_dy; gk_dy = 0;
+    gk_frame(4, top, 232, 92, GKL_HOT);
+    for (unsigned k = 0; k < 4; ++k) {
+        if (!view->label[k] || f[k] < 0) continue;
+        unsigned cx = 34 + k * 57U, v = (unsigned)strlen(view->value[k]);
+        gk_dial_arc(cx, top + 26, f[k], dim >> k & 1U ? DIM : GKL_HOT, centred >> k & 1U);
+        char l[10] = ""; strncat(l, view->label[k], 9);
+        text(cx - 3U * (unsigned)strlen(l), top + 49, l, 1, GKL_GREY, BACK);
+        unsigned sz = v <= 2U ? 3U : v <= 4U ? 2U : v <= 5U ? TEXT_MID : 1U;   /* a gap between neighbours */
+        unsigned w = sz == TEXT_MID ? 9U : 6U * sz, h = sz == TEXT_MID ? 11U : 7U * sz;
+        text(cx - v * w / 2U, top + 60 + (21U - h) / 2U, view->value[k], sz, TEXT, BACK);
+    }
+    gk_dy = dy;
 }
 static __attribute__((noinline)) void gk_usave_draw(unsigned kits)
 {
@@ -1896,15 +1921,14 @@ static __attribute__((noinline)) void gk_sends_draw(void)
     unsigned fx = gk_sends_page - 1U, part = gk_sends_part;
     int ret = gk_return_value(fx);
     uint32_t tsig = 0x5e00U | fx | part << 4;
-    if (!(paint_rendering && (paint_top + gk_dy >= 104 || paint_top + PAINT_ROWS + gk_dy <= 82)) && cache->title_cache != tsig) {
+    if (!(paint_rendering && paint_top + gk_dy >= 104) && cache->title_cache != tsig) {
         cache->title_cache = tsig;
         paint_fill(0, 82, 240, 22, BACK);
         char t[24] = ""; strcat(t, names[fx]); strcat(t, " SENDS ");
         size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
-        text(8, 86, t, 2, TEXT, BACK);
         char pg[12]; gk_fx_title(pg, gk_fx_page);
         pg[strlen(pg) - 1U] = 0;
-        text(234 - 6 * (unsigned)strlen(pg), 90, pg, 1, DIM, BACK);
+        { unsigned d = gk_dy; gk_dy = 0; gk_list_band(t, strchr(pg, ' ') + 1); gk_dy = d; }   /* title band, no header */
     }
     for (unsigned k = 0; k < 4; ++k) {
         unsigned y = 110 + k * 28U;
@@ -1960,7 +1984,7 @@ static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigne
 static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, unsigned fx, unsigned preset)
 {
     enum { GX = 8, GY = 76, GW = 224, GH = 66, PTS = GW / 2 };
-    unsigned dy = gk_dy; gk_dy = 0;   /* on the screen directly */
+    unsigned dy = gk_dy; gk_dy = 22;   /* on the screen, under the title band */
     static float db[PTS];
     float f[5], g[5];
     gk_eq_curve(20.0f, 20000.0f, PTS, db);
@@ -2013,15 +2037,7 @@ static __attribute__((noinline)) void gk_eq_draw(const struct gk_fx_view *view, 
     text(8, 65, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
     /* K1-K4 as round dials: frequency, gain (lit from 0 dB), the high cut and its slope. */
     float pos[4]; gk_eq_dials(fx, pos);
-    for (unsigned k = 0; k < 4; ++k) {
-        if (!view->label[k] || pos[k] < 0) continue;
-        unsigned cx = 30 + k * 60U, nl = (unsigned)strlen(view->label[k]), v = (unsigned)strlen(view->value[k]);
-        unsigned gain = fx != GK_FX_EQ_CUT && k % 2U;
-        text(cx - 3U * nl, 150, view->label[k], 1, colors[k], BACK);
-        gk_dial_arc(cx, 179, pos[k], colors[k], gain);
-        unsigned size = v * 9U <= 58U ? TEXT_MID : 1U, w = size == 1U ? 6U : 9U;
-        text(cx - (v * w) / 2U, 201, view->value[k], size, TEXT, BACK);
-    }
+    gk_ik_knobs(view, pos, 126, fx != GK_FX_EQ_CUT ? 0xaU : 0U, 0);   /* the gains lit from 0 dB */
     gk_dy = dy;
 }
 /* COMP page, FET style (drawn on the screen directly, gk_dy off): a gain-reduction
@@ -2091,19 +2107,16 @@ static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigne
 static void gk_dial(unsigned cx, unsigned cy, float f, uint16_t col) { gk_dial_arc(cx, cy, f, col, 0); }
 static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view, unsigned preset)
 {
-    unsigned dy = gk_dy; gk_dy = 0;
+    unsigned dy = gk_dy; gk_dy = 22;
     text(8, 65, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(GK_FX_COMP, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
     static const char *const labels[4] = {"INPUT", "RATIO", "ATTACK", "RELEASE"};
     struct gke_comp_now { float th, ra, kn; } c;
     unsigned on = gk_comp_shape(&c.th, &c.ra, &c.kn), step = gk_comp_ratio_step();
     float at = 0, re = 0; gk_comp_times(&at, &re);
     float f[4] = {-c.th / 60.0f, (float)step / 5.0f, gk_log2(at / 0.0001f) / gk_log2(20.0f), gk_log2(re / 0.05f) / gk_log2(22.0f)};
-    for (unsigned k = 0; k < 4; ++k) {
-        unsigned cx = 30 + k * 60U, n = (unsigned)strlen(labels[k]), v = (unsigned)strlen(view->value[k]);
-        text(cx - 3U * n, 150, labels[k], 1, colors[k], BACK);
-        gk_dial(cx, 179, f[k], k == 1 && !on ? DIM : colors[k]);
-        text(cx - (v * 9U) / 2U, 201, view->value[k], TEXT_MID, k == 1 && !on ? DIM : TEXT, BACK);
-    }
+    struct gk_fx_view lv = *view;
+    for (unsigned k = 0; k < 4; ++k) lv.label[k] = labels[k];
+    gk_ik_knobs(&lv, f, 126, 0, on ? 0U : 2U);
     gk_dy = dy;
 }
 /* REVERB pages, studio-rack style (on the screen directly, gk_dy off): a red LED
@@ -2115,7 +2128,7 @@ static __attribute__((noinline)) void gk_reverb_draw(const struct gk_fx_view *vi
 {
     static const char *const types[4] = {"HALL", "PLATE", "ROOM", "GATE"};
     struct gk_reverb r; gk_reverb_get(&r);
-    unsigned dy = gk_dy; gk_dy = 0;
+    unsigned dy = gk_dy; gk_dy = 22;
     text(8, 65, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(GK_FX_REVERB, preset), 1, preset == GK_NONE ? DIM : ACCENT, BACK);
     /* LED readout. */
     paint_fill(8, 76, 104, 66, PANEL);
@@ -2160,13 +2173,7 @@ static __attribute__((noinline)) void gk_reverb_draw(const struct gk_fx_view *vi
     float f[4];
     if (more) { f[0] = (r.bass - 0.5f) / 1.5f; f[1] = r.treble; f[2] = r.mod; f[3] = r.diff; }
     else { f[0] = r.size; f[1] = r.pd / 0.1f; f[2] = (float)r.ir / 3.0f; f[3] = r.ret < 0 ? 0 : (float)r.ret / 100.0f; }
-    for (unsigned k = 0; k < 4; ++k) {
-        unsigned cx = 30 + k * 60U, nl = (unsigned)strlen(view->label[k]), v = (unsigned)strlen(view->value[k]);
-        text(cx - 3U * nl, 150, view->label[k], 1, colors[k], BACK);
-        gk_dial(cx, 179, f[k], colors[k]);
-        unsigned size = v * 9U <= 58U ? TEXT_MID : 1U, w = size == 1U ? 6U : 9U;
-        text(cx - (v * w) / 2U, 201, view->value[k], size, TEXT, BACK);
-    }
+    gk_ik_knobs(view, f, 126, 0, 0);
     gk_dy = dy;
 }
 /* The needle and the GR readout, redrawn on their own while the reduction moves. */
@@ -2177,7 +2184,7 @@ static void gk_comp_needle(unsigned force)
     r10 = (r10 + 2U) / 5U * 5U;   /* half-dB steps */
     if (!force && r10 == cache->needle_cache) return;
     cache->needle_cache = r10;
-    unsigned dy = gk_dy; gk_dy = 0;
+    unsigned dy = gk_dy; gk_dy = 22;
     char gr[16] = "GR 0dB"; size_t n = 4;
     if (r10) {
         n = 4; memcpy(gr, "GR -", 4);
@@ -2267,7 +2274,8 @@ static __attribute__((noinline)) void gk_draw(void)
                    (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 | (uint32_t)(receiving == 2) << 27 |
                    (uint32_t)(uint8_t)s.storage << 19;
     sig = sig * 31U + h_slot * 7U + s.playing + ext * 0x9e3779b9U;
-    if (!(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
+    unsigned fx_full = gk_fx_page || gk_sends_page;   /* FX pages: a title band instead of the header */
+    if (!fx_full && !(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
         cache->header_cache = sig;
         paint_fill(0, 0, 240, 29, BACK);
         if (receiving == 2) {
@@ -2297,7 +2305,7 @@ static __attribute__((noinline)) void gk_draw(void)
     unsigned home = !gk_fx_page && !gk_song_page && !gk_seq_page && !gk_mod_page && !gk_sends_page &&
                     !gk_osc_page && !gk_glo_page && !gk_arp_page && !gk_rec_page;
     /* Middle: playing slot, next slot, progress. */
-    if (!(paint_rendering && (paint_top >= 80 || paint_top + PAINT_ROWS <= 30))) {
+    if (!fx_full && !(paint_rendering && (paint_top >= 80 || paint_top + PAINT_ROWS <= 30))) {
         unsigned next = s.planned_slot != GK_NONE && s.planned_slot != s.slot ? s.planned_slot : GK_NONE;
         if (s.planned_slot == GK_SILENT) next = GK_SILENT;
         uint32_t mid = s.slot | (uint32_t)(next & 15U) << 4 | (uint32_t)(next == GK_NONE) << 8 |
@@ -2501,7 +2509,6 @@ static __attribute__((noinline)) void gk_draw(void)
         struct gk_fx_view view; gk_fx_view(fx | more, &view);
         const char *target = gk_fx_target_name(fx);
         uint32_t sig = signature(gk_fx_page * 7919U + fx * 977U + preset + reduction * 31U + (uint32_t)(uintptr_t)target * 7U, view.value, sizeof view.value);
-        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) { if (fx == GK_FX_COMP) gk_comp_needle(0); return; }
         cache->hint_cache = sig;
         paint_fill(0, 82, 240, 158, BACK);
@@ -2513,9 +2520,8 @@ static __attribute__((noinline)) void gk_draw(void)
         strcat(title, names[fx]);
         if (more) strcat(title, " 2");
         if (lane) { strcat(title, " "); strcat(title, target); }
-        text(8, 88, title, 2, TEXT, BACK);
         char pg[12]; gk_fx_title(pg, gk_fx_page); pg[strlen(pg) - 1U] = 0;
-        text(234 - 6 * (unsigned)strlen(pg), 92, pg, 1, DIM, BACK);
+        { unsigned d = gk_dy; gk_dy = 0; gk_list_band(title, strchr(pg, ' ') + 1); gk_dy = d; }   /* title band, no header */
         if (fx == GK_FX_REVERB) {
             gk_reverb_draw(&view, preset, more);
             text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
@@ -2541,9 +2547,10 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
             paint_fill(64, 133, 168, 6, PANEL);
             if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
-        } else text(8, 132, fx >= GK_FX_EQ ? "ALGO: TRACK  PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, DIM, BACK);
-        gk_tiles(&view);
-        text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, DIM, BACK);
+        } else text(8, 132, fx >= GK_FX_EQ ? "ALGO: TRACK  PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, GKL_GREY, BACK);
+        float pos[4]; gk_fx_dials(fx, pos);
+        gk_ik_knobs(&view, pos, 112, 0, 0);
+        text(8, 232, "OCT/FX: PAGE   HOME: PADS", 1, GKL_GREY, BACK);
         return;
     }
     if (gk_sends_page) { gk_sends_draw(); return; }
@@ -2642,6 +2649,7 @@ static __attribute__((noinline, cold, minsize)) void boot_draw(void)
 static void draw_page_body(const struct fm1_ble_status *ble)
 {
     unsigned visible = boot_active ? STARTUP : glo_down && glo_used ? MIX : page;
+    gk_back = visible == GK_PERF && (gk_fx_page || gk_sends_page) ? 0x2104 : 0;   /* the FX pages: charcoal */
     if (visible != cache->shown_page) {
         cache->shown_page = visible;
         paint_fill(0, 0, 240, 240, BACK);
@@ -4454,7 +4462,7 @@ controls_done:
     {
         /* The full-screen preset lists (and their save view): the whole screen again on the way in and out. */
         static unsigned gk_full_seen;
-        unsigned full = page == GK_PERF && gk_track_page >= 2 ? 1U + gk_usave : 0U;
+        unsigned full = page != GK_PERF ? 0U : gk_track_page >= 2 ? 1U + gk_usave : gk_fx_page || gk_sends_page ? 3U : 0U;
         if (full != gk_full_seen) { gk_full_seen = full; cache->shown_page = ~0U; }
     }
     if (page != old_page) {

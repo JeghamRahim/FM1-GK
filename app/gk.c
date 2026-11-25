@@ -904,6 +904,18 @@ void gk_eq_dials(unsigned fx, float pos[4])
         }
     }
 }
+/* The FX knobs as dial positions 0..1 (DELAY, CHORUS, DRIVE; the EQ pages as gk_eq_dials). */
+void gk_fx_dials(unsigned fx, float pos[4])
+{
+    for (unsigned k = 0; k < 4; ++k) pos[k] = -1;
+    if (fx >= GK_FX_EQ && fx <= GK_FX_EQ_CUT) { gk_eq_dials(fx, pos); return; }
+    if (fx >= GK_FX_EQ) return;
+    unsigned i = page_fx[fx];
+    const struct gke_fx *f = &snd.fx[i];
+    unsigned divs = gke_divs_count();
+    pos[0] = i == GKE_FX_DELAY ? (divs > 1 ? f->p[0] / (float)(divs - 1U) : 0) : i == GKE_FX_CHORUS ? (f->p[0] - 0.1f) / 7.9f : f->p[0];
+    pos[1] = f->p[1]; pos[2] = f->on ? f->p[2] : 0; pos[3] = snd.bsend[i];
+}
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {
