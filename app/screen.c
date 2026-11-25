@@ -1811,6 +1811,17 @@ static const uint16_t gk_fx_theme[6][3] = {
 static const uint16_t *gk_theme(void)
 {
     static const uint16_t red[3] = {GKL_BAND, GKL_TITLE, GKL_HOT};
+    if (gk_mod_page == GK_MOD_ENV && !gk_fx_page) {
+        /* ENV: the lane's colour as on the SEQ page (the bass: amber): a dark band, light letters. */
+        static uint16_t th[3];
+        unsigned t = gk_mod_target[GK_MOD_ENV];
+        uint16_t c = t < GK_LANES ? gk_lane_colors[t] : AMBER;
+        unsigned r = c >> 11, g = c >> 5 & 63U, b = c & 31U;
+        th[0] = (uint16_t)((r / 3U) << 11 | (g / 3U) << 5 | b / 3U);
+        th[1] = (uint16_t)((r + (31U - r) / 2U) << 11 | (g + (63U - g) / 2U) << 5 | (b + (31U - b) / 2U));
+        th[2] = c;
+        return th;
+    }
     if (!gk_fx_page) return red;
     unsigned e = gk_fx_order[gk_fx_page - 1U], f = e & 15U;
     unsigned g = e & GK_FX_SENDS ? e & 3U : f == GK_FX_REVERB ? 0U : f == GK_FX_DELAY ? 1U : f == GK_FX_CHORUS ? 2U
@@ -2640,7 +2651,7 @@ static __attribute__((noinline)) void gk_draw(void)
         paint_fill(0, 40, 240, 200, BACK);
         gk_list_band(title, "");
         text(8, 50, pg == GK_MOD_ENV ? (tg < GK_LANES ? "DRUM LANE" : "BASS ENVELOPE") : (tg ? "BASS TRACK" : "DRUM TRACK"), 2, ACCENT, BACK);
-        text(8, 72, pg == GK_MOD_ENV ? "SELECT: LANE 1-8 / BASS" : "SELECT: DRUMS / BASS", 1, GKL_GREY, BACK);
+        text(8, 72, pg == GK_MOD_ENV ? "ALGO: DRUMS/BASS  PRESETS: LANE" : "SELECT: DRUMS / BASS", 1, GKL_GREY, BACK);
         float pos[4]; gk_mod_dials(pg, tg, pos);
         gk_ik_knobs(&view, pos, 92, pg == GK_MOD_ENV && tg < GK_LANES ? 4U : 0U, 0);   /* PITCH from the middle */
         text(8, 229, pg == GK_MOD_ENV ? "ENV: PADS   HOME: PADS" : "LFO: PADS   HOME: PADS", 1, GKL_GREY, BACK);
@@ -3810,7 +3821,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_global_knob(gk_glo_page - 1U, k, e[2 + k]);
             goto controls_done;
         }
-        if (e[1] && !gk_fx_page && !gk_home_here) gk_sound_step(1, e[1]);    /* ALGORITHM: drum kit */
+        if (e[1] && !gk_fx_page && !gk_home_here && gk_mod_page != GK_MOD_ENV) gk_sound_step(1, e[1]);    /* ALGORITHM: drum kit (ENV: drums / bass) */
         if (gk_song_page) {
             /* SONG page: PRESETS chooses the slot; K1-K4 edit the working song's name. */
             if (e[6]) {
@@ -3862,6 +3873,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* ENV / LFO page: SELECT chooses the lane or track, K1-K4 its settings. */
             unsigned n = gk_mod_targets(gk_mod_page), *t = &gk_mod_target[gk_mod_page];
             if (e[0]) { int v = (int)*t + e[0]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
+            if (gk_mod_page == GK_MOD_ENV) {
+                /* ENV: ALGORITHM right the bass, left back to the drum lane; PRESETS the lanes 1-8. */
+                static unsigned lane;
+                if (*t < GK_LANES) lane = *t;
+                if (e[1]) *t = e[1] > 0 ? GK_LANES : lane;
+                if (e[6]) { int v = (int)lane + e[6]; *t = lane = (unsigned)(v < 0 ? 0 : v >= GK_LANES ? GK_LANES - 1 : v); }
+            }
             if (*t >= n) *t = 0;
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_mod_knob(gk_mod_page, *t, k, e[2 + k]);
             goto controls_done;
