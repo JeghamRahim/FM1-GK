@@ -236,6 +236,12 @@ static unsigned gk_list_bass;   /* HOME pages 3-4: the keys play the bass (K4), 
 static unsigned gk_osc_page;   /* EDIT: SYNTH page 1.. (0 off) */
 static unsigned gk_sends_page, gk_sends_part;   /* FX: on a SENDS page 1-4 (reverb delay chorus dist), its part 0-2 */
 /* FX page 1..GK_FX_SEQ, or 0: the pads. */
+/* An effect's first page: REVERB, DELAY, CHORUS, DIST, the EQs (LOW) and the COMPs. */
+static unsigned gk_fx_first(int pg)
+{
+    unsigned e = gk_fx_order[pg - 1], f = e & 15U;
+    return !(e & (GK_FX_SENDS | GK_FX_MORE)) && f != GK_FX_EQ_FREQ && f != GK_FX_EQ_CUT;
+}
 static void gk_fx_goto(unsigned pg)
 {
     gk_fx_page = pg;
@@ -1804,7 +1810,7 @@ static void gk_list_band(const char *title, const char *right)
 }
 static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred);
 /* FX pages, InfeKt style: K1-K4 as knobs in an orange-outlined panel, each with its
- * orange arc, its name in grey and its value large in white (f < 0: unused). */
+ * arc and name in its own colour and its value large in white (f < 0: unused). */
 static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view, const float f[4], unsigned top, unsigned centred, unsigned dim)
 {
     unsigned dy = gk_dy; gk_dy = 0;
@@ -1812,9 +1818,9 @@ static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view,
     for (unsigned k = 0; k < 4; ++k) {
         if (!view->label[k] || f[k] < 0) continue;
         unsigned cx = 34 + k * 57U, v = (unsigned)strlen(view->value[k]);
-        gk_dial_arc(cx, top + 26, f[k], dim >> k & 1U ? DIM : GKL_HOT, centred >> k & 1U);
+        gk_dial_arc(cx, top + 26, f[k], dim >> k & 1U ? DIM : colors[k], centred >> k & 1U);   /* each knob its colour */
         char l[10] = ""; strncat(l, view->label[k], 9);
-        text(cx - 3U * (unsigned)strlen(l), top + 49, l, 1, GKL_GREY, BACK);
+        text(cx - 3U * (unsigned)strlen(l), top + 49, l, 1, dim >> k & 1U ? DIM : colors[k], BACK);
         unsigned sz = v <= 2U ? 3U : v <= 4U ? 2U : v <= 5U ? TEXT_MID : 1U;   /* a gap between neighbours */
         unsigned w = sz == TEXT_MID ? 9U : 6U * sz, h = sz == TEXT_MID ? 11U : 7U * sz;
         text(cx - v * w / 2U, top + 60 + (21U - h) / 2U, view->value[k], sz, TEXT, BACK);
@@ -1915,35 +1921,22 @@ static __attribute__((noinline)) void gk_sends_draw(void)
         size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
         { unsigned d = gk_dy; gk_dy = 0; gk_list_band(t, ""); gk_dy = d; }   /* title band, no header, no page number */
     }
+    /* K1-K4 as knobs: the sends of 4 lanes (0..100), or the bass send and the FX return. */
+    struct gk_fx_view view; memset(&view, 0, sizeof view);
+    float pos[4];
     for (unsigned k = 0; k < 4; ++k) {
-        unsigned y = 110 + k * 28U;
-        if (paint_rendering && ((k ? y : 104) >= paint_top + PAINT_ROWS + gk_dy || (k == 3 ? 229U <= paint_top : y + 28 <= paint_top + gk_dy))) continue;
-        /* What K(k+1) turns: a lane or the bass send (r), the return, or nothing. */
         unsigned r = part < 2 ? part * 4U + k : k == 0 ? GK_LANES : GK_NONE, is_ret = part == 2 && k == 3;
-        const char *name = r != GK_NONE ? gk_mod_target_name(GK_MOD_ENV, r) : is_ret ? "RET" : "";
         int v = r != GK_NONE ? gk_send_value(fx, r) : is_ret ? ret : 0;
-        char rt[8] = ""; if (is_ret) gk_return_text(fx, rt);
-        uint32_t sig = signature(((uint32_t)(v + 1) | fx << 9 | part << 11 | k << 13) * 31U + (uint32_t)(uintptr_t)name, rt, sizeof rt);
-        if (sig == cache->tile_cache[k]) continue;
-        cache->tile_cache[k] = sig;
-        paint_fill(0, k ? y : 104, 240, k == 3 ? 119U - k * 28U : k ? 28 : 34, BACK);   /* rows 104..229 */
-        if (!name[0]) continue;
-        char line[16] = "K1 "; line[1] = (char)('1' + k);
-        strncat(line, name, 6);
-        text(4, y + 6, line, 2, TEXT, BACK);
-        char n[8];
-        if (is_ret) {
-            /* The return fader: linear in dB (-60..0), the level in dB beside it. */
-            gk_return_text(fx, n);
-            paint_fill(80, y + 10, 64, 8, PANEL);
-            for (unsigned t = 0; t <= 4; ++t) paint_fill(80 + t * 63U / 4U, y + 19, 1, 3, DIM);   /* -60 -45 -30 -15 0 dB */
-            paint_fill(80, y + 10, (unsigned)(v < 0 ? 0 : v) * 64U / 100U, 8, colors[k]);
-        } else {
-            gk_int(n, v);
-            paint_fill(116, y + 10, 74, 8, PANEL);
-            paint_fill(116, y + 10, (unsigned)(v < 0 ? 0 : v > 100 ? 100 : v) * 74U / 100U, 8, colors[k]);
-        }
-        text(236 - 12 * (unsigned)strlen(n), y + 6, n, 2, v > 0 ? colors[k] : DIM, BACK);
+        pos[k] = r == GK_NONE && !is_ret ? -1.0f : (float)(v < 0 ? 0 : v > 100 ? 100 : v) / 100.0f;
+        if (pos[k] < 0) continue;
+        view.label[k] = is_ret ? "RETURN" : gk_mod_target_name(GK_MOD_ENV, r);
+        if (is_ret) gk_return_text(fx, view.value[k]); else gk_int(view.value[k], v);
+    }
+    uint32_t ksig = signature(0x5e5U + fx * 7U + part * 131U, view.value, sizeof view.value);
+    if (ksig != cache->tile_cache[0]) {
+        cache->tile_cache[0] = ksig;
+        paint_fill(0, 104, 240, 125, BACK);
+        gk_ik_knobs(&view, pos, 112, 0, 0);
     }
     char rtx[8]; gk_return_text(fx, rtx);
     uint32_t hsig = signature(0x5e100U | (uint32_t)(ret + 1) << 2 | fx, rtx, sizeof rtx);
@@ -2508,18 +2501,18 @@ static __attribute__((noinline)) void gk_draw(void)
         { unsigned d = gk_dy; gk_dy = 0; gk_list_band(title, ""); gk_dy = d; }   /* title band, no header, no page number */
         if (fx == GK_FX_REVERB) {
             gk_reverb_draw(&view, preset, more);
-            text(8, 232, "SELECT: PAGE   HOME: PADS", 1, DIM, BACK);
+            text(8, 232, "SELECT: PAGE  ALGO: NEXT FX", 1, DIM, BACK);
             return;
         }
         if (fx >= GK_FX_EQ && fx <= GK_FX_EQ_CUT) {
             gk_eq_draw(&view, fx, preset);
-            text(8, 232, "SELECT: PAGE   HOME: PADS", 1, DIM, BACK);
+            text(8, 232, "SELECT: PAGE  ALGO: NEXT FX", 1, DIM, BACK);
             return;
         }
         if (fx == GK_FX_COMP) {
             gk_comp_draw(&view, preset);
             gk_comp_needle(1);
-            text(8, 232, gk_fx_target() == 1 ? "SELECT: PAGE   HOME: PADS" : "SELECT: PAGE ALGO: LANE HOME: PADS", 1, DIM, BACK);
+            text(8, 232, gk_fx_target() == 1 ? "SELECT: PAGE  ALGO: NEXT FX" : "SELECT: PAGE  OCT: LANE  HOME: PADS", 1, DIM, BACK);
             return;
         }
         text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
@@ -2531,10 +2524,10 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
             paint_fill(64, 133, 168, 6, PANEL);
             if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
-        } else text(8, 132, fx >= GK_FX_EQ ? "ALGO: TRACK  PRESETS: PRESET" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, GKL_GREY, BACK);
+        } else text(8, 132, fx >= GK_FX_EQ ? "PRESETS: PRESET   K1-K4: SETTINGS" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, GKL_GREY, BACK);
         float pos[4]; gk_fx_dials(fx, pos);
         gk_ik_knobs(&view, pos, 112, 0, 0);
-        text(8, 232, "SELECT: PAGE   HOME: PADS", 1, GKL_GREY, BACK);
+        text(8, 232, "SELECT: PAGE  ALGO: NEXT FX", 1, GKL_GREY, BACK);
         return;
     }
     if (gk_sends_page) { gk_sends_draw(); return; }
@@ -3798,11 +3791,23 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             goto controls_done;
         }
         if (gk_fx_page) {
-            /* FX page: OCT + / - next / previous page, PRESETS = FX preset, K1-K4 = that
-             * page's settings, ALGORITHM = drums, bass or a lane (EQ, EQ FREQ, COMP). */
-            if (oct_step || e[0]) {
-                /* SELECT (and OCT + / -) move through all the FX pages: REVERB .. DIST SENDS, DRUM EQ .. BASS COMP. */
-                int v = (int)gk_fx_page + (e[0] ? e[0] : -oct_step);
+            /* FX page: SELECT (and OCT + / -) the next / previous page, ALGORITHM the next /
+             * previous effect, PRESETS = FX preset, K1-K4 = that page's settings; on DRUM
+             * COMP, OCT + / - choose the track or a lane's compressor. */
+            unsigned ent = gk_fx_order[gk_fx_page - 1U];
+            if (oct_step && !(ent & (GK_FX_SENDS | GK_FX_BASS)) && (ent & 15U) == GK_FX_COMP) {
+                gk_fx_target_step(GK_FX_COMP, -oct_step);
+                goto controls_done;
+            }
+            if (oct_step || e[0] || e[1]) {
+                /* SELECT / OCT: all the FX pages in turn (REVERB .. DIST SND 3, DRUM EQ LOW .. BASS COMP);
+                 * ALGORITHM: the first page of the next / previous effect. */
+                int v = (int)gk_fx_page;
+                if (e[1]) {
+                    int d = e[1] > 0 ? 1 : -1;
+                    do v += d; while (v >= 1 && v <= GK_FX_SEQ && !gk_fx_first(v));
+                    if (v < 1 || v > GK_FX_SEQ) v = (int)gk_fx_page;
+                } else v += e[0] ? e[0] : -oct_step;
                 v = v < 1 ? 1 : v > GK_FX_SEQ ? GK_FX_SEQ : v;
                 if ((unsigned)v != gk_fx_page) {
                     gk_fx_goto((unsigned)v);
@@ -3822,7 +3827,6 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 goto controls_done;
             }
             unsigned fx = gk_fx_order[gk_fx_page - 1U] & 15U;
-            if (e[1]) gk_fx_target_step(fx, e[1]);                          /* ALGORITHM: the drums' COMP page: the track or a lane */
             if (e[6]) gk_fx_preset_step(fx, e[6]);
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_fx_knob(fx | (gk_fx_order[gk_fx_page - 1U] & GK_FX_MORE), k, e[2 + k]);
             goto controls_done;
