@@ -1988,6 +1988,16 @@ static void gk_fx_page_name(unsigned pg, char *t)
  * the page's knobs, and under them the next page's box in grey (its knobs and values
  * when it is such a page too, else empty rings), its name on the top edge. SELECT
  * moves that box up and lights it, and the one after it comes in grey below. */
+/* A compact grey box (the next page): its knobs and values greyed, its name on the top edge. */
+static void gk_ik_grey_box(unsigned top, const struct gk_fx_view *v, const float pos[4], unsigned centred, const char *name)
+{
+    gk_ik_small = 1; gk_ik_grey = 1;
+    gk_ik_knobs(v, pos, top, centred, 0);
+    gk_ik_small = 0; gk_ik_grey = 0;
+    unsigned w = 6U * (unsigned)strlen(name) + 8U;
+    paint_fill(120U - w / 2U, top - 3U, w, 7, BACK);
+    text(124U - w / 2U, top - 3U, name, 1, DIM, BACK);
+}
 static __attribute__((noinline)) void gk_ik_next(unsigned top)
 {
     unsigned dy = gk_dy; gk_dy = 0;
@@ -1999,13 +2009,8 @@ static __attribute__((noinline)) void gk_ik_next(unsigned top)
         if (e & GK_FX_SENDS) gk_sends_view(e & 3U, gk_fx_part(pg), &v, pos);
         else if (!(e & (GK_FX_MORE | GK_FX_BASS)) && f != GK_FX_REVERB && f < GK_FX_EQ) { gk_fx_view(f, &v); gk_fx_dials(f, pos); }
         else for (unsigned k = 0; k < 4; ++k) v.label[k] = "";   /* a page with a picture: rings only */
-        gk_ik_small = 1; gk_ik_grey = 1;
-        gk_ik_knobs(&v, pos, top, 0, 0);
-        gk_ik_small = 0; gk_ik_grey = 0;
         char t[24]; gk_fx_page_name(pg, t);
-        unsigned w = 6U * (unsigned)strlen(t) + 8U;
-        paint_fill(120U - w / 2U, top - 3U, w, 7, BACK);
-        text(124U - w / 2U, top - 3U, t, 1, DIM, BACK);
+        gk_ik_grey_box(top, &v, pos, 0, t);
     }
     text(8, 229, "SELECT: PAGE  ALGO: NEXT FX", 1, DIM, BACK);
     gk_dy = dy;
@@ -2345,7 +2350,7 @@ static __attribute__((noinline)) void gk_draw(void)
                    (uint32_t)(s.rx_scene & 1U) << 14 | (uint32_t)(s.rx_slot & 15U) << 15 | (uint32_t)(receiving == 2) << 27 |
                    (uint32_t)(uint8_t)s.storage << 19;
     sig = sig * 31U + h_slot * 7U + s.playing + ext * 0x9e3779b9U;
-    unsigned fx_full = gk_fx_page || gk_sends_page || gk_mod_page;   /* FX pages: a title band instead of the header */
+    unsigned fx_full = gk_fx_page || gk_sends_page || gk_mod_page || gk_osc_page;   /* FX pages: a title band instead of the header */
     if (!fx_full && !(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
         cache->header_cache = sig;
         paint_fill(0, 0, 240, 29, BACK);
@@ -2620,22 +2625,28 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_sends_page) { gk_sends_draw(); return; }
     if (gk_osc_page) {
-        /* SYNTH page: engine, page, preset, four knobs (as the FX pages). */
+        /* SYNTH page, InfeKt style: the page name in the title band, the engine and the
+         * bass preset, the page's knobs in a compact box and the next page's greyed below. */
         unsigned n = gk_osc_pages(), pg = gk_osc_page > n ? n : gk_osc_page;
         struct gk_fx_view view; const char *name = gk_osc_view(pg - 1U, &view);
         uint32_t sig = signature(0x05cU + pg * 977U + n * 31U + s.bass * 7919U + (uint32_t)(uintptr_t)name, view.value, sizeof view.value);
-        if (paint_rendering && paint_top + PAINT_ROWS + gk_dy <= 84) return;
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
-        paint_fill(0, 82, 240, 158, BACK);
-        char title[32] = "";
-        strcat(title, gk_osc_engine()); strcat(title, " ");
-        char p2[6] = {(char)('0' + pg), '/', (char)('0' + n), 0}; strcat(title, p2);
-        text(8, 88, title, 2, TEXT, BACK);
-        text(8, 112, name, 2, ACCENT, BACK);
-        text(8, 132, gk_bass_name(s.bass), 1, DIM, BACK);
-        gk_tiles(&view);
-        text(8, 232, "OCT/EDIT: PAGE   HOME: PADS", 1, DIM, BACK);
+        unsigned d = gk_dy; gk_dy = 0;
+        paint_fill(0, 40, 240, 200, BACK);
+        gk_list_band(name, "");
+        const char *eng = gk_osc_engine();
+        text(8, 46, eng, 2, ACCENT, BACK);
+        text(20 + 12U * (unsigned)strlen(eng), 50, gk_bass_name(s.bass), 1, GKL_GREY, BACK);
+        float pos[4]; unsigned cen = gk_osc_dials(pg - 1U, pos);
+        gk_ik_small = 1; gk_ik_knobs(&view, pos, 66, cen, 0); gk_ik_small = 0;
+        if (pg < n) {
+            struct gk_fx_view nv; const char *nn = gk_osc_view(pg, &nv);
+            float np[4]; unsigned nc = gk_osc_dials(pg, np);
+            gk_ik_grey_box(146, &nv, np, nc, nn);
+        }
+        text(8, 229, "SELECT: PAGE   EDIT: NEXT   HOME: PADS", 1, GKL_GREY, BACK);
+        gk_dy = d;
         return;
     }
     if (gk_mod_page) {
@@ -2717,7 +2728,7 @@ static __attribute__((noinline, cold, minsize)) void boot_draw(void)
 static void draw_page_body(const struct fm1_ble_status *ble)
 {
     unsigned visible = boot_active ? STARTUP : glo_down && glo_used ? MIX : page;
-    gk_back = visible == GK_PERF && (gk_fx_page || gk_sends_page || gk_mod_page) ? 0x2104 : 0;   /* the FX, ENV and LFO pages: charcoal */
+    gk_back = visible == GK_PERF && (gk_fx_page || gk_sends_page || gk_mod_page || gk_osc_page) ? 0x2104 : 0;   /* the FX, ENV, LFO and EDIT pages: charcoal */
     if (visible != cache->shown_page) {
         cache->shown_page = visible;
         paint_fill(0, 0, 240, 240, BACK);
@@ -3760,7 +3771,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                     if (down & (1U << white_keys[i])) { gke_drum_hit(i & 7U, i < 8 ? 100U : 127U); if (gk_rec_page) gk_rec_drum(i & 7U, i < 8 ? 100U : 127U); }
             }
         }
-        if (e[0] && !gk_fx_page && !gk_mod_page) gk_tempo_edit(e[0]);                       /* SELECT: tempo (on the FX pages: the page) */
+        if (e[0] && !gk_fx_page && !gk_mod_page && !gk_osc_page) gk_tempo_edit(e[0]);                       /* SELECT: tempo (on the FX pages: the page) */
         int oct_step = !!(pressed & BUTTON(OCT_DOWN)) - !!(pressed & BUTTON(OCT_UP));   /* OCT: down / up a row */
         unsigned gk_tracks_here = gk_track_page && !gk_fx_page && !gk_song_page;
         if (gk_usave) {
@@ -3860,9 +3871,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* SYNTH page: K1-K4 its 4 settings. */
             unsigned n = gk_osc_pages();
             if (gk_osc_page > n) gk_osc_page = n;   /* a preset of another engine */
-            if (oct_step) {
-                /* OCT + / -: next / previous SYNTH page. */
-                int v = (int)gk_osc_page - oct_step;
+            if (e[0]) {
+                /* SELECT: next / previous SYNTH page. */
+                int v = (int)gk_osc_page + e[0];
                 v = v < 1 ? 1 : v > (int)n ? (int)n : v;
                 if ((unsigned)v != gk_osc_page) {
                     gk_osc_page = (unsigned)v;
@@ -4549,7 +4560,7 @@ controls_done:
     {
         /* The full-screen preset lists (and their save view): the whole screen again on the way in and out. */
         static unsigned gk_full_seen;
-        unsigned full = page != GK_PERF ? 0U : gk_track_page >= 2 ? 1U + gk_usave : gk_fx_page || gk_sends_page || gk_mod_page ? 3U : 0U;
+        unsigned full = page != GK_PERF ? 0U : gk_track_page >= 2 ? 1U + gk_usave : gk_fx_page || gk_sends_page || gk_mod_page || gk_osc_page ? 3U : 0U;
         if (full != gk_full_seen) { gk_full_seen = full; cache->shown_page = ~0U; }
     }
     if (page != old_page) {

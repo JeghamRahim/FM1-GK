@@ -687,20 +687,20 @@ enum { M_PCT, M_HZ_LOG, M_HZ_LIN, M_SEC_LOG, M_SEC_LIN, M_CENTS, M_OCT, M_SEMI, 
 struct osc_knob { const char *label; uint8_t id, mode; float lo, hi; };
 struct osc_page { const char *name; struct osc_knob k[4]; };
 static const struct osc_page osc_moog[6] = {
-    {"WAVES", {{"OSC1 WAVE", O_W1, M_WAVE, 0, 5}, {"OSC1 OCT", O_O1OCT, M_OCT, -2, 2}, {"OSC2 WAVE", O_W2, M_WAVE, 0, 5}, {"OSC2 OCT", O_O2OCT, M_OCT, -2, 2}}},
-    {"TUNE", {{"OSC2 SEMI", O_O2SEMI, M_SEMI, -12, 12}, {"OSC2 DETUNE", O_DET, M_CENTS, -50, 50}, {"SUB OCT", O_SUBOCT, M_OCT, -2, -1}, {"SUB WAVE", O_SUBW, M_SUBW, 0, 2}}},
-    {"MIXER", {{"OSC1 LVL", O_L1, M_PCT, 0, 1}, {"OSC2 LVL", O_L2, M_PCT, 0, 1}, {"SUB LVL", O_SUB, M_PCT, 0, 1}, {"NOISE LVL", O_NOISE, M_PCT, 0, 1}}},
-    {"PULSE", {{"OSC1 WIDTH", O_PW1, M_PCT, 0.05f, 0.95f}, {"OSC2 WIDTH", O_PW2, M_PCT, 0.05f, 0.95f}, {"PWM RATE", O_PWMRATE, M_HZ_LOG, 0.05f, 12}, {"PWM DEPTH", O_PWMDEPTH, M_PCT, 0, 0.45f}}},
+    {"WAVES", {{"WAVE 1", O_W1, M_WAVE, 0, 5}, {"OCT 1", O_O1OCT, M_OCT, -2, 2}, {"WAVE 2", O_W2, M_WAVE, 0, 5}, {"OCT 2", O_O2OCT, M_OCT, -2, 2}}},
+    {"TUNE", {{"SEMI 2", O_O2SEMI, M_SEMI, -12, 12}, {"DETUNE 2", O_DET, M_CENTS, -50, 50}, {"SUB OCT", O_SUBOCT, M_OCT, -2, -1}, {"SUB WAVE", O_SUBW, M_SUBW, 0, 2}}},
+    {"MIXER", {{"LEVEL 1", O_L1, M_PCT, 0, 1}, {"LEVEL 2", O_L2, M_PCT, 0, 1}, {"SUB", O_SUB, M_PCT, 0, 1}, {"NOISE", O_NOISE, M_PCT, 0, 1}}},
+    {"PULSE", {{"WIDTH 1", O_PW1, M_PCT, 0.05f, 0.95f}, {"WIDTH 2", O_PW2, M_PCT, 0.05f, 0.95f}, {"PWM RATE", O_PWMRATE, M_HZ_LOG, 0.05f, 12}, {"PWM DEPTH", O_PWMDEPTH, M_PCT, 0, 0.45f}}},
     {"FILTER", {{"CUTOFF", O_CUT, M_HZ_LOG, 40, 8000}, {"RESONANCE", O_RES, M_PCT, 0, 1}, {"ENV AMT", O_ENV, M_HZ_LIN, 0, 8000}, {"GLIDE", O_GLIDE, M_SEC_LIN, 0, 0.3f}}},
     {"DRIVE", {{"DRIVE", O_DRIVE, M_PCT, 0, 1}, {"FLT DECAY", O_FDEC, M_SEC_LOG, 0.02f, 1.5f}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}, {"GATE", O_GATE, M_PCT, 0.05f, 1}}}};
 static const struct osc_page osc_acid[2] = {
-    {"FILTER / ENV", {{"CUTOFF", O_CUT, M_HZ_LOG, 40, 6000}, {"RESONANCE", O_RES, M_PCT, 0, 1}, {"ENV MOD", O_ENVMOD, M_HZ_LIN, 0, 6000}, {"DECAY", O_DECAY, M_SEC_LOG, 0.05f, 2}}},
-    {"WAVE / ACCENT", {{"WAVE", O_WAVE, M_ACIDW, 0, 1}, {"ACCENT", O_ACCENT, M_PCT, 0, 1}, {"DRIVE", O_DRIVE, M_PCT, 0, 1}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}}}};
+    {"FILTER/ENV", {{"CUTOFF", O_CUT, M_HZ_LOG, 40, 6000}, {"RESONANCE", O_RES, M_PCT, 0, 1}, {"ENV MOD", O_ENVMOD, M_HZ_LIN, 0, 6000}, {"DECAY", O_DECAY, M_SEC_LOG, 0.05f, 2}}},
+    {"WAVE/ACCENT", {{"WAVE", O_WAVE, M_ACIDW, 0, 1}, {"ACCENT", O_ACCENT, M_PCT, 0, 1}, {"DRIVE", O_DRIVE, M_PCT, 0, 1}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}}}};
 static const struct osc_page osc_fm[2] = {
     {"MODULATOR", {{"RATIO", O_RATIO, M_RATIO, 0, 7}, {"MOD AMT", O_INDEX, M_TENTH, 0, 12}, {"MOD DECAY", O_MDEC, M_SEC_LOG, 0.02f, 2}, {"MOD SUST", O_MSUS, M_PCT, 0, 1}}},
-    {"TONE / DRIVE", {{"DETUNE", O_DET, M_CENTS, 0, 30}, {"TONE", O_TONE, M_HZ_LOG, 300, 14000}, {"DRIVE", O_DRIVE, M_PCT, 0, 1}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}}}};
+    {"TONE/DRIVE", {{"DETUNE", O_DET, M_CENTS, 0, 30}, {"TONE", O_TONE, M_HZ_LOG, 300, 14000}, {"DRIVE", O_DRIVE, M_PCT, 0, 1}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}}}};
 static const struct osc_page osc_gtr[1] = {
-    {"TONE / LEVEL", {{"TONE", O_TONE, M_HZ_LOG, 200, 14000}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}, {"PAN", O_PAN, M_PAN, -1, 1}, {"GATE", O_GATE, M_PCT, 0.05f, 1}}}};
+    {"TONE/LEVEL", {{"TONE", O_TONE, M_HZ_LOG, 200, 14000}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}, {"PAN", O_PAN, M_PAN, -1, 1}, {"GATE", O_GATE, M_PCT, 0.05f, 1}}}};
 static const float fm_ratios[8] = {0.5f, 1, 1.5f, 2, 3, 4, 5, 7};
 static const struct osc_page *osc_pages(unsigned *n)
 {
@@ -743,6 +743,31 @@ const char *gk_osc_engine(void)
 {
     static const char *const names[4] = {"MOOG", "ACID", "FM", "GUITAR"};
     return names[snd.synth.type < 4 ? snd.synth.type : 0];
+}
+/* K1-K4 of a SYNTH page as 0..1 for the knobs (-1 unused); returns the knobs lit from
+ * the middle (bits: a +- setting such as a detune, an octave, the pan). */
+unsigned gk_osc_dials(unsigned page, float pos[4])
+{
+    unsigned n, centred = 0; const struct osc_page *pg = osc_pages(&n);
+    for (unsigned k = 0; k < 4; ++k) pos[k] = -1;
+    if (page >= n) return 0;
+    for (unsigned k = 0; k < 4; ++k) {
+        const struct osc_knob *q = &pg[page].k[k];
+        float *f = osc_float(q->id); int8_t *i8 = osc_i8(q->id); uint8_t *u8 = osc_u8(q->id);
+        float x = 0, span = q->hi - q->lo;
+        switch (q->mode) {
+        case M_WAVE: x = (float)(*u8 < 6 ? *u8 : 2) / 5.0f; break;
+        case M_SUBW: x = (float)list_at(sub_waves, 3, *u8) / 2.0f; break;
+        case M_ACIDW: x = (float)list_at(acid_waves, 2, *u8); break;
+        case M_OCT: case M_SEMI: x = span > 0 ? ((float)*i8 - q->lo) / span : 0; break;
+        case M_RATIO: { unsigned b = 0; for (unsigned i = 1; i < 8; ++i) if ((fm_ratios[i] - *f) * (fm_ratios[i] - *f) < (fm_ratios[b] - *f) * (fm_ratios[b] - *f)) b = i; x = (float)b / 7.0f; break; }
+        case M_HZ_LOG: case M_SEC_LOG: x = mod_lg(*f, q->lo, q->hi); break;
+        default: x = span > 0 ? (*f - q->lo) / span : 0; break;
+        }
+        pos[k] = x < 0 ? 0 : x > 1 ? 1 : x;
+        if (q->lo < 0 && q->hi > 0) centred |= 1U << k;
+    }
+    return centred;
 }
 const char *gk_osc_view(unsigned page, struct gk_fx_view *v)
 {

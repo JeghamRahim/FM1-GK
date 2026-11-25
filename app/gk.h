@@ -195,6 +195,7 @@ const char *gk_ble_device_name(void);                 /* BLUETOOTH HOST: the dev
 unsigned gk_osc_pages(void);
 const char *gk_osc_engine(void);
 const char *gk_osc_view(unsigned page, struct gk_fx_view *view);   /* returns the page name */
+unsigned gk_osc_dials(unsigned page, float pos[4]);   /* K1-K4 0..1 (-1 unused); the centred knobs (bits) */
 void gk_osc_knob(unsigned page, unsigned knob, int delta);
 /* SENDS pages (ARP): fx 0 reverb, 1 delay, 2 chorus, 3 dist; row 0-7 a drum lane, 8 the bass. Percent. */
 int gk_send_value(unsigned fx, unsigned row);
