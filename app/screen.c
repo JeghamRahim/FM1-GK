@@ -274,7 +274,7 @@ static unsigned gk_keys_bass(void)
     if (gk_osc_page || gk_arp_page) return 1;
     if (gk_rec_page) return gk_rec_selected() >= GK_LANES;   /* REC: the keys play the lane chosen */
     if (gk_mod_page == GK_MOD_ENV) return gk_mod_target[GK_MOD_ENV] >= GK_LANES;
-    if (gk_mod_page == GK_MOD_LFO) return gk_mod_target[GK_MOD_LFO] == 1;
+    if (gk_mod_page == GK_MOD_LFO) return 1;   /* the LFO page is the bass's */
     if (gk_sends_page) return gk_sends_part == 2;
     if (gk_fx_page) return gk_fx_page > GK_FX_MAIN && gk_fx_target() == 1;   /* the BASS EQ / COMP pages */
     if (gk_track_page >= 2) return gk_list_bass;
@@ -1843,6 +1843,8 @@ static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigne
 /* FX pages, InfeKt style: K1-K4 as knobs in an orange-outlined panel, each with its
  * arc and name in its own colour and its value large in white (f < 0: unused). */
 static uint16_t gk_needle = TEXT;
+static unsigned gk_wave_shape(const char *v);
+static void gk_wave(unsigned x, unsigned y, unsigned w, unsigned h, unsigned shape, uint16_t col, uint16_t bg);
 static unsigned gk_ik_small, gk_ik_grey;   /* the compact box (72 high, two fit), all in grey (the next page) */
 static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view, const float f[4], unsigned top, unsigned centred, unsigned dim)
 {
@@ -1857,6 +1859,8 @@ static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view,
         gk_dial_arc(cx, top + ay, f[k], dim >> k & 1U ? DIM : colors[k], centred >> k & 1U);   /* each knob its colour */
         char l[10] = ""; strncat(l, view->label[k], 9);
         text(cx - 3U * (unsigned)strlen(l), top + ly, l, 1, dim >> k & 1U ? DIM : colors[k], BACK);
+        unsigned shape = gk_wave_shape(view->value[k]);
+        if (shape) { gk_wave(cx - 22U, top + vy + 1U, 44, vh - 2U, shape, dim >> k & 1U ? DIM : colors[k], BACK); continue; }   /* a wave: its picture */
         unsigned sz = v <= 2U && !sm ? 3U : v <= 4U ? 2U : v <= 5U ? TEXT_MID : 1U;   /* a gap between neighbours */
         unsigned w = sz == TEXT_MID ? 9U : 6U * sz, h = sz == TEXT_MID ? 11U : 7U * sz;
         text(cx - v * w / 2U, top + vy + (vh - h) / 2U, view->value[k], sz, gk_ik_grey ? DIM : TEXT, BACK);
@@ -2636,7 +2640,7 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_mod_page) {
         /* ENV / LFO page: target, four knobs (as the FX pages). */
-        unsigned pg = gk_mod_page, tg = gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_target[pg] : 0U;
+        unsigned pg = gk_mod_page, tg = pg == GK_MOD_LFO ? 1U : gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_target[pg] : 0U;   /* LFO: the bass only */
         struct gk_fx_view view; gk_mod_view(pg, tg, &view);
         const char *name = gk_mod_target_name(pg, tg);
         uint32_t sig = signature(0x3c1U + pg * 977U + tg * 31U + (uint32_t)(uintptr_t)name * 7U, view.value, sizeof view.value);
@@ -2651,7 +2655,7 @@ static __attribute__((noinline)) void gk_draw(void)
         paint_fill(0, 40, 240, 200, BACK);
         gk_list_band(title, "");
         text(8, 50, pg == GK_MOD_ENV ? (tg < GK_LANES ? "DRUM LANE" : "BASS ENVELOPE") : (tg ? "BASS TRACK" : "DRUM TRACK"), 2, ACCENT, BACK);
-        text(8, 72, pg == GK_MOD_ENV ? "ALGO: DRUMS/BASS  PRESETS: LANE" : "SELECT: DRUMS / BASS", 1, GKL_GREY, BACK);
+        text(8, 72, pg == GK_MOD_ENV ? "ALGO: DRUMS/BASS  PRESETS: LANE" : "THE LFO MOVES THE BASS ONLY", 1, GKL_GREY, BACK);
         float pos[4]; gk_mod_dials(pg, tg, pos);
         gk_ik_knobs(&view, pos, 92, pg == GK_MOD_ENV && tg < GK_LANES ? 4U : 0U, 0);   /* PITCH from the middle */
         text(8, 229, pg == GK_MOD_ENV ? "ENV: PADS   HOME: PADS" : "LFO: PADS   HOME: PADS", 1, GKL_GREY, BACK);
@@ -3873,6 +3877,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             /* ENV / LFO page: SELECT chooses the lane or track, K1-K4 its settings. */
             unsigned n = gk_mod_targets(gk_mod_page), *t = &gk_mod_target[gk_mod_page];
             if (e[0]) { int v = (int)*t + e[0]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
+            if (gk_mod_page == GK_MOD_LFO) *t = 1;   /* the LFO moves the bass only */
             if (gk_mod_page == GK_MOD_ENV) {
                 /* ENV: ALGORITHM right the bass, left back to the drum lane; PRESETS the lanes 1-8. */
                 static unsigned lane;

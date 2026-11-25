@@ -1022,8 +1022,9 @@ static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, f
 {
     const struct gke_lfo *l = &t->lfo;
     float lvl_k = tc_coef(0.02f), mute_k = tc_coef(0.01f), mute_t = muted ? 0.0f : 1.0f;
-    float vol = l->dest == GKE_LFO_VOLUME ? l->depth * 0.5f : 0, pan_d = l->dest == GKE_LFO_PAN ? l->depth : 0;
-    unsigned cut = drums && l->dest == GKE_LFO_CUTOFF && l->depth > 0;
+    float dep = drums ? 0.0f : l->depth;   /* the LFO moves the bass only: the drums stay still */
+    float vol = l->dest == GKE_LFO_VOLUME ? dep * 0.5f : 0, pan_d = l->dest == GKE_LFO_PAN ? dep : 0;
+    unsigned cut = drums && l->dest == GKE_LFO_CUTOFF && dep > 0;
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         s->lfo_ph += l->rate / FS; if (s->lfo_ph >= 1) s->lfo_ph -= 1;
         float w = lfo_wave(l->shape, s->lfo_ph);
