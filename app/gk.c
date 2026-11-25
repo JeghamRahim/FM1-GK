@@ -576,55 +576,31 @@ static void put_hundredths(char out[8], float v, const char *unit)
     size_t n = strlen(out); out[n] = '.'; out[n + 1] = (char)('0' + x / 10 % 10); out[n + 2] = (char)('0' + x % 10); out[n + 3] = 0;
     strcat(out, unit);
 }
-/* ENV targets: lanes 1-8, BASS (the amp envelope), BASS 2 (the mod envelope), its PATH.
- * LFO targets (the bass): LFO 1, its PATH, LFO 2, its PATH, the FILTER. */
-enum { MOD_ENV2 = GK_LANES + 1U, MOD_EPATH, MOD_ENV_N };
-enum { MOD_LFO1, MOD_LPATH1, MOD_LFO2, MOD_LPATH2, MOD_FILTER, MOD_LFO_N };
-unsigned gk_mod_targets(unsigned page) { return page == GK_MOD_ENV ? MOD_ENV_N : MOD_LFO_N; }
+/* LFO pages (the bass only): 0 the LFO, 1 the FILTER. */
+unsigned gk_mod_targets(unsigned page) { return page == GK_MOD_ENV ? GK_LANES + 1U : 2U; }
 const char *gk_mod_target_name(unsigned page, unsigned target)
 {
-    static const char *const lfo[MOD_LFO_N] = {"LFO 1", "LFO 1 PATH", "LFO 2", "LFO 2 PATH", "FILTER"};
-    if (page == GK_MOD_LFO) return lfo[target < MOD_LFO_N ? target : 0];
-    if (target == MOD_ENV2) return "BASS 2";
-    if (target == MOD_EPATH) return "2 PATH";
+    if (page == GK_MOD_LFO) return target ? "FILTER" : "BASS";
     if (target >= GK_LANES) return "BASS";
     const struct gke_kit *k = gke_kit(snd.kit);
     unsigned i = snd.lane[target].snd;
     return k && i < k->sounds ? k->sound[i] : "--";
 }
-static void put_signed_pct(char out[8], float v)
-{
-    int x = (int)(v * 100.0f + (v < 0 ? -0.5f : 0.5f));
-    if (x > 0) { out[0] = '+'; put_number(out + 1, x); } else put_number(out, x);
-}
-static void path_view(const float *p, struct gk_fx_view *v)
-{
-    v->label[0] = "CUTOFF"; v->label[1] = "PITCH"; v->label[2] = "VOLUME"; v->label[3] = "PAN";
-    for (unsigned k = 0; k < 4; ++k) put_signed_pct(v->value[k], p[k]);
-}
-static void env_view(const struct gke_benv *e, struct gk_fx_view *v)
-{
-    v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "SUSTAIN"; v->label[3] = "RELEASE";
-    put_ms(v->value[0], e->a); put_ms(v->value[1], e->d); put_pct(v->value[2], e->s); put_ms(v->value[3], e->r);
-}
 void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *v)
 {
     static const char *const shapes[4] = {"SINE", "TRI", "SAW", "SQUARE"};
-    static const char *const ftypes[GKE_FILT_TYPES] = {"OFF", "LP24", "LP12", "BP", "HP"};
+    static const char *const dests[4] = {"CUTOFF", "PITCH", "VOLUME", "PAN"};
     memset(v, 0, sizeof *v);
-    if (page == GK_MOD_LFO) {
-        if (target == MOD_LPATH1 || target == MOD_LPATH2) { path_view(snd.lpath[target == MOD_LPATH2], v); return; }
-        if (target == MOD_FILTER) {
-            v->label[0] = "CUTOFF"; v->label[1] = "RESONANCE"; v->label[2] = "TYPE"; v->label[3] = "DRIVE";
-            put_hz(v->value[0], snd.fcut); put_pct(v->value[1], snd.fres);
-            strcpy(v->value[2], ftypes[snd.ftype < GKE_FILT_TYPES ? snd.ftype : 0]); put_pct(v->value[3], snd.fdrive);
-            return;
-        }
-        unsigned j = target == MOD_LFO2;
-        const struct gke_lfo *l = j ? &snd.lfo2 : &snd.bass.lfo;
-        v->label[0] = "RATE"; v->label[1] = "DEPTH"; v->label[2] = "SHAPE"; v->label[3] = "RETRIG";
+    static const char *const ftypes[GKE_FILT_TYPES] = {"OFF", "LP24", "LP12", "BP", "HP"};
+    if (page == GK_MOD_LFO && target) {
+        v->label[0] = "CUTOFF"; v->label[1] = "RESONANCE"; v->label[2] = "TYPE"; v->label[3] = "DRIVE";
+        put_hz(v->value[0], snd.fcut); put_pct(v->value[1], snd.fres);
+        strcpy(v->value[2], ftypes[snd.ftype < GKE_FILT_TYPES ? snd.ftype : 0]); put_pct(v->value[3], snd.fdrive);
+    } else if (page == GK_MOD_LFO) {
+        const struct gke_lfo *l = &snd.bass.lfo;
+        v->label[0] = "RATE"; v->label[1] = "DEPTH"; v->label[2] = "SHAPE"; v->label[3] = "DEST";
         put_hundredths(v->value[0], l->rate, "Hz"); put_pct(v->value[1], l->depth);
-        strcpy(v->value[2], shapes[l->shape & 3U]); strcpy(v->value[3], snd.lsync[j] ? "NOTE" : "FREE");
+        strcpy(v->value[2], shapes[l->shape & 3U]); strcpy(v->value[3], dests[l->dest & 3U]);
     } else if (target < GK_LANES) {
         const struct gke_lane *L = &snd.lane[target];
         v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "PITCH"; v->label[3] = "TONE";
@@ -634,14 +610,17 @@ void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *v)
         if (p > 0) { v->value[2][0] = '+'; put_number(v->value[2] + 1, p); } else put_number(v->value[2], p);
         strcat(v->value[2], "st");
         if (L->t >= 0.99f) strcpy(v->value[3], "OPEN"); else put_hz(v->value[3], 150.0f * exp2_ctl(L->t * 7.0f));
-    } else if (target == MOD_EPATH) path_view(snd.epath, v);
-    else env_view(target == MOD_ENV2 ? &snd.env2 : &snd.benv, v);
+    } else {
+        v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "SUSTAIN"; v->label[3] = "RELEASE";
+        put_ms(v->value[0], snd.benv.a); put_ms(v->value[1], snd.benv.d);
+        put_pct(v->value[2], snd.benv.s); put_ms(v->value[3], snd.benv.r);
+    }
 }
 static float mod_lg(float v, float lo, float hi)   /* 0..1 on a log scale */
 {
     float x = v / lo, e = 0, top = hi / lo;
     if (x <= 1.0f) return 0;
-    for (unsigned i = 0; i < 2; ++i) {   /* log2 of x and of top */
+    for (unsigned i = 0; i < 2; ++i) {   /* log2 of x and of top, 1/64 octave steps */
         float y = i ? top : x, n = 0;
         while (y >= 2.0f) { y *= 0.5f; n += 1.0f; }
         n += (y - 1.0f) * (1.4427f - 0.4427f * (y - 1.0f));   /* log2 y on 1..2 */
@@ -650,56 +629,37 @@ static float mod_lg(float v, float lo, float hi)   /* 0..1 on a log scale */
     }
     return 0;
 }
-/* K1-K4 as 0..1 (a PATH's amounts: -1..1 as 0..1, lit from the middle). */
 void gk_mod_dials(unsigned page, unsigned target, float pos[4])
 {
-    const float *path = page == GK_MOD_LFO ? (target == MOD_LPATH1 ? snd.lpath[0] : target == MOD_LPATH2 ? snd.lpath[1] : NULL)
-                                           : target == MOD_EPATH ? snd.epath : NULL;
-    if (path) { for (unsigned k = 0; k < 4; ++k) pos[k] = (path[k] + 1.0f) * 0.5f; return; }
-    if (page == GK_MOD_LFO && target == MOD_FILTER) {
+    if (page == GK_MOD_LFO && target) {
         pos[0] = mod_lg(snd.fcut, 20, 18000); pos[1] = snd.fres;
         pos[2] = (float)snd.ftype / (float)(GKE_FILT_TYPES - 1U); pos[3] = snd.fdrive;
     } else if (page == GK_MOD_LFO) {
-        unsigned j = target == MOD_LFO2;
-        const struct gke_lfo *l = j ? &snd.lfo2 : &snd.bass.lfo;
-        pos[0] = mod_lg(l->rate, 0.05f, 20); pos[1] = l->depth; pos[2] = (float)(l->shape & 3U) / 3.0f; pos[3] = snd.lsync[j] ? 1.0f : 0;
+        const struct gke_lfo *l = &snd.bass.lfo;
+        pos[0] = mod_lg(l->rate, 0.05f, 20); pos[1] = l->depth; pos[2] = (float)(l->shape & 3U) / 3.0f;
+        pos[3] = (float)(l->dest & 3U) / 3.0f;
     } else if (target < GK_LANES) {
         const struct gke_lane *L = &snd.lane[target];
         pos[0] = L->a; pos[1] = (L->d - 0.02f) / 0.98f; pos[2] = (L->p + 12.0f) / 24.0f; pos[3] = L->t;
     } else {
-        const struct gke_benv *e = target == MOD_ENV2 ? &snd.env2 : &snd.benv;
-        pos[0] = mod_lg(e->a, 0.001f, 2); pos[1] = mod_lg(e->d, 0.01f, 3); pos[2] = e->s; pos[3] = mod_lg(e->r, 0.005f, 3);
+        pos[0] = mod_lg(snd.benv.a, 0.001f, 2); pos[1] = mod_lg(snd.benv.d, 0.01f, 3);
+        pos[2] = snd.benv.s; pos[3] = mod_lg(snd.benv.r, 0.005f, 3);
     }
-}
-/* A centred knob (lit from the middle): a lane's PITCH, every PATH amount. */
-unsigned gk_mod_centred(unsigned page, unsigned target)
-{
-    if (page == GK_MOD_LFO) return target == MOD_LPATH1 || target == MOD_LPATH2 ? 15U : 0U;
-    return target == MOD_EPATH ? 15U : target < GK_LANES ? 4U : 0U;
 }
 void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
 {
     if (!d || k > 3) return;
-    float *path = page == GK_MOD_LFO ? (target == MOD_LPATH1 ? snd.lpath[0] : target == MOD_LPATH2 ? snd.lpath[1] : NULL)
-                                     : target == MOD_EPATH ? snd.epath : NULL;
-    if (path) {
-        path[k] = lin_step(path[k], d, 0.01f, -1, 1);
-        /* The web app's single LFO DEST: where LFO 1 goes most. */
-        unsigned best = 0;
-        for (unsigned i = 1; i < 4; ++i) if ((snd.lpath[0][i] < 0 ? -snd.lpath[0][i] : snd.lpath[0][i]) > (snd.lpath[0][best] < 0 ? -snd.lpath[0][best] : snd.lpath[0][best])) best = i;
-        snd.bass.lfo.dest = (uint8_t)best;
-    } else if (page == GK_MOD_LFO && target == MOD_FILTER) {
+    if (page == GK_MOD_LFO && target) {
         if (k == 0) snd.fcut = log_step(snd.fcut, d, 20, 18000);
         else if (k == 1) snd.fres = lin_step(snd.fres, d, 0.01f, 0, 1);
         else if (k == 2) { int x = (int)snd.ftype + d; snd.ftype = (uint8_t)(x < 0 ? 0 : x >= GKE_FILT_TYPES ? GKE_FILT_TYPES - 1 : x); }
         else snd.fdrive = lin_step(snd.fdrive, d, 0.01f, 0, 1);
     } else if (page == GK_MOD_LFO) {
-        unsigned j = target == MOD_LFO2;
-        struct gke_lfo *l = j ? &snd.lfo2 : &snd.bass.lfo;
+        struct gke_lfo *l = &snd.bass.lfo;   /* DEST: CUTOFF, PITCH, VOLUME, PAN */
         if (k == 0) l->rate = log_step(l->rate, d, 0.05f, 20);
         else if (k == 1) l->depth = lin_step(l->depth, d, 0.01f, 0, 1);
         else if (k == 2) { int x = (int)l->shape + d; l->shape = (uint8_t)(x < 0 ? 0 : x > 3 ? 3 : x); }
-        else snd.lsync[j] = d > 0;
+        else { int x = (int)(l->dest & 3U) + d; l->dest = (uint8_t)(x < 0 ? 0 : x > 3 ? 3 : x); }
     } else if (target < GK_LANES) {
         struct gke_lane *L = &snd.lane[target];
         if (k == 0) L->a = lin_step(L->a, d, 0.01f, 0, 1);
@@ -707,7 +667,7 @@ void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
         else if (k == 2) L->p = lin_step((float)(int)(L->p + (L->p < 0 ? -0.5f : 0.5f)), d, 1, -12, 12);
         else L->t = lin_step(L->t, d, 0.01f, 0, 1);
     } else {
-        struct gke_benv *e = target == MOD_ENV2 ? &snd.env2 : &snd.benv;
+        struct gke_benv *e = &snd.benv;
         if (k == 0) e->a = log_step(e->a, d, 0.001f, 2);
         else if (k == 1) e->d = log_step(e->d, d, 0.01f, 3);
         else if (k == 2) e->s = lin_step(e->s, d, 0.01f, 0, 1);
@@ -1191,7 +1151,7 @@ static void sound_unpack(const struct gk_sound2_record *r)
 }
 /* Full settings (gke_fields): staged as int32 before they are applied, so a
  * song image is checked whole first. */
-enum { GK_FIELDS_MAX = 400 };   /* the sound fields and the GLOB, USR, RVB and MOD blocks */
+enum { GK_FIELDS_MAX = 336 };   /* the sound fields and the GLOB, USR, RVB and FLT blocks */
 static int32_t staged[GK_FIELDS_MAX];
 static unsigned staged_count;
 static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NONE / 127 = none) */
@@ -1202,7 +1162,7 @@ static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NON
 static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1, 0, 5, 0, 0, 1, 19};
 /* The block holds GLOB_N values; older ones hold the first 10 (no arpeggiator). */
 enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 21, USR_MAGIC = 0x50525355 /* "USRP" */, RVB_MAGIC = 0x31425652 /* "RVB1" */,
-       MOD_MAGIC = 0x31444f4d /* "MOD1" */, MOD_N = 25 };
+       FLT_MAGIC = 0x31544c46 /* "FLT1" */, FLT_N = 4 };
 static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
                                          &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL,
                                          &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold,
@@ -1396,48 +1356,13 @@ static int pattern_get(struct gk_pattern *p)
     }
     return 0;
 }
-/* The MOD block: LFO 2 (shape, rate, depth), the RETRIGs, the LFO paths, the mod
- * envelope, its path, the filter (type, cutoff, resonance, drive); x 1000 / 10000. */
-static int32_t mod_i(float v, float k) { return (int32_t)(v * k + (v < 0 ? -0.5f : 0.5f)); }
-static void mod_block(int32_t *m)
-{
-    unsigned n = 0;
-    m[n++] = snd.lfo2.shape; m[n++] = mod_i(snd.lfo2.rate, 10000); m[n++] = mod_i(snd.lfo2.depth, 10000);
-    m[n++] = snd.lsync[0]; m[n++] = snd.lsync[1];
-    for (unsigned j = 0; j < 2; ++j) for (unsigned i = 0; i < 4; ++i) m[n++] = mod_i(snd.lpath[j][i], 1000);
-    m[n++] = mod_i(snd.env2.a, 100000); m[n++] = mod_i(snd.env2.d, 100000); m[n++] = mod_i(snd.env2.s, 100000); m[n++] = mod_i(snd.env2.r, 100000);
-    for (unsigned i = 0; i < 4; ++i) m[n++] = mod_i(snd.epath[i], 1000);
-    m[n++] = snd.ftype; m[n++] = mod_i(snd.fcut, 10); m[n++] = mod_i(snd.fres, 10000); m[n++] = mod_i(snd.fdrive, 10000);
-}
-static float mod_f(int32_t v, float k, float lo, float hi) { float x = (float)v / k; return x < lo ? lo : x > hi ? hi : x; }
-/* After a song's fields are staged: its MOD block, or (an older song) the defaults,
- * LFO 1 going where its DEST says. */
-static void mod_from_staged(unsigned from)
-{
-    gke_mod_defaults(&snd);
-    for (unsigned i = from; i + 2U + MOD_N <= staged_count; ++i)
-        if (staged[i] == (int32_t)MOD_MAGIC && staged[i + 1U] == MOD_N) {
-            const int32_t *m = &staged[i + 2U]; unsigned n = 0;
-            snd.lfo2.shape = (uint8_t)(m[n] & 3); ++n;
-            snd.lfo2.rate = mod_f(m[n++], 10000, 0.05f, 20); snd.lfo2.depth = mod_f(m[n++], 10000, 0, 1);
-            snd.lsync[0] = m[n++] != 0; snd.lsync[1] = m[n++] != 0;
-            for (unsigned j = 0; j < 2; ++j) for (unsigned k = 0; k < 4; ++k) snd.lpath[j][k] = mod_f(m[n++], 1000, -1, 1);
-            snd.env2.a = mod_f(m[n++], 100000, 0, 5); snd.env2.d = mod_f(m[n++], 100000, 0, 5);
-            snd.env2.s = mod_f(m[n++], 100000, 0, 1); snd.env2.r = mod_f(m[n++], 100000, 0, 5);
-            for (unsigned k = 0; k < 4; ++k) snd.epath[k] = mod_f(m[n++], 1000, -1, 1);
-            snd.ftype = (uint8_t)(m[n] >= 0 && m[n] < GKE_FILT_TYPES ? m[n] : 0); ++n;
-            snd.fcut = mod_f(m[n++], 10, 20, 18000); snd.fres = mod_f(m[n++], 10000, 0, 1); snd.fdrive = mod_f(m[n++], 10000, 0, 1);
-            break;
-        }
-    sound_publish();
-}
 /* The v3 body from store, snd, song_name and song_slot. */
 static void image3_body(void)
 {
     stage_current();
     for (unsigned i = 0; i < GK_NAME; ++i) io_put((uint8_t)song_name[i]);
     io_put(song_slot); io_put(staged_kit); io_put(staged_bass);
-    unsigned total = staged_count + 2U + GLOB_N + 4U + 5U + 2U + MOD_N;   /* the sound fields, the GLOBAL, USR, RVB and MOD blocks */
+    unsigned total = staged_count + 2U + GLOB_N + 4U + 5U + 2U + FLT_N;   /* the sound fields, the GLOBAL, USR, RVB and FLT blocks */
     io_put((uint8_t)total); io_put((uint8_t)(total >> 8));
     for (unsigned i = 0; i < staged_count; ++i) io_put32((uint32_t)staged[i]);
     io_put32(GLOB_MAGIC); io_put32(GLOB_N);
@@ -1448,10 +1373,9 @@ static void image3_body(void)
     const struct gke_fx *rv = &snd.fx[GKE_FX_REVERB];
     io_put32(RVB_MAGIC); io_put32(3);
     io_put32((uint32_t)(int32_t)(rv->mod * 1000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(rv->diff * 1000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(rv->bass * 1000.0f + 0.5f));
-    /* The bass's LFO 2, mod envelope, paths and filter (older firmware skips the block). */
-    int32_t m[MOD_N]; mod_block(m);
-    io_put32(MOD_MAGIC); io_put32(MOD_N);
-    for (unsigned i = 0; i < MOD_N; ++i) io_put32((uint32_t)m[i]);
+    /* The bass's FILTER: type, cutoff x 10, resonance and drive x 10000 (older firmware skips it). */
+    io_put32(FLT_MAGIC); io_put32(FLT_N); io_put32(snd.ftype);
+    io_put32((uint32_t)(int32_t)(snd.fcut * 10.0f + 0.5f)); io_put32((uint32_t)(int32_t)(snd.fres * 10000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(snd.fdrive * 10000.0f + 0.5f));
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_put(&store[sc][sl]);
     io_flush();
@@ -2254,10 +2178,24 @@ static void reverb_from_staged(unsigned from)
         }
 }
 /* After a song's fields are staged: its USR block, if any (else none in use). */
+/* After a song's fields are staged: its FLT block, or (an older song) the FILTER off. */
+static float flt_f(int32_t v, float k, float lo, float hi) { float x = (float)v / k; return x < lo ? lo : x > hi ? hi : x; }
+static void filter_from_staged(unsigned from)
+{
+    gke_filter_defaults(&snd);
+    for (unsigned i = from; i + 2U + FLT_N <= staged_count; ++i)
+        if (staged[i] == (int32_t)FLT_MAGIC && staged[i + 1U] == FLT_N) {
+            const int32_t *m = &staged[i + 2U];
+            snd.ftype = (uint8_t)(m[0] >= 0 && m[0] < GKE_FILT_TYPES ? m[0] : 0);
+            snd.fcut = flt_f(m[1], 10, 20, 18000); snd.fres = flt_f(m[2], 10000, 0, 1); snd.fdrive = flt_f(m[3], 10000, 0, 1);
+            break;
+        }
+    sound_publish();
+}
 static void user_from_staged(unsigned from)
 {
     reverb_from_staged(from);
-    mod_from_staged(from);
+    filter_from_staged(from);
     user_on[0] = user_on[1] = 0;
     for (unsigned i = from; i + 4U <= staged_count; ++i)
         if (staged[i] == (int32_t)USR_MAGIC && staged[i + 1U] == 2) {

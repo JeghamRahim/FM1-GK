@@ -57,18 +57,12 @@ struct gke_sound {
     struct gke_benv benv;
     float gate, bsend[4];
     struct gke_fx fx[GKE_FX];
-    /* GK only (the bass): a 2nd LFO, a modulation envelope, and where each goes:
-     * lpath[LFO 1 / LFO 2][GKE_LFO_*], epath[GKE_LFO_*], -1..1; lsync: restart on a note. */
-    struct gke_lfo lfo2;
-    struct gke_benv env2;
-    float lpath[2][4], epath[4];
-    uint8_t lsync[2];
-    /* The bass's analogue filter (a 4-pole transistor ladder): type 0 off, LP24, LP12, BP, HP;
-     * cutoff Hz, resonance 0..1 (self-oscillates near 1), drive 0..1. */
+    /* GK only: the bass's analogue filter (a 4-pole transistor ladder): type 0 off, LP24,
+     * LP12, BP, HP; cutoff Hz, resonance 0..1 (sings near 1), drive 0..1. */
     uint8_t ftype; float fcut, fres, fdrive;
 };
 enum { GKE_FILT_OFF, GKE_FILT_LP24, GKE_FILT_LP12, GKE_FILT_BP, GKE_FILT_HP, GKE_FILT_TYPES };
-void gke_mod_defaults(struct gke_sound *s);
+void gke_filter_defaults(struct gke_sound *s);
 
 struct gke_bass_preset { const char *name; struct gke_synth p; struct gke_benv env; };
 struct gke_fx_preset { const char *name; float p[3]; uint8_t ir; float pd, tone; };
