@@ -6,8 +6,10 @@
 # checks use the Mac's path separator.
 #
 #   pwsh -NoProfile -File tools/Build-Mac.ps1 -Toolchain ~/.cache/gk-tools/jl253/pi32
+#   -Package -SourceUrl https://...: also the workbench page with this firmware inside
+#   (build/official-web/FM1-Official-Open-Source.html; its Device Update flashes it).
 [CmdletBinding()]
-param([string]$Toolchain = $env:FM1_PI32_TOOLCHAIN, [string]$Wine = $env:FM1_WINE)
+param([string]$Toolchain = $env:FM1_PI32_TOOLCHAIN, [string]$Wine = $env:FM1_WINE, [switch]$Package, [string]$SourceUrl = $env:FM1_SOURCE_URL)
 $ErrorActionPreference = 'Stop'
 if (!$Toolchain) { throw 'Pass -Toolchain (the JieLi 2.5.3 pi32 folder) or set FM1_PI32_TOOLCHAIN.' }
 if (!$Wine) { foreach ($w in @('wine', 'wine64')) { $c = Get-Command $w -ErrorAction SilentlyContinue; if ($c) { $Wine = $c.Source; break } } }
@@ -31,5 +33,5 @@ foreach ($e in $edits.GetEnumerator()) {
 $global:GkWine = $Wine
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('gk-build-mac-' + [Guid]::NewGuid().ToString('N') + '.ps1')
 [IO.File]::WriteAllText($tmp, $text)
-try { & $tmp -FirmwareOnly -Toolchain $Toolchain }
+try { if ($Package) { & $tmp -Package -Toolchain $Toolchain -SourceUrl $SourceUrl } else { & $tmp -FirmwareOnly -Toolchain $Toolchain } }
 finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
