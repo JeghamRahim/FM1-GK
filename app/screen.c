@@ -2640,7 +2640,7 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_mod_page) {
         /* ENV / LFO page: target, four knobs (as the FX pages). */
-        unsigned pg = gk_mod_page, tg = pg == GK_MOD_LFO ? 1U : gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_target[pg] : 0U;   /* LFO: the bass only */
+        unsigned pg = gk_mod_page, tg = gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_target[pg] : 0U;
         struct gk_fx_view view; gk_mod_view(pg, tg, &view);
         const char *name = gk_mod_target_name(pg, tg);
         uint32_t sig = signature(0x3c1U + pg * 977U + tg * 31U + (uint32_t)(uintptr_t)name * 7U, view.value, sizeof view.value);
@@ -2648,16 +2648,18 @@ static __attribute__((noinline)) void gk_draw(void)
         cache->hint_cache = sig;
         /* Full screen, InfeKt style: the title band, the target, the knobs in a box. */
         char title[32] = "";
-        strcat(title, pg == GK_MOD_ENV ? "ENV " : "LFO ");
+        if (pg == GK_MOD_ENV) strcat(title, "ENV ");   /* LFO: its name is the title (LFO 1 PATH, FILTER) */
         if (pg == GK_MOD_ENV && tg < GK_LANES) { char l[3] = {(char)('1' + tg), ' ', 0}; strcat(title, l); }
         strncat(title, name, 14);
         unsigned d = gk_dy; gk_dy = 0;
         paint_fill(0, 40, 240, 200, BACK);
         gk_list_band(title, "");
-        text(8, 50, pg == GK_MOD_ENV ? (tg < GK_LANES ? "DRUM LANE" : "BASS ENVELOPE") : (tg ? "BASS TRACK" : "DRUM TRACK"), 2, ACCENT, BACK);
-        text(8, 72, pg == GK_MOD_ENV ? "ALGO: DRUMS/BASS  PRESETS: LANE" : "THE LFO MOVES THE BASS ONLY", 1, GKL_GREY, BACK);
+        static const char *const lsub[5] = {"BASS LFO", "WHAT LFO 1 MOVES", "BASS LFO", "WHAT LFO 2 MOVES", "ANALOGUE LADDER"};
+        static const char *const esub[3] = {"BASS AMP ENV", "MOD ENVELOPE", "WHAT ENV 2 MOVES"};
+        text(8, 50, pg == GK_MOD_ENV ? (tg < GK_LANES ? "DRUM LANE" : esub[tg - GK_LANES]) : lsub[tg < 5U ? tg : 0U], 2, ACCENT, BACK);
+        text(8, 72, pg == GK_MOD_LFO ? "SELECT / PRESETS: PAGE" : tg < GK_LANES ? "ALGO: DRUMS/BASS  PRESETS: LANE" : "ALGO: DRUMS/BASS  PRESETS: PAGE", 1, GKL_GREY, BACK);
         float pos[4]; gk_mod_dials(pg, tg, pos);
-        gk_ik_knobs(&view, pos, 92, pg == GK_MOD_ENV && tg < GK_LANES ? 4U : 0U, 0);   /* PITCH from the middle */
+        gk_ik_knobs(&view, pos, 92, gk_mod_centred(pg, tg), 0);   /* PITCH and the PATH amounts from the middle */
         text(8, 229, pg == GK_MOD_ENV ? "ENV: PADS   HOME: PADS" : "LFO: PADS   HOME: PADS", 1, GKL_GREY, BACK);
         gk_dy = d;
         return;
@@ -3874,16 +3876,18 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
             goto controls_done;
         }
         if (gk_mod_page) {
-            /* ENV / LFO page: SELECT chooses the lane or track, K1-K4 its settings. */
+            /* ENV / LFO page: SELECT chooses the lane or page, K1-K4 its settings. */
             unsigned n = gk_mod_targets(gk_mod_page), *t = &gk_mod_target[gk_mod_page];
             if (e[0]) { int v = (int)*t + e[0]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
-            if (gk_mod_page == GK_MOD_LFO) *t = 1;   /* the LFO moves the bass only */
+            if (gk_mod_page == GK_MOD_LFO && e[6]) { int v = (int)*t + e[6]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }   /* PRESETS: the page too */
             if (gk_mod_page == GK_MOD_ENV) {
-                /* ENV: ALGORITHM right the bass, left back to the drum lane; PRESETS the lanes 1-8. */
+                /* ENV: ALGORITHM right the bass, left back to the drum lane; PRESETS the lanes 1-8,
+                 * or on the bass its pages (the amp envelope, the mod envelope, its PATH). */
                 static unsigned lane;
                 if (*t < GK_LANES) lane = *t;
-                if (e[1]) *t = e[1] > 0 ? GK_LANES : lane;
-                if (e[6]) { int v = (int)lane + e[6]; *t = lane = (unsigned)(v < 0 ? 0 : v >= GK_LANES ? GK_LANES - 1 : v); }
+                if (e[1]) *t = e[1] > 0 ? (*t >= GK_LANES ? *t : GK_LANES) : lane;
+                if (e[6] && *t >= GK_LANES) { int v = (int)*t + e[6]; *t = (unsigned)(v < GK_LANES ? GK_LANES : v >= (int)n ? (int)n - 1 : v); }
+                else if (e[6]) { int v = (int)lane + e[6]; *t = lane = (unsigned)(v < 0 ? 0 : v >= GK_LANES ? GK_LANES - 1 : v); }
             }
             if (*t >= n) *t = 0;
             for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_mod_knob(gk_mod_page, *t, k, e[2 + k]);

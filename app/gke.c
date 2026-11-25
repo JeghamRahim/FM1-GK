@@ -276,6 +276,7 @@ void gke_defaults(struct gke_sound *s)
     s->bass.level = 0.8f; s->bass.pan = 0; eq_defaults(s->bass.eq);
     s->bass.comp = (struct gke_comp){1, -16, 4, 0.0008f, 0.15f};
     s->bass.lfo = (struct gke_lfo){0, GKE_LFO_CUTOFF, 3, 0};
+    gke_mod_defaults(s);
     s->bsend[0] = 0.06f; s->bsend[1] = 0.08f; s->bsend[2] = 0.15f; s->bsend[3] = 0;
     /* fx:[{on,p:[.45,.4,.75]},{on,p:[5,.3,.6]},{on,p:[.5,.4,.8]},{on,p:[.5,.6,.5]}], reverb hall pd .015, delay tone 4500 */
     /* Returns (p[2]) start at -12 dB, as a mixer's return faders (the web app's: .75 .6 .8 .5). */
@@ -785,7 +786,19 @@ static struct {
     struct ks ks[2]; uint8_t ks_cur;
 } bv;
 static int16_t ks_tmp[KS_MAX];   /* the pluck before the comb, x 16384 */
+/* The bass's LFO 2, mod envelope and paths (older songs: LFO 1 goes where its DEST says). */
+void gke_mod_defaults(struct gke_sound *s)
+{
+    s->lfo2 = (struct gke_lfo){0, GKE_LFO_CUTOFF, 2, 0};
+    s->env2 = (struct gke_benv){0.005f, 0.3f, 0, 0.2f};
+    for (unsigned i = 0; i < 4; ++i) { s->lpath[0][i] = i == (s->bass.lfo.dest & 3U) ? 1.0f : 0; s->lpath[1][i] = i == 0 ? 1.0f : 0; s->epath[i] = 0; }
+    s->lsync[0] = s->lsync[1] = 0;
+    s->ftype = GKE_FILT_OFF; s->fcut = 1200; s->fres = 0.3f; s->fdrive = 0.2f;
+}
 static float lfo_val[2];               /* drums, bass: current LFO output -1..1 */
+static float lfo_w2, env2_v, bass_cmod;   /* bass_cmod: the cutoff modulation, octaves */
+          /* the bass's LFO 2 (-1..1) and mod envelope (0..1) */
+static uint8_t env2_stage, lfo_sync_req;   /* 0 idle, 1 attack, 2 decay / sustain, 3 release */
 GI float vel_of(unsigned v) { return (float)v / 127.0f; }
 static AC void ks_start(struct ks *k, float midi, float vel)
 {
@@ -832,6 +845,7 @@ GI float ks_tick(struct ks *k)
 static AC void bass_on(unsigned note, float vel, unsigned legato)
 {
     hit_bits |= 1U << GK_LANES;
+    if (!legato) { env2_stage = 1; lfo_sync_req = 1; }   /* the mod envelope starts; LFOs on NOTE restart */
     const struct gke_synth *sy = &live.synth;
     const struct gke_benv *e = &live.benv;
     float f = mtof((float)note);
@@ -871,6 +885,7 @@ static AC void bass_on(unsigned note, float vel, unsigned legato)
 static AC void bass_off(void)
 {
     out_bass_off();
+    if (env2_stage) env2_stage = 3;
     float rt = maxf(live.benv.r, 0.005f) / 3.0f;
     if (live.synth.type == GKE_GTR) { struct ks *k = &bv.ks[bv.ks_cur]; if (k->on) ramp_to(&k->amp, 0, maxf(live.benv.r, 0.01f) / 3.0f); return; }
     ramp_to(&bv.vca, 0, rt);
@@ -878,20 +893,23 @@ static AC void bass_off(void)
 static AC void bass_render(unsigned at, unsigned n)
 {
     const struct gke_synth *sy = &live.synth;
-    const struct gke_lfo *lfo = &live.bass.lfo;
-    float lcut = lfo->dest == GKE_LFO_CUTOFF ? lfo->depth * 4.0f : 0, lpit = lfo->dest == GKE_LFO_PITCH ? lfo->depth : 0;
+    /* LFO 1, LFO 2 and the mod envelope, each by its path: cutoff +-4 octaves, pitch +-1 octave. */
+    float m1 = live.bass.lfo.depth * lfo_val[1], m2 = live.lfo2.depth * lfo_w2;
+    float cm = 4.0f * (m1 * live.lpath[0][GKE_LFO_CUTOFF] + m2 * live.lpath[1][GKE_LFO_CUTOFF] + env2_v * live.epath[GKE_LFO_CUTOFF]);
+    bass_cmod = cm;
+    float pmod = m1 * live.lpath[0][GKE_LFO_PITCH] + m2 * live.lpath[1][GKE_LFO_PITCH] + env2_v * live.epath[GKE_LFO_PITCH];
     float *out = bass_buf + at;
     if (sy->type == GKE_GTR) {
         for (unsigned k = 0; k < n; ++k) {
             float x = 0;
             for (unsigned j = 0; j < 2; ++j) if (bv.ks[j].on) x += ks_tick(&bv.ks[j]);
-            if ((bv.coef_n++ & 15U) == 0) bq_set(&bv.tone, BQ_LP, sy->tone * exp2f_(lcut * lfo_val[1]), 1, 0, FS);
+            if ((bv.coef_n++ & 15U) == 0) bq_set(&bv.tone, BQ_LP, sy->tone * exp2f_(cm), 1, 0, FS);
             out[k] += bq_run(&bv.tone, x);
         }
         return;
     }
     if (bv.vca.v < 0.00001f && bv.vca.tgt == 0 && !bv.vca.n) return;
-    float pm = exp2f_(lpit * lfo_val[1]);
+    float pm = exp2f_(pmod);
     if (sy->type == GKE_MOOG) {
         float a = 1.0f + sy->drive * 0.5f * 30.0f, an = 1.0f / tanhf_(a);
         float r1 = exp2f_((float)sy->o1oct), r2 = exp2f_((float)sy->o2oct + (float)sy->o2semi / 12.0f + sy->det / 1200.0f);
@@ -911,7 +929,7 @@ static AC void bass_render(unsigned at, unsigned n)
             x = shaper(x, a, an);
             float c = ramp_tick(&bv.cut);
             if ((bv.coef_n++ & 15U) == 0) {
-                float fc = c * exp2f_(lcut * lfo_val[1]);
+                float fc = c * exp2f_(cm);
                 bq_set(&bv.f1, BQ_LP, fc, sy->res * 22.0f, 0, FS); bq_set(&bv.f2, BQ_LP, fc, sy->res * 4.0f, 0, FS);
             }
             x = bq_run(&bv.f2, bq_run(&bv.f1, x));
@@ -926,7 +944,7 @@ static AC void bass_render(unsigned at, unsigned n)
             bv.ph[0] += dt; if (bv.ph[0] >= 1) bv.ph[0] -= 1;
             float c = ramp_tick(&bv.cut);
             if ((bv.coef_n++ & 15U) == 0) {
-                float fc = c * exp2f_(lcut * lfo_val[1]);
+                float fc = c * exp2f_(cm);
                 bq_set(&bv.f1, BQ_LP, fc, sy->res * 25.0f, 0, FS); bq_set(&bv.f2, BQ_LP, fc * 1.2f, 0.7f + sy->res * 2.0f, 0, FS);
                 bq_set(&bv.hp, BQ_HP, 35, 1, 0, FS);
             }
@@ -943,7 +961,7 @@ static AC void bass_render(unsigned at, unsigned n)
             float x = sinf_(TAU * bv.ph[0]) * 0.55f + sinf_(TAU * bv.ph[1]) * g2;
             bv.ph[0] += (f + mod) / FS; bv.ph[1] += (f * det + mod) / FS;
             for (unsigned o = 0; o < 2; ++o) { while (bv.ph[o] >= 1) bv.ph[o] -= 1; while (bv.ph[o] < 0) bv.ph[o] += 1; }
-            if ((bv.coef_n++ & 15U) == 0) bq_set(&bv.tone, BQ_LP, sy->tone * exp2f_(lcut * lfo_val[1]), 0.5f, 0, FS);
+            if ((bv.coef_n++ & 15U) == 0) bq_set(&bv.tone, BQ_LP, sy->tone * exp2f_(cm), 0.5f, 0, FS);
             x = shaper(bq_run(&bv.tone, x), a, an);
             out[k] += x * ramp_tick(&bv.vca);
         }
@@ -957,8 +975,24 @@ struct strip {
     struct bq eq[2][6]; uint8_t on[6];
     struct comp c;
     struct bq filt[2];
-    float lfo_ph, lvl, mute, gr;
+    float lfo_ph, lfo_ph2, lvl, mute, gr;
+    float ly[4], lg;   /* the bass's ladder filter: its 4 poles and coefficient */
 };
+/* The analogue filter: a 4-pole transistor ladder (Moog style). The input and the
+ * resonance feedback go through tanh, so driving it saturates and a high resonance
+ * compresses and rounds off instead of clipping; at resonance near 1 it sings. */
+static AC float ladder(struct strip *s, float x, unsigned type, float k, float drv, float out_g)
+{
+    float u = tanhf_(drv * x - k * s->ly[3]), g = s->lg;
+    s->ly[0] += g * (u - s->ly[0]);
+    s->ly[1] += g * (s->ly[0] - s->ly[1]);
+    s->ly[2] += g * (s->ly[1] - s->ly[2]);
+    s->ly[3] += g * (s->ly[2] - s->ly[3]);
+    float y = type == GKE_FILT_LP24 ? s->ly[3] : type == GKE_FILT_LP12 ? s->ly[1]
+            : type == GKE_FILT_BP ? 2.0f * (s->ly[1] - s->ly[3])
+            : u - 4.0f * s->ly[0] + 6.0f * s->ly[1] - 4.0f * s->ly[2] + s->ly[3];
+    return y * out_g;
+}
 static struct strip st_drums, st_bass;
 /* Track meters: each block's peak, falling about 20 dB a second (audio side). */
 static volatile float meter_pk[2];
@@ -1022,13 +1056,41 @@ static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, f
 {
     const struct gke_lfo *l = &t->lfo;
     float lvl_k = tc_coef(0.02f), mute_k = tc_coef(0.01f), mute_t = muted ? 0.0f : 1.0f;
-    float dep = drums ? 0.0f : l->depth;   /* the LFO moves the bass only: the drums stay still */
-    float vol = l->dest == GKE_LFO_VOLUME ? dep * 0.5f : 0, pan_d = l->dest == GKE_LFO_PAN ? dep : 0;
-    unsigned cut = drums && l->dest == GKE_LFO_CUTOFF && dep > 0;
+    /* The bass only (the drums' LFO moves nothing): volume and pan from LFO 1, LFO 2 and
+     * the mod envelope, by their paths. */
+    float cv[2] = {0, 0}, cp[2] = {0, 0}, ev = 0, ep = 0, base = 1;
+    unsigned ftype = drums ? 0U : live.ftype;
+    float fk = 4.1f * clampf(live.fres, 0, 1), fdrv = 0.5f + 4.0f * live.fdrive, fout = (1.0f + 0.5f * fk) / fdrv;
+    if (!ftype) s->ly[0] = s->ly[1] = s->ly[2] = s->ly[3] = 0;
+    if (!drums) {
+        if (lfo_sync_req) { lfo_sync_req = 0; if (live.lsync[0]) s->lfo_ph = 0; if (live.lsync[1]) s->lfo_ph2 = 0; }
+        for (unsigned j = 0; j < 2; ++j) {
+            float d = j ? live.lfo2.depth : l->depth;
+            cv[j] = d * live.lpath[j][GKE_LFO_VOLUME]; cp[j] = d * live.lpath[j][GKE_LFO_PAN];
+        }
+        /* The mod envelope, once a block: attack, decay to sustain, release. */
+        const struct gke_benv *e2 = &live.env2;
+        float bt = (float)FM1_BLOCK_FRAMES / FS;
+        if (env2_stage == 1) { env2_v += bt / maxf(e2->a, 0.001f); if (env2_v >= 1) { env2_v = 1; env2_stage = 2; } }
+        else if (env2_stage == 2) env2_v += (e2->s - env2_v) * minf(1.0f, bt * 3.0f / maxf(e2->d, 0.01f));
+        else if (env2_stage == 3) { env2_v -= env2_v * minf(1.0f, bt * 3.0f / maxf(e2->r, 0.005f)); if (env2_v < 0.0001f) { env2_v = 0; env2_stage = 0; } }
+        float a = live.epath[GKE_LFO_VOLUME];
+        ev = a > 0 ? 1.0f + a * (env2_v - 1.0f) : 1.0f + a * env2_v;   /* + the envelope shapes the level, - it ducks it */
+        ep = live.epath[GKE_LFO_PAN] * env2_v;
+        base = 1.0f - 0.5f * (absf(cv[0]) + absf(cv[1]));
+    }
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         s->lfo_ph += l->rate / FS; if (s->lfo_ph >= 1) s->lfo_ph -= 1;
-        float w = lfo_wave(l->shape, s->lfo_ph);
-        if (k == 0) *lfo_out = w;
+        float w = lfo_wave(l->shape, s->lfo_ph), w2 = 0;
+        if (!drums) { s->lfo_ph2 += live.lfo2.rate / FS; if (s->lfo_ph2 >= 1) s->lfo_ph2 -= 1; w2 = lfo_wave(live.lfo2.shape, s->lfo_ph2); }
+        if (k == 0) { *lfo_out = w; if (!drums) lfo_w2 = w2; }
+        if (ftype) {
+            if ((k & 15U) == 0) {
+                float fc = clampf(live.fcut * exp2f_(bass_cmod), 20.0f, FS * 0.42f);
+                s->lg = 1.0f - expf_(-6.2831853f * fc / FS);
+            }
+            L[k] = ladder(s, L[k], ftype, fk, fdrv, fout);
+        }
         float x = L[k], y = R ? R[k] : 0;
         for (unsigned b = 0; b < 6; ++b)
             if (s->on[b]) { x = bq_run(&s->eq[0][b], x); if (R) y = bq_run(&s->eq[1][b], y); }
@@ -1036,17 +1098,10 @@ static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, f
             float g = comp_gain(&s->c, maxf(absf(x), absf(y))), a = comp_fet_a(&s->c);
             x = comp_fet(a, x * g); y = comp_fet(a, y * g);
         }
-        if (cut) {
-            if ((k & 15U) == 0) {
-                float fc = 20000.0f * exp2f_(l->depth * 4.0f * w);
-                bq_set(&s->filt[0], BQ_LP, fc, 1, 0, FS); s->filt[1] = (struct bq){s->filt[0].b0, s->filt[0].b1, s->filt[0].b2, s->filt[0].a1, s->filt[0].a2, s->filt[1].z1, s->filt[1].z2};
-            }
-            x = bq_run(&s->filt[0], x); if (R) y = bq_run(&s->filt[1], y);
-        }
-        float g = 1.0f - vol + w * vol;
+        float g = drums ? 1.0f : maxf(0, (base + 0.5f * (cv[0] * w + cv[1] * w2)) * ev);
         s->lvl += (t->level - s->lvl) * lvl_k; s->mute += (mute_t - s->mute) * mute_k;
         g *= s->lvl * s->mute;
-        float pan = t->pan + w * pan_d;
+        float pan = drums ? t->pan : clampf(t->pan + cp[0] * w + cp[1] * w2 + ep, -1, 1);
         if (R) { x *= g; y *= g; pan_stereo(pan, &x, &y); outL[k] += x; outR[k] += y; }
         else { float pl, pr; pan_mono(pan, &pl, &pr); x *= g; outL[k] += x * pl; outR[k] += x * pr; }
     }
