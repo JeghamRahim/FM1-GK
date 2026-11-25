@@ -1798,15 +1798,35 @@ static void gk_frame(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t c)
     paint_fill(x, y, w, 1, c); paint_fill(x, y + h - 1, w, 1, c);
     paint_fill(x, y, 1, h, c); paint_fill(x + w - 1, y, 1, h, c);
 }
+/* Each effect its main colour on the FX pages: the title band, its letters, the line
+ * under it and the box edges (band, title, edge). Elsewhere: the InfeKt red. */
+static const uint16_t gk_fx_theme[6][3] = {
+    {0x390a, 0xdddf, 0xab3f}   /* REVERB */,
+    {0x0209, 0x8f3e, 0x061d}   /* DELAY */,
+    {0x1224, 0xaf77, 0x46ad}   /* CHORUS */,
+    {0x48e2, 0xf594, 0xeaa6}   /* DIST */,
+    {0x4a01, 0xff33, 0xf605}   /* EQ */,
+    {0x48e7, 0xfd9b, 0xf2b5}   /* COMP */
+};
+static const uint16_t *gk_theme(void)
+{
+    static const uint16_t red[3] = {GKL_BAND, GKL_TITLE, GKL_HOT};
+    if (!gk_fx_page) return red;
+    unsigned e = gk_fx_order[gk_fx_page - 1U], f = e & 15U;
+    unsigned g = e & GK_FX_SENDS ? e & 3U : f == GK_FX_REVERB ? 0U : f == GK_FX_DELAY ? 1U : f == GK_FX_CHORUS ? 2U
+               : f == GK_FX_DRIVE ? 3U : f == GK_FX_COMP ? 5U : 4U;
+    return gk_fx_theme[g];
+}
 static void gk_list_band(const char *title, const char *right)
 {
     if (paint_rendering && paint_top >= 40) return;
-    paint_fill(0, 0, 240, 38, GKL_BAND);
-    paint_fill(0, 38, 240, 2, GKL_HOT);
+    const uint16_t *th = gk_theme();
+    paint_fill(0, 0, 240, 38, th[0]);
+    paint_fill(0, 38, 240, 2, th[2]);
     /* Large, as InfeKt's titles; a long title one size down. */
     unsigned n = (unsigned)(strlen(title) + strlen(right)), sz = n <= 12 ? 3U : n <= 18 ? 2U : 1U, y = sz == 3 ? 8U : sz == 2 ? 12U : 16U;
-    text(8, y, title, sz, GKL_TITLE, GKL_BAND);
-    if (right[0]) text(234 - 6 * sz * (unsigned)strlen(right), y, right, sz, GKL_TITLE, GKL_BAND);
+    text(8, y, title, sz, th[1], th[0]);
+    if (right[0]) text(234 - 6 * sz * (unsigned)strlen(right), y, right, sz, th[1], th[0]);
 }
 static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred);
 /* FX pages, InfeKt style: K1-K4 as knobs in an orange-outlined panel, each with its
@@ -1819,7 +1839,7 @@ static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view,
     unsigned sm = gk_ik_small, ay = sm ? 22U : 26U, ly = sm ? 42U : 49U, vy = sm ? 52U : 60U, vh = sm ? 15U : 21U;
     if (gk_ik_grey) dim = 15U;
     gk_needle = gk_ik_grey ? DIM : TEXT;
-    gk_frame(4, top, 232, sm ? 72U : 92U, gk_ik_grey ? DIM : GKL_HOT);
+    gk_frame(4, top, 232, sm ? 72U : 92U, gk_ik_grey ? DIM : gk_theme()[2]);   /* the effect's colour */
     for (unsigned k = 0; k < 4; ++k) {
         if (!view->label[k] || f[k] < 0) continue;
         unsigned cx = 34 + k * 57U, v = (unsigned)strlen(view->value[k]);
