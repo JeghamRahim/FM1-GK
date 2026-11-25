@@ -1811,20 +1811,26 @@ static void gk_list_band(const char *title, const char *right)
 static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred);
 /* FX pages, InfeKt style: K1-K4 as knobs in an orange-outlined panel, each with its
  * arc and name in its own colour and its value large in white (f < 0: unused). */
+static uint16_t gk_needle = TEXT;
+static unsigned gk_ik_small, gk_ik_grey;   /* the compact box (72 high, two fit), all in grey (the next page) */
 static __attribute__((noinline)) void gk_ik_knobs(const struct gk_fx_view *view, const float f[4], unsigned top, unsigned centred, unsigned dim)
 {
     unsigned dy = gk_dy; gk_dy = 0;
-    gk_frame(4, top, 232, 92, GKL_HOT);
+    unsigned sm = gk_ik_small, ay = sm ? 22U : 26U, ly = sm ? 42U : 49U, vy = sm ? 52U : 60U, vh = sm ? 15U : 21U;
+    if (gk_ik_grey) dim = 15U;
+    gk_needle = gk_ik_grey ? DIM : TEXT;
+    gk_frame(4, top, 232, sm ? 72U : 92U, gk_ik_grey ? DIM : GKL_HOT);
     for (unsigned k = 0; k < 4; ++k) {
         if (!view->label[k] || f[k] < 0) continue;
         unsigned cx = 34 + k * 57U, v = (unsigned)strlen(view->value[k]);
-        gk_dial_arc(cx, top + 26, f[k], dim >> k & 1U ? DIM : colors[k], centred >> k & 1U);   /* each knob its colour */
+        gk_dial_arc(cx, top + ay, f[k], dim >> k & 1U ? DIM : colors[k], centred >> k & 1U);   /* each knob its colour */
         char l[10] = ""; strncat(l, view->label[k], 9);
-        text(cx - 3U * (unsigned)strlen(l), top + 49, l, 1, dim >> k & 1U ? DIM : colors[k], BACK);
-        unsigned sz = v <= 2U ? 3U : v <= 4U ? 2U : v <= 5U ? TEXT_MID : 1U;   /* a gap between neighbours */
+        text(cx - 3U * (unsigned)strlen(l), top + ly, l, 1, dim >> k & 1U ? DIM : colors[k], BACK);
+        unsigned sz = v <= 2U && !sm ? 3U : v <= 4U ? 2U : v <= 5U ? TEXT_MID : 1U;   /* a gap between neighbours */
         unsigned w = sz == TEXT_MID ? 9U : 6U * sz, h = sz == TEXT_MID ? 11U : 7U * sz;
-        text(cx - v * w / 2U, top + 60 + (21U - h) / 2U, view->value[k], sz, TEXT, BACK);
+        text(cx - v * w / 2U, top + vy + (vh - h) / 2U, view->value[k], sz, gk_ik_grey ? DIM : TEXT, BACK);
     }
+    gk_needle = TEXT;
     gk_dy = dy;
 }
 static __attribute__((noinline)) void gk_usave_draw(unsigned kits)
@@ -1908,6 +1914,24 @@ static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, un
 }
 static float gk_sin(float x);
 static float gk_cos(float x);
+/* A SENDS page's part (0..2): lanes 1-4, lanes 5-8, bass + return. */
+static unsigned gk_fx_part(unsigned pg)
+{
+    return (gk_fx_order[pg - 1U] >> 2) & 3U;
+}
+/* K1-K4 of a SENDS page: the sends of 4 lanes (0..100), or the bass send and the FX return. */
+static void gk_sends_view(unsigned fx, unsigned part, struct gk_fx_view *view, float pos[4])
+{
+    memset(view, 0, sizeof *view);
+    for (unsigned k = 0; k < 4; ++k) {
+        unsigned r = part < 2 ? part * 4U + k : k == 0 ? GK_LANES : GK_NONE, is_ret = part == 2 && k == 3;
+        int v = r != GK_NONE ? gk_send_value(fx, r) : is_ret ? gk_return_value(fx) : 0;
+        pos[k] = r == GK_NONE && !is_ret ? -1.0f : (float)(v < 0 ? 0 : v > 100 ? 100 : v) / 100.0f;
+        if (pos[k] < 0) continue;
+        view->label[k] = is_ret ? "RETURN" : gk_mod_target_name(GK_MOD_ENV, r);
+        if (is_ret) gk_return_text(fx, view->value[k]); else gk_int(view->value[k], v);
+    }
+}
 /* An FX page's title ("DELAY SND 2", "DRUM EQ LOW", "BASS COMP", "REVERB 2"). */
 static void gk_fx_page_name(unsigned pg, char *t)
 {
@@ -1916,7 +1940,7 @@ static void gk_fx_page_name(unsigned pg, char *t)
     unsigned e = gk_fx_order[pg - 1U], f = e & 15U;
     *t = 0;
     if (e & GK_FX_SENDS) {
-        unsigned part = 0; while (pg - part > 1U && gk_fx_order[pg - part - 2U] == e) ++part;
+        unsigned part = gk_fx_part(pg);
         strcat(t, snd[e & 3U]); strcat(t, " SND ");
         size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
         return;
@@ -1925,26 +1949,30 @@ static void gk_fx_page_name(unsigned pg, char *t)
     strcat(t, names[f]);
     if (e & GK_FX_MORE) strcat(t, " 2");
 }
-/* Under a knob box with no picture above it: the next page's box, greyed and cut by
- * the bottom of the screen, its name on its top edge, so the pages look stacked and
- * SELECT slides through them. The last page has none. */
-static __attribute__((noinline)) void gk_ik_peek(unsigned top)
+/* The pages with no picture (DELAY, CHORUS, DIST, the SENDS) show two compact boxes:
+ * the page's knobs, and under them the next page's box in grey (its knobs and values
+ * when it is such a page too, else empty rings), its name on the top edge. SELECT
+ * moves that box up and lights it, and the one after it comes in grey below. */
+static __attribute__((noinline)) void gk_ik_next(unsigned top)
 {
     unsigned dy = gk_dy; gk_dy = 0;
     paint_fill(0, top - 4U, 240, 244U - top, BACK);
     if (gk_fx_page < GK_FX_SEQ) {
-        paint_fill(4, top, 232, 1, DIM);
-        paint_fill(4, top, 1, 240U - top, DIM); paint_fill(235, top, 1, 240U - top, DIM);
-        for (unsigned k = 0; k < 4; ++k)
-            for (int a = 0; a <= 54; ++a) {   /* empty rings, as K1-K4 there */
-                float r = (-135.0f + 5.0f * (float)a) * 0.0174533f, sx = gk_sin(r), c = gk_cos(r);
-                paint_fill((unsigned)(34.0f + 57.0f * (float)k + sx * 16.0f), (unsigned)((float)(top + 26U) - c * 16.0f), 2, 2, 0x4208);
-            }
-        char t[24]; gk_fx_page_name(gk_fx_page + 1U, t);
+        unsigned pg = gk_fx_page + 1U, e = gk_fx_order[pg - 1U], f = e & 15U;
+        struct gk_fx_view v; memset(&v, 0, sizeof v);
+        float pos[4] = {0, 0, 0, 0};
+        if (e & GK_FX_SENDS) gk_sends_view(e & 3U, gk_fx_part(pg), &v, pos);
+        else if (!(e & (GK_FX_MORE | GK_FX_BASS)) && f != GK_FX_REVERB && f < GK_FX_EQ) { gk_fx_view(f, &v); gk_fx_dials(f, pos); }
+        else for (unsigned k = 0; k < 4; ++k) v.label[k] = "";   /* a page with a picture: rings only */
+        gk_ik_small = 1; gk_ik_grey = 1;
+        gk_ik_knobs(&v, pos, top, 0, 0);
+        gk_ik_small = 0; gk_ik_grey = 0;
+        char t[24]; gk_fx_page_name(pg, t);
         unsigned w = 6U * (unsigned)strlen(t) + 8U;
         paint_fill(120U - w / 2U, top - 3U, w, 7, BACK);
         text(124U - w / 2U, top - 3U, t, 1, DIM, BACK);
     }
+    text(8, 229, "SELECT: PAGE  ALGO: NEXT FX", 1, DIM, BACK);
     gk_dy = dy;
 }
 /* SENDS pages (FX): K1-K4 are the sends of 4 drum lanes to one FX slot (the bass
@@ -1953,7 +1981,6 @@ static __attribute__((noinline)) void gk_sends_draw(void)
 {
     static const char *const names[4] = {"REVERB", "DELAY", "CHORUS", "DIST"};
     unsigned fx = gk_sends_page - 1U, part = gk_sends_part;
-    int ret = gk_return_value(fx);
     uint32_t tsig = 0x5e00U | fx | part << 4;
     if (!(paint_rendering && paint_top + gk_dy >= 104) && cache->title_cache != tsig) {
         cache->title_cache = tsig;
@@ -1962,26 +1989,21 @@ static __attribute__((noinline)) void gk_sends_draw(void)
         size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
         { unsigned d = gk_dy; gk_dy = 0; gk_list_band(t, ""); gk_dy = d; }   /* title band, no header, no page number */
     }
-    /* K1-K4 as knobs: the sends of 4 lanes (0..100), or the bass send and the FX return. */
-    struct gk_fx_view view; memset(&view, 0, sizeof view);
-    float pos[4];
-    for (unsigned k = 0; k < 4; ++k) {
-        unsigned r = part < 2 ? part * 4U + k : k == 0 ? GK_LANES : GK_NONE, is_ret = part == 2 && k == 3;
-        int v = r != GK_NONE ? gk_send_value(fx, r) : is_ret ? ret : 0;
-        pos[k] = r == GK_NONE && !is_ret ? -1.0f : (float)(v < 0 ? 0 : v > 100 ? 100 : v) / 100.0f;
-        if (pos[k] < 0) continue;
-        view.label[k] = is_ret ? "RETURN" : gk_mod_target_name(GK_MOD_ENV, r);
-        if (is_ret) gk_return_text(fx, view.value[k]); else gk_int(view.value[k], v);
-    }
-    uint32_t ksig = signature(0x5e5U + fx * 7U + part * 131U, view.value, sizeof view.value);
+    struct gk_fx_view view; float pos[4];
+    gk_sends_view(fx, part, &view, pos);
+    char rtx[16] = "RETURN "; gk_return_text(fx, rtx + 7);
+    uint32_t ksig = signature(signature(0x5e5U + fx * 7U + part * 131U, view.value, sizeof view.value), rtx, sizeof rtx);
     if (ksig != cache->tile_cache[0]) {
         cache->tile_cache[0] = ksig;
-        paint_fill(0, 104, 240, 104, BACK);
-        gk_ik_knobs(&view, pos, 112, 0, 0);
+        unsigned d = gk_dy; gk_dy = 0;
+        paint_fill(0, 40, 240, 102, BACK);
+        text(8, 46, rtx, 2, GKL_GREY, BACK);   /* the FX return, also K4 on SND 3 */
+        gk_ik_small = 1; gk_ik_knobs(&view, pos, 66, 0, 0); gk_ik_small = 0;
+        gk_dy = d;
     }
     if (cache->hint_cache != 0x5e100U + gk_fx_page) {
         cache->hint_cache = 0x5e100U + gk_fx_page;
-        gk_ik_peek(212);
+        gk_ik_next(146);
     }
 }
 static float gk_log2(float x)   /* x > 0 */
@@ -2116,7 +2138,7 @@ static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigne
     }
     paint_fill(cx - 10, cy - 10, 21, 21, PANEL);
     float a = (-135.0f + 270.0f * f) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
-    for (unsigned r = 0; r <= 10; ++r) paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, TEXT);
+    for (unsigned r = 0; r <= 10; ++r) paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, gk_needle);
 }
 static void gk_dial(unsigned cx, unsigned cy, float f, uint16_t col) { gk_dial_arc(cx, cy, f, col, 0); }
 static __attribute__((noinline)) void gk_comp_draw(const struct gk_fx_view *view, unsigned preset)
@@ -2551,19 +2573,14 @@ static __attribute__((noinline)) void gk_draw(void)
             text(8, 232, gk_fx_target() == 1 ? "SELECT: PAGE  ALGO: NEXT FX" : "SELECT: PAGE  OCT: LANE  HOME: PADS", 1, DIM, BACK);
             return;
         }
-        text(8, 112, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
-        if (fx == GK_FX_COMP) {
-            /* Gain reduction meter, 0..20 dB. */
-            char gr[12] = "GR -"; size_t n = 4;
-            if (reduction >= 10U) gr[n++] = (char)('0' + reduction / 10U);
-            gr[n++] = (char)('0' + reduction % 10U); memcpy(gr + n, "dB", 3);
-            text(8, 132, gr, 1, reduction ? AMBER : DIM, BACK);
-            paint_fill(64, 133, 168, 6, PANEL);
-            if (reduction) paint_fill(64, 133, reduction * 168U / 20U, 6, AMBER);
-        } else text(8, 132, fx >= GK_FX_EQ ? "PRESETS: PRESET   K1-K4: SETTINGS" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, GKL_GREY, BACK);
-        float pos[4]; gk_fx_dials(fx, pos);
-        gk_ik_knobs(&view, pos, 112, 0, 0);
-        gk_ik_peek(212);
+        {
+            unsigned d = gk_dy; gk_dy = 0;
+            text(8, 46, preset == GK_NONE ? "CUSTOM" : gk_fx_preset_name(fx, preset), 2, preset == GK_NONE ? DIM : ACCENT, BACK);
+            float pos[4]; gk_fx_dials(fx, pos);
+            gk_ik_small = 1; gk_ik_knobs(&view, pos, 66, 0, 0); gk_ik_small = 0;
+            gk_dy = d;
+        }
+        gk_ik_next(146);
         return;
     }
     if (gk_sends_page) { gk_sends_draw(); return; }
