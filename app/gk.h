@@ -160,6 +160,7 @@ unsigned gk_mod_targets(unsigned page);
 const char *gk_mod_target_name(unsigned page, unsigned target);
 void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
 void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);
+void gk_mod_dials(unsigned page, unsigned target, float pos[4]);   /* K1-K4 0..1 */
 /* GLOBAL pages (GLO): device settings, kept apart from the songs (MASTER level and swing
  * excepted: they are the song's). */
 enum { GK_GLO_MASTER, GK_GLO_MIDI_IN, GK_GLO_MIDI_OUT, GK_GLO_SYNC, GK_GLO_BT, GK_GLO_CPU, GK_GLO_PAGES };

@@ -612,6 +612,36 @@ void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *v)
         put_pct(v->value[2], snd.benv.s); put_ms(v->value[3], snd.benv.r);
     }
 }
+static float mod_lg(float v, float lo, float hi)   /* 0..1 on a log scale */
+{
+    float x = v / lo, e = 0, top = hi / lo;
+    if (x <= 1.0f) return 0;
+    for (unsigned i = 0; i < 2; ++i) {   /* log2 of x and of top, 1/64 octave steps */
+        float y = i ? top : x, n = 0;
+        while (y >= 2.0f) { y *= 0.5f; n += 1.0f; }
+        n += (y - 1.0f) * (1.4427f - 0.4427f * (y - 1.0f));   /* log2 y on 1..2 */
+        if (i) return e / n > 1.0f ? 1.0f : e / n;
+        e = n;
+    }
+    return 0;
+}
+void gk_mod_dials(unsigned page, unsigned target, float pos[4])
+{
+    if (page == GK_MOD_LFO) {
+        const struct gke_lfo *l = target ? &snd.bass.lfo : &snd.drums.lfo;
+        const uint8_t *list = lfo_dests[target ? 1 : 0];
+        unsigned n = target ? 4U : 3U, at = 0;
+        while (at < n && list[at] != l->dest) ++at;
+        pos[0] = mod_lg(l->rate, 0.05f, 20); pos[1] = l->depth; pos[2] = (float)(l->shape & 3U) / 3.0f;
+        pos[3] = at < n ? (float)at / (float)(n - 1U) : 0;
+    } else if (target < GK_LANES) {
+        const struct gke_lane *L = &snd.lane[target];
+        pos[0] = L->a; pos[1] = (L->d - 0.02f) / 0.98f; pos[2] = (L->p + 12.0f) / 24.0f; pos[3] = L->t;
+    } else {
+        pos[0] = mod_lg(snd.benv.a, 0.001f, 2); pos[1] = mod_lg(snd.benv.d, 0.01f, 3);
+        pos[2] = snd.benv.s; pos[3] = mod_lg(snd.benv.r, 0.005f, 3);
+    }
+}
 void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
 {
     if (!d || k > 3) return;
