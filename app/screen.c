@@ -223,8 +223,11 @@ static unsigned gk_seq_windows(const struct gk_pattern *p)  /* key pages in the 
     return (len + w - 1U) / w;
 }
 /* Groove Keystone: SAVE on the GK page opens the SONG page (song slots). */
-/* HOME cycles the pads (0), TRACKS (1), the drum kit list (2), the bass preset list (3). */
+/* HOME switches the pads (0) and TRACKS (1). Turning ALGORITHM / PRESETS there pops up
+ * the drum kit list (2) / the bass preset list (3): it closes after 2.5 s with no control
+ * touched (not while its save view is open), or on HOME. */
 static unsigned gk_track_page, gk_track_sel, gk_seq_drum_row;   /* SEQ: last drum lane */
+static unsigned gk_peek, gk_peek_ret; static uint32_t gk_peek_ms;   /* the list popped up, the page under it */
 static unsigned gk_list_bass;   /* HOME pages 3-4: the keys play the bass (K4), else the drums */
 static unsigned gk_osc_page;   /* EDIT: SYNTH page 1.. (0 off) */
 static unsigned gk_sends_page, gk_sends_part;   /* FX: on a SENDS page 1-4 (reverb delay chorus dist), its part 0-2 */
@@ -1790,49 +1793,65 @@ static void gk_usave_close(void)
     cache->title_cache = cache->hint_cache = ~0U;
     memset(cache->tile_cache, 0xff, sizeof cache->tile_cache);
 }
+/* The lists fill the screen (no song / scene header): a dark red title band, then
+ * rows on charcoal, the sound playing boxed in white with its number in orange. */
+enum { GKL_BAND = 0x88e2, GKL_TITLE = 0xf38c, GKL_BODY = 0x2104, GKL_CELL = 0x31a6, GKL_HOT = 0xeaa7, GKL_GREY = 0x9cf3 };
+static void gk_frame(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t c)
+{
+    paint_fill(x, y, w, 1, c); paint_fill(x, y + h - 1, w, 1, c);
+    paint_fill(x, y, 1, h, c); paint_fill(x + w - 1, y, 1, h, c);
+}
+static void gk_list_band(const char *title, const char *right)
+{
+    if (paint_rendering && paint_top >= 40) return;
+    paint_fill(0, 0, 240, 38, GKL_BAND);
+    paint_fill(0, 38, 240, 2, GKL_HOT);
+    text(8, 8, title, 3, GKL_TITLE, GKL_BAND);   /* large, as InfeKt's titles */
+    if (right[0]) text(234 - 18 * (unsigned)strlen(right), 8, right, 3, GKL_TITLE, GKL_BAND);
+}
 static __attribute__((noinline)) void gk_usave_draw(unsigned kits)
 {
     unsigned confirm = gk_usave_confirm && frame_time - gk_usave_ms < 3000U;
     uint32_t sig = signature(0x05a7eU + kits * 7U + gk_usave_slot * 131U + gk_usave_cur * 977U + confirm * 7919U, gk_usave_name, GK_NAME);
     for (unsigned i = 0; i < GK_USER; ++i) { const char *n = gk_user_name(kits, i); sig = n ? signature(sig, n, GK_NAME) : sig * 3U + i; }
-    if (paint_rendering && paint_top + PAINT_ROWS <= 84) return;
     if (sig == cache->hint_cache) return;
     cache->hint_cache = sig;
-    paint_fill(0, 82, 240, 158, BACK);
-    char t[32] = ""; strcat(t, kits ? "SAVE DRUM KIT AS USER 1" : "SAVE BASS SOUND AS USER 1");
-    t[strlen(t) - 1U] = (char)('1' + gk_usave_slot);
-    text(8, 86, t, 1, ACCENT, BACK);
-    text(8, 98, gk_usave_name, 2, TEXT, BACK);
-    paint_fill(8 + gk_usave_cur * 12U, 113, 10, 2, AMBER);
+    char u[3] = {'U', (char)('1' + gk_usave_slot), 0};
+    gk_list_band(kits ? "SAVE KIT" : "SAVE BASS", u);
+    paint_fill(0, 40, 240, 200, GKL_BODY);
+    paint_fill(4, 44, 232, 22, GKL_CELL);
+    text(10, 47, gk_usave_name, 2, TEXT, GKL_CELL);
+    paint_fill(10 + gk_usave_cur * 12U, 62, 10, 2, GKL_HOT);
     for (unsigned i = 0; i < GK_USER; ++i) {
-        unsigned y = 120 + i * 13U, on = i == gk_usave_slot;
+        unsigned y = 69 + i * 17U, on = i == gk_usave_slot;
         const char *n = gk_user_name(kits, i);
-        uint16_t bg = on ? PANEL : BACK;
-        paint_fill(0, y, 240, 13, bg);
-        char line[24] = "U1 "; line[1] = (char)('1' + i);
-        strncat(line, n ? n : "EMPTY", 16);
-        text(8, y + 3, line, 1, on ? AMBER : n ? TEXT : DIM, bg);
-        if (on) text(208, y + 3, "<", 1, AMBER, bg);
+        char num[3] = {'U', (char)('1' + i), 0}, line[20] = "";
+        strncat(line, n ? n : "-", 16);
+        uint16_t nb = on ? GKL_HOT : GKL_CELL, cb = on ? GKL_BODY : GKL_CELL;
+        paint_fill(4, y + 1, 34, 15, nb);
+        paint_fill(40, y + 1, 196, 15, cb);
+        text(9, y + 2, num, 2, on ? TEXT : GKL_GREY, nb);
+        text(44, y + 2, line, 2, on ? TEXT : n ? GKL_GREY : DIM, cb);
+        if (on) gk_frame(2, y, 236, 17, TEXT);
     }
-    if (confirm) text(4, 220, "REPLACE IT? PRESS SAVE AGAIN", 1, AMBER, BACK);
-    else text(4, 220, "K3 SLOT  K1<> K2 ABC K4 DEL", 1, DIM, BACK);
-    text(4, 231, "SAVE: SAVE   HOME: CANCEL", 1, DIM, BACK);
+    if (confirm) text(6, 215, "REPLACE IT? PRESS SAVE AGAIN", 1, GKL_HOT, GKL_BODY);
+    else text(6, 215, "K3 SLOT  K1 <>  K2 ABC  K4 DEL", 1, GKL_GREY, GKL_BODY);
+    text(6, 228, "SAVE: SAVE   HOME: CANCEL", 1, GKL_GREY, GKL_BODY);
 }
 static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, unsigned kits)
 {
-    enum { ROWS = 10, TOP = 98, H = 13 };
+    enum { ROWS = 9, TOP = 44, H = 20 };
     unsigned factory = gk_sound_count(kits), n = factory + GK_USER, cur = gk_sound_row(kits);
     (void)s;
     unsigned first = cur < n && cur > ROWS / 2 ? cur - ROWS / 2 : 0;
     if (n > ROWS && first > n - ROWS) first = n - ROWS;
-    if (!(paint_rendering && (paint_top >= TOP || paint_top + PAINT_ROWS <= 84)) && cache->title_cache != (kits << 8 | cur)) {
+    if (!(paint_rendering && paint_top >= 44) && cache->title_cache != (kits << 8 | cur)) {
         cache->title_cache = kits << 8 | cur;
-        paint_fill(0, 84, 240, 13, BACK);
-        char t[32] = ""; strcat(t, kits ? "DRUM KITS  " : "BASS PRESETS  ");
-        char v[8];
-        if (cur >= factory) { strcat(t, "USER "); gk_int(v, (int)(cur - factory + 1U)); strcat(t, v); }
-        else { gk_int(v, (int)(cur + 1U)); strcat(t, v); strcat(t, "/"); gk_int(v, (int)factory); strcat(t, v); }
-        text(8, 86, t, 1, ACCENT, BACK);
+        char v[12], w[6];
+        if (cur >= factory) { strcpy(v, "U"); gk_int(w, (int)(cur - factory + 1U)); strcat(v, w); }
+        else { gk_int(v, (int)(cur + 1U)); strcat(v, "/"); gk_int(w, (int)factory); strcat(v, w); }
+        gk_list_band(kits ? "DRUM KITS" : "BASS", v);
+        if (!(paint_rendering && paint_top + PAINT_ROWS <= 40)) paint_fill(0, 40, 240, TOP - 40, GKL_BODY);
     }
     for (unsigned r = 0; r < ROWS; ++r) {
         unsigned y = TOP + r * H, i = first + r;
@@ -1843,26 +1862,29 @@ static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, un
         if (un) sig = signature(sig, un, GK_NAME);
         if (sig == cache->tile_cache[r]) continue;
         cache->tile_cache[r] = sig;
-        uint16_t bg = on ? PANEL : BACK;
-        paint_fill(0, y, 240, H, bg);
+        paint_fill(0, y, 240, H, GKL_BODY);
         if (i >= n) continue;
-        char line[28];
-        if (i < factory) {
-            gk_int(line, (int)i + 1); strcat(line, i + 1 < 10 ? "  " : " ");
-            strncat(line, kits ? gk_kit_name(i) : gk_bass_name(i), 22);
-        } else { strcpy(line, "U1 "); line[1] = (char)('1' + i - factory); strncat(line, un ? un : "EMPTY", 16); }
-        text(8, y + 3, line, 1, on ? AMBER : i >= factory && !un ? DIM : TEXT, bg);
-        if (on) text(208, y + 3, "<", 1, AMBER, bg);
+        char num[4], line[24];
+        if (i < factory) gk_int(num, (int)i + 1);
+        else { num[0] = 'U'; num[1] = (char)('1' + i - factory); num[2] = 0; }
+        if (i < factory) { line[0] = 0; strncat(line, kits ? gk_kit_name(i) : gk_bass_name(i), 16); }
+        else { line[0] = 0; strncat(line, un ? un : "-", 16); }
+        uint16_t nb = on ? GKL_HOT : GKL_CELL, cb = on ? GKL_BODY : GKL_CELL;
+        paint_fill(4, y + 1, 34, H - 2, nb);
+        paint_fill(40, y + 1, 196, H - 2, cb);
+        text(21 - 6 * (unsigned)strlen(num), y + 3, num, 2, on ? TEXT : GKL_GREY, nb);
+        text(44, y + 3, line, 2, on ? TEXT : i >= factory && !un ? DIM : GKL_GREY, cb);
+        if (on) gk_frame(2, y, 236, H, TEXT);
     }
     unsigned showing = gk_usave_msg && frame_time - gk_usave_msg_ms < 2000U;
     unsigned hs = 0x7a13U + kits + (unsigned)(gk_bass_oct + 2) * 2U + gk_list_bass * 16U + showing * 64U;
-    if (cache->hint_cache != hs) {
+    if (!(paint_rendering && paint_top + PAINT_ROWS <= 224) && cache->hint_cache != hs) {
         cache->hint_cache = hs;
-        paint_fill(0, 229, 240, 11, BACK);
-        if (showing) text(4, 231, gk_usave_msg, 1, GREEN, BACK);
+        paint_fill(0, TOP + ROWS * H, 240, 240 - TOP - ROWS * H, GKL_BODY);
+        if (showing) text(6, 229, gk_usave_msg, 1, GREEN, GKL_BODY);
         else {
             char h[48] = "K3 CHOOSE K4 KEYS ", o[16]; strcat(h, gk_list_bass ? "BASS " : "DRUMS "); gk_oct_text(o); strcat(h, o); strcat(h, " SAVE");
-            text(4, 231, h, 1, DIM, BACK);
+            text(6, 229, h, 1, GKL_GREY, GKL_BODY);
         }
     }
 }
@@ -2224,6 +2246,13 @@ static __attribute__((noinline)) void gk_draw(void)
 {
     struct gk_status s;
     gk_status_read(&s);
+    if (gk_track_page >= 2) {
+        /* The preset lists fill the screen: no header, no kit / bass lines. */
+        gk_dy = 0; gk_foot = FM1_SCREEN_HEIGHT;
+        if (gk_usave) gk_usave_draw(gk_track_page == 2);
+        else gk_list_draw(&s, gk_track_page == 2);
+        return;
+    }
     unsigned blink = (frame_time / 250U) & 1U;
     unsigned receiving = s.rx_slot != GK_NONE && frame_time - s.rx_ms < 1500U;
     unsigned song_rx = s.song_event && frame_time - s.song_ms < 1500U && s.song_slot < GK_SONGS;
@@ -2559,7 +2588,6 @@ static __attribute__((noinline)) void gk_draw(void)
         return;
     }
     if (gk_track_page == 1) { gk_tracks_draw(&s); return; }
-    if (gk_track_page >= 2) { if (gk_usave) gk_usave_draw(gk_track_page == 2); else gk_list_draw(&s, gk_track_page == 2); return; }
     /* Pads: 4 x 4, white keys 1-16. */
     for (unsigned pad = 0; pad < 16; ++pad) {
         unsigned row = pad / 4U, col = pad % 4U, x = 4 + col * 58U, y = 84 + row * 38U;
@@ -3229,6 +3257,15 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         static unsigned gk_looping;
         unsigned want = page == GK_PERF && gk_seq_page;
         if (want != gk_looping) { gk_looping = want; gke_loop(want); }
+        if (gk_peek) {
+            if (gk_track_page < 2 || page != GK_PERF) gk_peek = 0;                 /* left for another page */
+            else if (gk_usave || pressed || controls->keys != previous_keys || encoder_active(controls->encoders)) gk_peek_ms = now;
+            else if (now - gk_peek_ms >= 2500U) {
+                gk_track_page = gk_peek_ret; gk_peek = 0;
+                cache->title_cache = ~0U; cache->middle_cache = ~0U;
+                memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
+            }
+        }
         static unsigned gk_rec_seen;
         unsigned rec_want = page == GK_PERF && gk_rec_page;
         if (rec_want != gk_rec_seen) { gk_rec_seen = rec_want; gk_rec_open(rec_want); }
@@ -3388,8 +3425,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if ((pressed & BUTTON(HOME)) && controls->buttons == BUTTON(HOME)) {
             /* HOME on the pads: the TRACKS view, and back. */
             gk_home_used = 1;
-            gk_track_page = (gk_track_page + 1U) % 4U;   /* pads > TRACKS > drum kits > bass presets */
-            if (gk_track_page >= 2) gk_list_bass = gk_track_page == 3;   /* each list starts on its own sound */
+            if (gk_peek && gk_track_page >= 2) gk_track_page = gk_peek_ret;   /* HOME on a list: back under it */
+            else gk_track_page = gk_track_page ? 0U : 1U;                       /* pads <> TRACKS */
+            gk_peek = 0;
             cache->title_cache = ~0U; cache->middle_cache = ~0U;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
             if (!paint_rendering) (void)gk_hits_take();
@@ -3661,6 +3699,17 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
              * its track for K3); OCT on pages 2-4 transposes the bass keyboard. */
             if (e[1]) { gk_sound_step(1, e[1]); gk_track_sel = 0; }
             if (e[6]) { gk_sound_step(0, e[6]); gk_track_sel = 1; }
+            if ((e[1] || e[6]) && !gk_usave) {
+                /* The list of what they choose pops up (drum kits / bass presets). */
+                unsigned want = e[6] ? 3U : 2U;
+                if (gk_track_page < 2) { gk_peek_ret = gk_track_page; gk_peek = 1; }
+                if (gk_track_page != want) {
+                    gk_track_page = want; gk_list_bass = want == 3;
+                    cache->title_cache = ~0U; cache->middle_cache = ~0U;
+                    memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U;
+                }
+                gk_peek_ms = now;
+            }
             if (oct_step && gk_tracks_here) {
                 int o = gk_bass_oct - oct_step;
                 o = o < -2 ? -2 : o > 2 ? 2 : o;
@@ -4402,6 +4451,12 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
     }
 controls_done:
     gk_steps_redirect();
+    {
+        /* The full-screen preset lists (and their save view): the whole screen again on the way in and out. */
+        static unsigned gk_full_seen;
+        unsigned full = page == GK_PERF && gk_track_page >= 2 ? 1U + gk_usave : 0U;
+        if (full != gk_full_seen) { gk_full_seen = full; cache->shown_page = ~0U; }
+    }
     if (page != old_page) {
         glo_down = glo_used = action_confirm = ble_forget = project_reload = 0;
         if (!(pressed & BUTTON(EDIT))) edit_down = 0;
