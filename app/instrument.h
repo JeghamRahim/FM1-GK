@@ -335,12 +335,13 @@ enum { GROOVE_SAMPLE_OFFSET = 69632, GROOVE_SAMPLE_BYTES = 278528,
 enum { GROOVE_TUNING_OFFSET = GROOVE_FLASH_BYTES - 4096,
        GROOVE_LIBRARY_OFFSET = GROOVE_TUNING_OFFSET - 4 * 4096,
        GROOVE_SAMPLE_LIMIT = GROOVE_LIBRARY_OFFSET - GROOVE_SAMPLE_OFFSET,
-       /* Groove Keystone: four sectors below the DX7 library hold the GK scenes.
+       /* Groove Keystone: two sectors below the DX7 library hold the working song
+        * (one image of 4 KB each, written in turn).
         * New sample banks stop before them; older, larger banks stay readable and
         * GK then refuses to write over them. */
-       GROOVE_GK_OFFSET = GROOVE_LIBRARY_OFFSET - 4 * 4096,
-       /* Below them, 8 GK song slots of 2 sectors each. */
-       GROOVE_GK_SONGS_OFFSET = GROOVE_GK_OFFSET - 8 * 2 * 4096,
+       GROOVE_GK_OFFSET = GROOVE_LIBRARY_OFFSET - 2 * 4096,
+       /* Below them, 8 GK song slots of one sector each. */
+       GROOVE_GK_SONGS_OFFSET = GROOVE_GK_OFFSET - 8 * 4096,
        /* Below them, one sector of GK user presets (8 bass sounds, 8 drum kits). */
        GROOVE_GK_PRESETS_OFFSET = GROOVE_GK_SONGS_OFFSET - 4096,
        GROOVE_GK_SAMPLE_LIMIT = GROOVE_GK_PRESETS_OFFSET - GROOVE_SAMPLE_OFFSET };

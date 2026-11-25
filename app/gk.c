@@ -1037,7 +1037,7 @@ void gk_fx_knob(unsigned fx, unsigned knob, int delta)
  * images stop after any part; the missing parts get their defaults. The
  * working song lives in two banks (written in turn); each song slot holds
  * one image. */
-enum { GK_MAGIC = 0x31534b47U /* "GKS1" */, GK_BANK_BYTES = 2 * 4096 };
+enum { GK_MAGIC = 0x31534b47U /* "GKS1" */, GK_BANK_BYTES = 4096 };   /* a song image: one sector (about 500 notes) */
 struct gk_record { uint32_t magic, sequence, bytes, crc; };
 struct gk_sound_record {
     uint8_t bass, kit, fx[GK_FX_ENGINE], valid;           /* valid = 1: the snapshot below is set */
@@ -1406,8 +1406,8 @@ static int image_write(uint32_t at, uint32_t sequence, const struct gk_extras *x
     (void)x;
     /* Edits that would not fit are refused, so this only fails on a bad sector. */
     if (!song_fits()) return -11;
-    int r = fm1_flash_erase(at);
-    if (!r) r = fm1_flash_erase(at + 4096);
+    int r = 0;
+    for (uint32_t s = 0; s < GK_BANK_BYTES && !r; s += 4096U) r = fm1_flash_erase(at + s);
     if (r) return r;
     io.at = at; io.n = 0; io.crc = ~0U; io.fill = 0; io.err = 0; io.dry = 0;
     image3_body();
@@ -2608,6 +2608,18 @@ __attribute__((export_name("sim_gk_status"))) uint32_t sim_gk_status(void)
            (uint32_t)(s.planned_slot == GK_NONE ? n : s.planned_slot & 15U) << 16 |
            (uint32_t)(s.q_var == GK_NONE ? n : s.q_var) << 20 | (uint32_t)(s.q_fill == GK_NONE ? n : s.q_fill) << 24 |
            (uint32_t)(s.active ? 1U : 0U) << 28;
+}
+/* The working song: its image bytes (a dry run) | steps holding notes << 16. */
+__attribute__((export_name("sim_gk_song_size"))) uint32_t sim_gk_song_size(void)
+{
+    (void)song_fits();
+    unsigned n = 0;
+    for (unsigned sc = 0; sc < GK_SCENES; ++sc)
+        for (unsigned sl = 0; sl < GK_SLOTS; ++sl)
+            for (unsigned c = 0; c < GK_STEPS; ++c) {
+                n += store[sc][sl].drum[c] || store[sc][sl].note[c];
+            }
+    return io.n | (uint32_t)(n > 65535U ? 65535U : n) << 16;
 }
 /* Tempo: BPM | swing % <<9 */
 __attribute__((export_name("sim_gk_tempo"))) uint32_t sim_gk_tempo(void) { return gk_tempo() | gk_swing() << 9; }
