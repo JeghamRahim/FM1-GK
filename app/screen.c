@@ -1906,6 +1906,47 @@ static __attribute__((noinline)) void gk_list_draw(const struct gk_status *s, un
         }
     }
 }
+static float gk_sin(float x);
+static float gk_cos(float x);
+/* An FX page's title ("DELAY SND 2", "DRUM EQ LOW", "BASS COMP", "REVERB 2"). */
+static void gk_fx_page_name(unsigned pg, char *t)
+{
+    static const char *const names[GK_FX_PAGES] = {"REVERB", "DELAY", "DRIVE", "CHORUS", "EQ LOW", "EQ HIGH", "HI CUT", "COMP"};
+    static const char *const snd[4] = {"REVERB", "DELAY", "CHORUS", "DIST"};
+    unsigned e = gk_fx_order[pg - 1U], f = e & 15U;
+    *t = 0;
+    if (e & GK_FX_SENDS) {
+        unsigned part = 0; while (pg - part > 1U && gk_fx_order[pg - part - 2U] == e) ++part;
+        strcat(t, snd[e & 3U]); strcat(t, " SND ");
+        size_t n = strlen(t); t[n] = (char)('1' + part); t[n + 1] = 0;
+        return;
+    }
+    if (f >= GK_FX_EQ) strcat(t, e & GK_FX_BASS ? "BASS " : "DRUM ");
+    strcat(t, names[f]);
+    if (e & GK_FX_MORE) strcat(t, " 2");
+}
+/* Under a knob box with no picture above it: the next page's box, greyed and cut by
+ * the bottom of the screen, its name on its top edge, so the pages look stacked and
+ * SELECT slides through them. The last page has none. */
+static __attribute__((noinline)) void gk_ik_peek(unsigned top)
+{
+    unsigned dy = gk_dy; gk_dy = 0;
+    paint_fill(0, top - 4U, 240, 244U - top, BACK);
+    if (gk_fx_page < GK_FX_SEQ) {
+        paint_fill(4, top, 232, 1, DIM);
+        paint_fill(4, top, 1, 240U - top, DIM); paint_fill(235, top, 1, 240U - top, DIM);
+        for (unsigned k = 0; k < 4; ++k)
+            for (int a = 0; a <= 54; ++a) {   /* empty rings, as K1-K4 there */
+                float r = (-135.0f + 5.0f * (float)a) * 0.0174533f, sx = gk_sin(r), c = gk_cos(r);
+                paint_fill((unsigned)(34.0f + 57.0f * (float)k + sx * 16.0f), (unsigned)((float)(top + 26U) - c * 16.0f), 2, 2, 0x4208);
+            }
+        char t[24]; gk_fx_page_name(gk_fx_page + 1U, t);
+        unsigned w = 6U * (unsigned)strlen(t) + 8U;
+        paint_fill(120U - w / 2U, top - 3U, w, 7, BACK);
+        text(124U - w / 2U, top - 3U, t, 1, DIM, BACK);
+    }
+    gk_dy = dy;
+}
 /* SENDS pages (FX): K1-K4 are the sends of 4 drum lanes to one FX slot (the bass
  * page: K1 the bass send, K4 the FX return). */
 static __attribute__((noinline)) void gk_sends_draw(void)
@@ -1935,17 +1976,12 @@ static __attribute__((noinline)) void gk_sends_draw(void)
     uint32_t ksig = signature(0x5e5U + fx * 7U + part * 131U, view.value, sizeof view.value);
     if (ksig != cache->tile_cache[0]) {
         cache->tile_cache[0] = ksig;
-        paint_fill(0, 104, 240, 125, BACK);
+        paint_fill(0, 104, 240, 104, BACK);
         gk_ik_knobs(&view, pos, 112, 0, 0);
     }
-    char rtx[8]; gk_return_text(fx, rtx);
-    uint32_t hsig = signature(0x5e100U | (uint32_t)(ret + 1) << 2 | fx, rtx, sizeof rtx);
-    if (cache->hint_cache != hsig) {
-        cache->hint_cache = hsig;
-        paint_fill(0, 229, 240, 11, BACK);
-        char h[44] = "K1-K4 SENDS  RETURN ", n[8];
-        gk_return_text(fx, n); strcat(h, n);
-        text(4, 231, h, 1, DIM, BACK);
+    if (cache->hint_cache != 0x5e100U + gk_fx_page) {
+        cache->hint_cache = 0x5e100U + gk_fx_page;
+        gk_ik_peek(212);
     }
 }
 static float gk_log2(float x)   /* x > 0 */
@@ -2527,7 +2563,7 @@ static __attribute__((noinline)) void gk_draw(void)
         } else text(8, 132, fx >= GK_FX_EQ ? "PRESETS: PRESET   K1-K4: SETTINGS" : "PRESETS: PRESET   K1-K4: SETTINGS", 1, GKL_GREY, BACK);
         float pos[4]; gk_fx_dials(fx, pos);
         gk_ik_knobs(&view, pos, 112, 0, 0);
-        text(8, 232, "SELECT: PAGE  ALGO: NEXT FX", 1, GKL_GREY, BACK);
+        gk_ik_peek(212);
         return;
     }
     if (gk_sends_page) { gk_sends_draw(); return; }
