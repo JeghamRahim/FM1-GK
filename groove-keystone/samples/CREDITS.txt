@@ -1,0 +1,5 @@
+Drum samples: Sonic Pi sample library (github.com/sonic-pi-net/sonic-pi, etc/samples), originally from freesound.org.
+License: Creative Commons Zero 1.0 (public domain).
+
+Bass samples: FluidR3_GM SoundFont by Frank Wen, rendered to MP3 by github.com/gleitz/midi-js-soundfonts.
+License: Creative Commons Attribution 3.0 (https://creativecommons.org/licenses/by/3.0/).
