@@ -36,7 +36,7 @@ void fm1_screen_fill(unsigned x,unsigned y,unsigned w,unsigned h,uint16_t color)
 {
     if(!w||!h||x>=240||y>=240)return;
     if(w>240-x)w=240-x;if(h>240-y)h=240-y;
-    display_finish();
+    gk_sd_lend();display_finish();
     unsigned pixels=w*h,batch=pixels<240?pixels:240;
     for(unsigned i=0;i<batch;i++)display_row[i]=display_swap(color);
     display_window(x,y,w,h);
@@ -45,7 +45,7 @@ void fm1_screen_fill(unsigned x,unsigned y,unsigned w,unsigned h,uint16_t color)
 int fm1_screen_blit(unsigned x,unsigned y,unsigned w,unsigned h,const uint16_t *pixels,size_t count)
 {
     if(!display_valid(x,y,w,h,pixels,count))return -1;
-    display_finish();uint32_t errors=fm1_lcd_timeouts;
+    gk_sd_lend();display_finish();uint32_t errors=fm1_lcd_timeouts;
     display_window(x,y,w,h);
     for(unsigned remaining=w*h;remaining;) {
         unsigned n=remaining<240?remaining:240;
@@ -66,7 +66,7 @@ int fm1_screen_submit(unsigned x,unsigned y,unsigned w,unsigned h,uint16_t *pixe
 {
     if(!display_valid(x,y,w,h,pixels,count)||w*h>FM1_SCREEN_DMA_PIXELS)return -1;
     int busy=fm1_screen_pending();if(busy)return busy;
-    uint32_t errors=fm1_lcd_timeouts;
+    gk_sd_lend();uint32_t errors=fm1_lcd_timeouts;
     display_window(x,y,w,h);if(errors!=fm1_lcd_timeouts)return -2;
     for(unsigned i=0;i<w*h;i++)pixels[i]=display_swap(pixels[i]);
     display_started=fm1_millis();display_pending=1;fm1_lcd_send_data(pixels,2*w*h);
@@ -88,7 +88,9 @@ static void display_delay(unsigned ms)
 }
 void fm1_screen_init(void)
 {
-    display_finish();fm1_lcd_hw_init();fm1_lcd_baud(4);
+    gk_sd_lend();display_finish();fm1_lcd_hw_init();
+    gk_sd_wake(4);              /* an m-card's card put in SPI mode before the panel's first command */
+    fm1_lcd_baud(4);
     display_command(0x28);display_delay(100);
     for(unsigned i=0;i<sizeof display_setup;) {
         unsigned command=display_setup[i++],length=display_setup[i++];

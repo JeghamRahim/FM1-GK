@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 enum {
-    GK_SCENES = 2, GK_SLOTS = 12, GK_LANES = 8,
+    GK_SCENES = 2, GK_SLOTS = 12, GK_LANES = 16, GK_LANES_OLD = 8 /* songs, presets and the web app before 16 lanes */,
     GK_TICKS_BAR = 48, GK_CELLS_BAR = 32, GK_STEPS = 4 * GK_CELLS_BAR,  /* cells: every 1/16 and 1/16T position */
     GK_BASS_TRACK = 0, GK_DRUM_TRACK = 7,
     GK_NONE = 255
@@ -41,7 +41,7 @@ enum { GK_PAD_MUTE_BASS = 12, GK_PAD_MUTE_DRUMS = 13, GK_PAD_SCENE1 = 14, GK_PAD
 enum { GK_GRID_16, GK_GRID_16T, GK_GRID_8T, GK_GRID_ALLT, GK_GRIDS };
 struct gk_pattern {
     uint8_t bars, grid;
-    uint8_t drum[GK_STEPS], dvel[GK_STEPS];
+    uint16_t drum[GK_STEPS]; uint8_t dvel[GK_STEPS];
     uint8_t note[GK_STEPS], bvel[GK_STEPS], bflag[GK_STEPS], blen[GK_STEPS];
 };
 unsigned gk_cell_tick(unsigned cell);                /* tick in the pattern */
@@ -55,10 +55,10 @@ unsigned gk_step_tick(unsigned grid, unsigned step); /* tick of an edit step */
 enum { GK_VIEW_STEPS = 4 * 24 };
 struct gk_view {
     uint8_t bars, grid, spb; uint8_t len;   /* steps per bar, steps */
-    uint8_t drum[GK_VIEW_STEPS], dvel[GK_VIEW_STEPS], note[GK_VIEW_STEPS], bvel[GK_VIEW_STEPS];
+    uint16_t drum[GK_VIEW_STEPS]; uint8_t dvel[GK_VIEW_STEPS], note[GK_VIEW_STEPS], bvel[GK_VIEW_STEPS];
     uint8_t blen[GK_VIEW_STEPS];            /* note length in steps (rounded, at least 1) */
     uint8_t off;                            /* off-grid cells: */
-    struct { uint8_t tick, drum, dvel, note, blen; } offs[GK_STEPS];  /* tick in the pattern, length in ticks */
+    struct { uint16_t drum; uint8_t tick, dvel, note, blen; } offs[GK_STEPS];  /* tick in the pattern, length in ticks */
 };
 void gk_seq_view(unsigned scene, unsigned slot, struct gk_view *v);
 /* SEQ page: read and edit any slot (scene, slot). Edits are saved and heard at once. */
@@ -121,9 +121,27 @@ void gk_sound_step(unsigned which, int delta);   /* through the factory list, th
 enum { GK_USER = 8 };
 const char *gk_user_name(unsigned which, unsigned n);   /* NULL: empty */
 unsigned gk_user_on(unsigned which);                    /* the user preset in use, 1-8, or 0 */
+unsigned gk_user_base(unsigned which, unsigned n);      /* the factory preset user preset n was made from */
 unsigned gk_sound_row(unsigned which);                  /* in the list: the factory index, or factory count + user */
 int gk_user_save(unsigned which, unsigned n, const char *name);   /* 0, 1 stop first, -10 the sample bank uses the space, <0 Flash error */
-unsigned gk_sound_count(unsigned which);   /* 1 drum kits, 0 bass presets */
+int gk_user_load(unsigned which, unsigned n);   /* USER n+1 into the song: 0, -1 empty */
+unsigned gk_user_rows(void);   /* USER 1-8's rows in the sound lists: 0 with a card (its presets instead), else GK_USER */
+unsigned gk_sound_count(unsigned which);   /* 1 drum kits, 0 bass presets: the built-in ones, then the card's (bass_sd.h) */
+enum { GK_NO_ROW = 0xffffU };              /* gk_sound_row: the song's card sound is not on this card */
+const char *gk_sound_name(unsigned which, unsigned row);   /* a row of the list (built-in, then card) */
+unsigned gk_sound_sampled(unsigned which, unsigned row);   /* 1: it plays samples (SMP), 0 synthesised (SYN); user rows too */
+const char *gk_sound_now(unsigned which);  /* the song's sound: its user preset, card sound or built-in sound */
+unsigned gk_user_sampled(unsigned which, unsigned n);
+/* The card's presets (GK/PRESETS, bass_sd.h: list GK_CARD_PRESETS + which), after USER 1-8 in the lists. Choosing one
+ * copies it into the song, as a user preset. Save: over preset i, or i >= the count: a new file named from name. */
+int gk_card_preset_load(unsigned which, unsigned i);   /* 0, -1 unreadable, -2 none */
+int gk_card_preset_save(unsigned which, unsigned i, const char *name);   /* 0, 1 playing, -2 no card, <0 error */
+int gk_preset_on(unsigned which);                     /* the card preset in use (its index), -1 none */
+/* The card's sequences (GK/SEQS, bass_sd.h: list GK_CARD_SEQS): one slot's pattern. Save: the slot over sequence i, or
+ * i >= the count: a new file named from name (none: SEQ n). Load: the sequence into the slot, replacing it. */
+int gk_card_seq_save(unsigned sc, unsigned sl, unsigned i, const char *name);   /* 0, 1 playing, -2 no card, <0 error */
+int gk_card_seq_load(unsigned sc, unsigned sl, unsigned i);   /* 0, -1 unreadable, -2 none, -4 the song full */
+const char *gk_card_seq_saved(void);   /* the name the last sequence was saved as (an unnamed one: SEQ n) */
 const char *gk_bass_name(unsigned preset);
 const char *gk_kit_name(unsigned kit);
 /* 1 when the chosen kit's samples are in the FM1 sample bank (sampler plays it). */
@@ -157,8 +175,12 @@ void gk_eq_dials(unsigned fx, float pos[4]);   /* EQ page knobs 0..1, -1 unused 
 /* ENV page (target 0-7 a drum lane, 8 the bass) and LFO page (0 drums, 1 bass). */
 enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
 unsigned gk_mod_targets(unsigned page);
+unsigned gk_bass_moog(void);   /* the bass is the MOOG engine (a Model D style voice) */
 const char *gk_mod_target_name(unsigned page, unsigned target);
 void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *view);
+/* The ENV page's envelope, seconds (and 0..1 levels): 0 a drum lane (attack, decay, its decay 0..1 in v[2]: 1 natural),
+ * 1 the bass's ADSR (v[0..3] attack, decay, sustain, release), 2 the MOOG's filter contour (attack, decay, sustain). */
+unsigned gk_env_shape(unsigned target, float v[4]);
 void gk_mod_knob(unsigned page, unsigned target, unsigned knob, int delta);
 void gk_mod_dials(unsigned page, unsigned target, float pos[4]);   /* K1-K4 0..1 */
 /* GLOBAL pages (GLO): device settings, kept apart from the songs (MASTER level and swing
@@ -215,7 +237,6 @@ void gk_fx_target_set(unsigned target);
 const char *gk_fx_target_name(unsigned fx);
 /* GK page knobs: 0 drum level, 1 bass level (0..100), 2 bass cutoff (Hz). */
 void gk_track_knob(unsigned which, int delta);
-unsigned gk_track_value(unsigned which);
 /* TRACKS view (HOME): row 0 the drum track, row 1 the bass track. Edits: 0 level,
  * 1 pan, 2 sound (drum kit / bass preset), 3 reverb send. */
 struct gk_track_row { const char *name; int level, pan, send; unsigned sound_editable; };
@@ -232,9 +253,14 @@ const char *gk_song_slot_name(unsigned slot); /* NULL = empty slot */
 unsigned gk_song_slot(void);                 /* slot last loaded or saved, GK_NONE = none */
 int gk_song_save(unsigned slot);             /* 0 saved, 1 playing, <0 Flash error */
 int gk_song_load(unsigned slot);             /* 0 loaded (empty slot: new song), 1 playing, <0 error */
+/* The card's songs (GK/SONGS, bass_sd.h: gk_card_count(GK_CARD_SONGS), gk_card_name). Save: over song i, or
+ * i >= the count: a new file named from the song's name (an unnamed song becomes SONG n). */
+int gk_song_new(void);                       /* a new, empty song with the current sounds: 0, 1 playing */
+int gk_card_song_save(unsigned i);           /* 0 saved, 1 playing, -2 no card, -11 too big, <0 error */
+int gk_card_song_load(unsigned i);           /* 0 loaded, 1 playing, <0 error */
+const char *gk_card_song_now(void);          /* the card song's file last loaded or saved, "" none */
 /* Routing-task hook: copies a GK SysEx frame (F0 7D 44 41 ...). Returns 1 if
  * the frame was GK's (claimed), 0 otherwise. */
 int gk_sysex_receive(const uint8_t *m, size_t n);
 /* Flash area reserved for GK below the DX7 library (4 sectors). */
-uint32_t gk_flash_offset(void);
 #endif

@@ -28,10 +28,14 @@ static void group(const uint8_t *chunk, unsigned bits, const int16_t *dqt,
                   unsigned g, int32_t state[8], int16_t pcm[FM1_SEA_GROUP])
 {
     unsigned scale = (chunk[20 + g/2] >> ((g & 1) ? 0 : 4)) & 15;
+    /* The codes are MSB first: each is read from the (at most) two bytes it spans, not bit by bit
+     * (this runs per sample for every sampled drum voice on the FM-1). */
+    const uint8_t *codes = chunk + 28;
+    const unsigned code_bytes = FM1_SEA_FRAMES * bits / 8, mask = (1U << bits) - 1U;
     for (unsigned i = 0; i < FM1_SEA_GROUP; ++i) {
-        unsigned at = (g * FM1_SEA_GROUP + i) * bits, code = 0;
-        for (unsigned b = 0; b < bits; ++b)
-            code = (code << 1) | ((chunk[28 + (at+b)/8] >> (7-(at+b)%8)) & 1);
+        unsigned at = (g * FM1_SEA_GROUP + i) * bits, byte = at >> 3;
+        unsigned word = (unsigned)codes[byte] << 8 | (byte + 1U < code_bytes ? codes[byte + 1U] : 0U);
+        unsigned code = (word >> (16U - bits - (at & 7U))) & mask;
         int64_t sum = 0;
         for (unsigned j = 0; j < 4; ++j) sum += (int64_t)state[j] * state[4+j];
         int32_t residual = dqt[(scale << bits) + code];

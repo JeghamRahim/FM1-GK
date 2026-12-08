@@ -2,6 +2,7 @@
 #include "instrument.h"
 #include "fm1_engine_control.h"
 #include "gke.h"
+#include "gk_guard.h"
 #include <string.h>
 #ifdef FM1_HOST_TEST
 #include <stdatomic.h>
@@ -93,6 +94,7 @@ void groove_midi_clock_reset(void)
 }
 void groove_midi_init(void)
 {
+    gk_guard_boot();   /* the first app code of a start */
     memset(events, 0, sizeof events); memset(output, 0, sizeof output);
     groove_midi_defaults(&config);
     ready_seen = dropped = clock_seen = 0; groove_midi_clock_reset();
@@ -301,12 +303,6 @@ int groove_midi_local(const uint8_t *m, size_t n)
         send_event(8U + track, config.flags & 7U, data);
     }
     return 0;
-}
-void groove_midi_fader(unsigned track, unsigned value)
-{
-    if (!(config.flags & LIVE_OUT)) return;
-    uint8_t m[3] = {(uint8_t)(0xb0U | channel(track)), 7, (uint8_t)value};
-    send_event(8U + track, config.flags & 7U, m);
 }
 int groove_midi_clock_accept(unsigned source, uint8_t status)
 {

@@ -4,6 +4,7 @@
 #include "fm1_engine_control.h"
 #include "audio_output.h"
 #include "gke.h"
+#include "gk_guard.h"
 #include <string.h>
 
 #define DMA_ALIGNED __attribute__((aligned(32)))
@@ -84,6 +85,7 @@ void fm1_audio_resume(void)
 int fm1_audio_start(void)
 {
     if (initialized) return 0;
+    gk_guard_stage(GKG_AUDIO_START);
     uint32_t clock = fm1_device_clock();
     if (!clock) return -1;
     block_ticks = (uint32_t)((uint64_t)clock * FM1_BLOCK_FRAMES / FM1_AUDIO_HARDWARE_RATE);
@@ -110,6 +112,7 @@ int fm1_audio_start(void)
     fm1_device_irq_attach(FM1_AUDIO_IRQ, fm1_audio_irq, FM1_AUDIO_PRIORITY);
     FM1_ALNK_CON0 |= 1U << 11;
     initialized = 1;
+    gk_guard_stage(GKG_AUDIO_STARTED);
     return 0;
 }
 unsigned fm1_audio_load(unsigned *average, unsigned *peak)
@@ -122,6 +125,39 @@ unsigned fm1_audio_load(unsigned *average, unsigned *peak)
     if (peak) *peak = block_ticks ? (unsigned)((uint64_t)max * 1000U / block_ticks) : 0U;
     return n;
 }
+/* The CPU page's breakdown (gke_prof_read). */
+FM1_AUDIO_CODE uint32_t fm1_audio_now(void) { return FM1_AUDIO_TIMER_COUNT; }
+FM1_AUDIO_CODE uint32_t fm1_audio_since(uint32_t start) { return elapsed(start, FM1_AUDIO_TIMER_COUNT); }
+FM1_AUDIO_CODE uint32_t fm1_audio_block(void) { return block_ticks; }
+/* Measuring (SysEx 26): audio-timer ticks for N operations of each kind, interrupts off.
+ * out: block ticks, N, then integer adds, dependent float multiply-adds, float divisions,
+ * RAM reads, Flash reads 64 bytes apart (cache misses). */
+static volatile float bench_f = 1.0001f;
+static uint32_t bench_ram[256];
+FM1_AUDIO_CODE void fm1_audio_bench(uint32_t out[7])
+{
+    enum { N = 4000 };
+    out[0] = block_ticks; out[1] = N;
+    uint32_t flags = fm1_device_irq_save(), t;
+    t = FM1_AUDIO_TIMER_COUNT;
+    { volatile uint32_t a = 1; for (unsigned i = 0; i < N; ++i) a = a + i; }
+    out[2] = elapsed(t, FM1_AUDIO_TIMER_COUNT);
+    t = FM1_AUDIO_TIMER_COUNT;
+    { float x = bench_f, m = bench_f; for (unsigned i = 0; i < N; ++i) x = x * m + 0.5f; bench_f = x; }
+    out[3] = elapsed(t, FM1_AUDIO_TIMER_COUNT);
+    t = FM1_AUDIO_TIMER_COUNT;
+    { float x = bench_f; for (unsigned i = 0; i < N; ++i) x = 1.0f / (x + 1.5f); bench_f = x; }
+    out[4] = elapsed(t, FM1_AUDIO_TIMER_COUNT);
+    t = FM1_AUDIO_TIMER_COUNT;
+    { uint32_t s = 0; for (unsigned i = 0; i < N; ++i) s += ((volatile uint32_t *)bench_ram)[i & 255U]; bench_ram[0] = s; }
+    out[5] = elapsed(t, FM1_AUDIO_TIMER_COUNT);
+    t = FM1_AUDIO_TIMER_COUNT;
+    { uint32_t s = 0; const volatile uint8_t *f = (const volatile uint8_t *)0x2000000U;
+      for (unsigned i = 0; i < N; ++i) s += f[(i * 64U) & 0x7ffffU]; bench_ram[1] = s; }
+    out[6] = elapsed(t, FM1_AUDIO_TIMER_COUNT);
+    fm1_device_irq_restore(flags);
+}
+unsigned fm1_audio_permille(uint32_t ticks) { return block_ticks ? (unsigned)((uint64_t)ticks * 1000U / block_ticks) : 0U; }
 void fm1_audio_stats_read(struct fm1_audio_stats *out)
 {
     if (!out) return;

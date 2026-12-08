@@ -593,7 +593,7 @@
       await this.disconnect();signal?.throwIfAborted();const found=pairs(this.access);
       check(found.length===1,found.length?'请只连接一台 FM1':'未找到支持项目库的 FM1 USB MIDI');
       const {input,output}=found[0];
-      try {await portOperation(input,'open',signal);await portOperation(output,'open',signal);this.link=new Link(input,output,demoParse,signal);const info=await this.query(0);check(info.length===14&&info[1]===16&&((info[0]===3&&le(info,3,2)===4048)||(info[0]===4&&le(info,3,2)===4064)),'当前固件未支持这个项目库');this.projectBytes=le(info,3,2);await this.extensions();return info;}
+      try {await portOperation(input,'open',signal);await portOperation(output,'open',signal);this.link=new Link(input,output,demoParse,signal);const info=await this.query(0);check(info.length===14&&((info[0]===5&&info[1]===0)||(info[1]===16&&((info[0]===3&&le(info,3,2)===4048)||(info[0]===4&&le(info,3,2)===4064)))),'当前固件未支持这个项目库');this.groove=info[0]===5;this.projectBytes=le(info,3,2);await this.extensions();return info;}
       catch(e){if(this.link)await this.disconnect().catch(()=>{});else await closePorts(input,output).catch(()=>{});throw e;}
     }
     async disconnect(){if(this.link)await this.link.close();this.link=null;this.projectBytes=0;this.tuningBytes=0;}
@@ -606,8 +606,10 @@
       } catch(error){if(error.deviceCode!==71)throw error;}
       try {
         const info=await this.query(22);
-        check(info.length===9&&info[0]===1&&info[1]===128&&info[2]===4&&info[3]<=1&&le(info,4,4)===446464&&(info[8]&~3)===0,'设备扩展能力回复无效');
-        this.programs=128;this.sampleCapacity=446464;this.bankAvailable=!!info[3];this.trackRoles=!!(info[8]&1);this.extendedDelay=!!(info[8]&2);
+        /* Groove Keystone (no DX7 banks) reports its own sample limit, below its songs and presets; GK with
+         * 16 drum lanes adds a tenth byte (its sample-bank format, SYSEX.md), read by the GK app. */
+        check((info.length===9||(this.groove&&info.length===10))&&info[0]===1&&info[1]===128&&(this.groove?info[2]===0&&info[3]===0&&le(info,4,4)===212992:info[2]===4&&info[3]<=1&&le(info,4,4)===446464)&&(info[8]&~3)===0,'设备扩展能力回复无效');
+        this.programs=128;this.sampleCapacity=le(info,4,4);this.bankAvailable=!!info[3];this.trackRoles=!!(info[8]&1);this.extendedDelay=!!(info[8]&2);
       } catch(error){if(error.deviceCode!==71)throw error;}
     }
     projectPayload(bytes){

@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 #include "fm1_engine_control.h"
+#include "gk_guard.h"
 #include "fm1_device.h"
 #include "instrument.h"
 #include "sampledrum.h"
-#include "fm_patch.h"
 #include <string.h>
 #include "gk_flash.h"
 
@@ -16,7 +16,10 @@ struct sample_entry {
 };
 /* Version 1 (M-VAVE): a 512-byte header with 16 entries, pads 1-8 used.
  * Version 2 (Groove Keystone): a 1024-byte header with 32 entries, four
- * groups of 8 pads (one drum kit each); one group is bound at a time. */
+ * groups of 8 pads (one drum kit each); one group is bound at a time.
+ * Version 3 (Groove Keystone, 16 sounds a kit): as version 2, two groups of 16 pads.
+ * A kit from the SD card (GK/DRUMS/<NAME>.GKK, tools/kits/gkkit.c) is such a bank with its first group only and
+ * the kit's name in the padding: "GKK1" and 16 bytes (NUL padded), the rest of the padding zero. */
 static struct sample_header {
     uint32_t magic, version, bytes, crc, commit, rate, reserved[2];
     struct sample_entry entry[32];
@@ -24,8 +27,9 @@ static struct sample_header {
 } header;
 _Static_assert(sizeof header == 1024, "sample bank header");
 enum { V1_HEADER = 512, V1_ENTRIES = 16, GROUPS = 4 };
-static unsigned header_bytes(void) { return header.version == 2 ? sizeof header : V1_HEADER; }
-static unsigned entries(void) { return header.version == 2 ? 32U : V1_ENTRIES; }
+static unsigned header_bytes(void) { return header.version >= 2 ? sizeof header : V1_HEADER; }
+static unsigned entries(void) { return header.version >= 2 ? 32U : V1_ENTRIES; }
+static unsigned group_pads(void) { return header.version == 3 ? 16U : SAMPLE_DRUM_PADS; }
 static unsigned state, total, position, group;
 static uint32_t checksum, changed_at;
 static uint32_t crc32(uint32_t crc, unsigned offset, const uint8_t *p, unsigned bytes)
@@ -54,13 +58,19 @@ static void unbind(void)
 }
 static int valid(void)
 {
-    if (header.magic != 0x53314d46U || (header.version != 1 && header.version != 2) || header.commit ||
+    if (header.magic != 0x53314d46U || (header.version < 1 || header.version > 3) || header.commit ||
         header.rate != 32000 || header.bytes < header_bytes() ||
         header.bytes > GROOVE_SAMPLE_BYTES || header.reserved[0] || header.reserved[1])
         return 0;
-    /* Padding: v1 bytes 480-511 (after 16 entries), v2 the last 96 bytes. */
+    /* Padding: v1 bytes 480-511 (after 16 entries), v2 the last 96 bytes (a card kit's name first). */
     const uint8_t *raw = (const uint8_t *)&header;
     unsigned pad_from = 32U + entries() * (unsigned)sizeof(struct sample_entry);
+    if (header.version >= 2 && !memcmp(header.padding, "GKK1", 4)) {
+        if (header.padding[19]) return 0;
+        for (unsigned n = 4; n < 19; ++n)
+            if (header.padding[n] && (header.padding[n] < 32 || header.padding[n] > 126)) return 0;
+        pad_from += 20U;
+    }
     for (unsigned i = pad_from; i < header_bytes(); ++i)
         if (raw[i])
             return 0;
@@ -94,10 +104,10 @@ static int bind(void)
     const uint8_t *mapped = mapped_data();
     if (!mapped)
         return GROOVE_PROJECT_INVALID;
-    if (group * SAMPLE_DRUM_PADS >= entries()) group = 0;
+    if (group * group_pads() >= entries()) group = 0;
     fm1_engine_pause();
-    for (unsigned i = 0; i < SAMPLE_DRUM_PADS; ++i) {
-        const struct sample_entry *s = &header.entry[group * SAMPLE_DRUM_PADS + i];
+    for (unsigned i = 0; i < SAMPLE_DRUM_PADS; ++i) {   /* (the sample drum instrument: the group's first 8 pads) */
+        const struct sample_entry *s = &header.entry[group * group_pads() + i];
         (void)sampledrum_bind(i, s->frames ? mapped + s->offset : NULL, s->bytes, s->frames,
                               s->name);
     }
@@ -105,8 +115,20 @@ static int bind(void)
     state = 2;
     return 0;
 }
+/* The engine (sdk/lib) has just made its eight tracks' synths: 32 KB of a heap that USB and
+ * Bluetooth need, for sounds that never play (gke_render makes all of Groove Keystone's). Turning a
+ * track off releases its synth (its settings are kept, about 250 bytes). Nothing turns them on. */
+void groove_tracks_release(void)
+{
+#if !defined(FM1_OPEN_WEB) && !defined(FM1_HOST_TEST)
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t)
+        if (groove_track_role(t) != GROOVE_TRACK_OFF) (void)groove_track_role_set(t, GROOVE_TRACK_OFF);
+#endif
+}
 void groove_samples_init(void)
 {
+    gk_guard_stage(GKG_SAMPLES_INIT);
+    groove_tracks_release();
     unbind();
     state = total = position = 0;
     checksum = ~0U;
@@ -161,22 +183,26 @@ unsigned groove_samples_size(void)
 {
     return state == 2 ? total : 0;
 }
-const char *groove_samples_name(unsigned pad)
-{
-    const struct sample_entry *s = &header.entry[group * SAMPLE_DRUM_PADS + (pad & 7U)];
-    return state == 2 && pad < SAMPLE_DRUM_PADS && s->frames ? s->name : NULL;
-}
 unsigned groove_samples_groups(void)
 {
-    return state == 2 ? (header.version == 2 ? GROUPS : 1U) : 0U;
+    return state == 2 ? (header.version == 3 ? 2U : header.version == 2 ? GROUPS : 1U) : 0U;
+}
+unsigned groove_samples_pads(void)
+{
+    return state == 2 && header.version >= 2 ? group_pads() : SAMPLE_DRUM_PADS;
 }
 const char *groove_samples_group_name(unsigned g)
 {
     if (g >= groove_samples_groups()) return NULL;
-    const struct sample_entry *s = &header.entry[g * SAMPLE_DRUM_PADS];
+    const struct sample_entry *s = &header.entry[g * group_pads()];
     return s->frames ? s->name : NULL;
 }
-/* Groove Keystone engine: one bound entry (group x 8 + pad) as mapped Flash. 0 ok. */
+/* A card kit's name (the bank came from GK/DRUMS on the SD card), or NULL. */
+const char *groove_samples_kit_name(void)
+{
+    return state == 2 && header.version >= 2 && !memcmp(header.padding, "GKK1", 4) ? (const char *)header.padding + 4 : NULL;
+}
+/* Groove Keystone engine: one bound entry (group x groove_samples_pads() + pad) as mapped Flash. 0 ok. */
 int groove_samples_entry(unsigned index, const uint8_t **data, uint32_t *bytes, uint32_t *frames)
 {
     *data = NULL; *bytes = *frames = 0;
@@ -187,15 +213,6 @@ int groove_samples_entry(unsigned index, const uint8_t **data, uint32_t *bytes, 
     if (!mapped) return -1;
     *data = mapped + s->offset; *bytes = s->bytes; *frames = s->frames;
     return 0;
-}
-int groove_samples_group(unsigned g)
-{
-    if (g >= groove_samples_groups()) return GROOVE_PROJECT_INVALID;
-    if (g == group) return 0;
-    group = g;   /* voices still sounding keep playing their (still mapped) samples */
-    int r = bind();
-    if (r) state = 4;
-    return r;
 }
 int groove_samples_begin(unsigned bytes)
 {
@@ -273,7 +290,7 @@ int groove_samples_finish(void)
         r = bind();
     if (r)
         state = 4;
-    else groove_fm_library_init();
+
     return r;
 }
 void groove_samples_cancel(void)

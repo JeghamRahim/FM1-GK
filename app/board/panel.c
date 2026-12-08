@@ -5,10 +5,13 @@
 #include "fm1_device.h"
 #include "fm1_input.h"
 #include "fm1_lcd_hw.h"
+#include "gk_sd.h"
+#include "gk_guard.h"
 #include "lcd.inc"
 
 static uint8_t controls_started;
-uint8_t fm1_io_trs_midi_enabled(void) { return 1U; }
+/* (also the first thing the engine's USB / Bluetooth start asks: the guard marks it) */
+uint8_t fm1_io_trs_midi_enabled(void) { gk_guard_stage(GKG_IO_START); return 1U; }
 
 void fm1_controls_init(void)
 {

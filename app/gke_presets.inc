@@ -74,13 +74,11 @@ static const struct gke_fx_preset gke_fx_presets[4][10] = {
      {"DARK GRIT", {0.7f, 0.2f, 0.5f}, 0, 0.0f, 4500.0f},
      {"LO-FI", {0.35f, 0.15f, 0.6f}, 0, 0.0f, 4500.0f}},
 };
-static const float gke_divs[GKE_DIVS] = {0.125f, 0.25f, 0.375f, 0.333333f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f};
-static const char *const gke_div_names[GKE_DIVS] = {"1/32", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4", "1/4D", "1/2"};
 static const struct gke_kit gke_kits[GKE_KITS] = {
-    {"POP", 0, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12}, {"KICK", "KICK SOFT", "SNARE", "SNARE SOFT", "STICK", "SNAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "TAMB", "COWBELL"}},
-    {"EDM", 2, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12}, {"KICK", "KICK 2", "SNARE", "SNARE 2", "TICK", "CLAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "SHAKER", "TRIANGLE"}},
-    {"FUNK", 5, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12}, {"KICK", "KICK 2", "SNARE", "SNARE 2", "STICK", "SNAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "TAMB", "COWBELL"}},
-    {"LO-FI", 6, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12}, {"KICK", "KICK 2", "SNARE", "SNARE 2", "TICK", "SNAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "TAMB", "COWBELL"}},
-    {"808 ENGINE", 8, 1, 13, 1.0f, {0, 2, 9, 10, 11, 4, 5, 6, 8, 12, 15, 14, 16}, {0, 1, 7, 8, 6, 2, 4, 9}, {"BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CY", "CB", "MA", "CL"}},
-    {"909 ENGINE", 9, 2, 11, 1.7f, {0, 2, 9, 10, 11, 4, 5, 6, 8, 12, 13}, {0, 1, 7, 8, 6, 2, 4, 9}, {"BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CR", "RD"}},
+    {"POP", 0, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12, 1, 3, 4, 7, 10, 13, 14, 15}, {"KICK", "KICK SOFT", "SNARE", "SNARE SOFT", "STICK", "SNAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "TAMB", "COWBELL"}},
+    {"EDM", 2, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12, 1, 3, 4, 7, 10, 13, 14, 15}, {"KICK", "KICK 2", "SNARE", "SNARE 2", "TICK", "CLAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "SHAKER", "TRIANGLE"}},
+    {"FUNK", 5, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12, 1, 3, 4, 7, 10, 13, 14, 15}, {"KICK", "KICK 2", "SNARE", "SNARE 2", "STICK", "SNAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "TAMB", "COWBELL"}},
+    {"LO-FI", 6, 0, 16, 1.0f, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, {0, 2, 6, 8, 5, 9, 11, 12, 1, 3, 4, 7, 10, 13, 14, 15}, {"KICK", "KICK 2", "SNARE", "SNARE 2", "TICK", "SNAP", "HAT CL", "HAT PD", "HAT OP", "TOM LO", "TOM MID", "TOM HI", "CRASH", "RIDE", "TAMB", "COWBELL"}},
+    {"808 ENGINE", 8, 1, 16, 1.0f, {0, 2, 9, 10, 11, 4, 5, 6, 8, 12, 15, 14, 16, 7, 13, 3}, {0, 1, 7, 8, 6, 2, 4, 9, 12, 15, 5, 13, 3, 14, 11, 10}, {"BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CY", "CB", "MA", "CL", "PH", "RD", "S2"}},
+    {"909 ENGINE", 9, 2, 16, 1.7f, {0, 2, 9, 10, 11, 4, 5, 6, 8, 12, 13, 7, 14, 15, 16, 3}, {0, 1, 7, 8, 6, 2, 4, 9, 14, 15, 5, 11, 3, 10, 12, 13}, {"BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CR", "RD", "PH", "SH", "CB", "CL", "S2"}},
 };

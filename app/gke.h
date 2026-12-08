@@ -60,6 +60,9 @@ struct gke_sound {
     /* GK only: the bass's analogue filter (a 4-pole transistor ladder): type 0 off, LP24,
      * LP12, BP, HP; cutoff Hz, resonance 0..1 (sings near 1), drive 0..1. */
     uint8_t ftype; float fcut, fres, fdrive;
+    /* GK only, the MOOG engine (a Minimoog Model D style voice): its filter contour's attack (s) and sustain (0..1 of
+     * the contour amount), and how far the cutoff follows the keyboard (0 none, 1 a full octave per octave). */
+    float mfa, mfs, mkb;
 };
 enum { GKE_FILT_OFF, GKE_FILT_LP24, GKE_FILT_LP12, GKE_FILT_BP, GKE_FILT_HP, GKE_FILT_TYPES };
 void gke_filter_defaults(struct gke_sound *s);
@@ -76,13 +79,12 @@ unsigned gke_kits_count(void);
 const struct gke_kit *gke_kit(unsigned i);
 unsigned gke_fx_presets_count(unsigned fx);
 const struct gke_fx_preset *gke_fx_preset(unsigned fx, unsigned i);
-const char *gke_div_name(unsigned i);
-unsigned gke_divs_count(void);
 
 /* The web app's defaultSong() sounds. */
 void gke_defaults(struct gke_sound *s);
 void gke_bass_load(struct gke_sound *s, unsigned preset);   /* setBassPreset */
 void gke_kit_load(struct gke_sound *s, unsigned kit);       /* setKit: lanes get the kit's sounds */
+void gke_lane_defaults(struct gke_sound *s, unsigned lane); /* a new song's lane, with its kit's sound */
 void gke_fx_load(struct gke_sound *s, unsigned fx, unsigned preset);
 void gke_reverb_character(struct gke_fx *f);   /* the reverb type's modulation, diffusion and bass decay */
 
@@ -94,6 +96,11 @@ enum { GKE_FIELD_FLOAT, GKE_FIELD_U8, GKE_FIELD_I8 };
 struct gke_field { void *p; uint8_t kind; int32_t scale; float lo, hi; };
 typedef void (*gke_field_fn)(void *ctx, const struct gke_field *f);
 unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx);   /* returns the count */
+unsigned gke_fields_v3(struct gke_sound *s, gke_field_fn fn, void *ctx);   /* the older list, with the delay's settings */
+/* The lanes the lists enumerate (GK_LANES; GK_LANES_OLD for songs, presets and the web app before 16 lanes):
+ * set, returns the previous count. */
+unsigned gke_fields_lanes(unsigned n);
+int gke_field_is_dropped(const struct gke_sound *s, const void *p);          /* a delay setting (not in gke_fields) */
 /* A track's EQ response in dB at n log-spaced frequencies lo..hi Hz (control task). */
 void gke_eq_curve(const struct gke_track *t, float lo, float hi, unsigned n, float *db);
 int32_t gke_field_get(const struct gke_field *f);
@@ -132,10 +139,6 @@ unsigned gke_ext_tempo10(void);   /* the followed MIDI clock's tempo x 10, 0 = n
 /* Control task. */
 void gke_init(const struct gk_pattern (*patterns)[GK_SLOTS]);
 void gke_publish(const struct gke_sound *s);    /* new settings to the audio */
-/* The delay line's buffer lent to the control task for a moment (song loading): the
- * delay is silent until it comes back cleared. NULL if too small or already lent. */
-void *gke_delay_borrow(size_t bytes);
-void gke_delay_return(void);
 /* Sampled kit: bind 8 SEA5 pads (lane order) or NULL, copied into RAM. */
 void gke_samples_bind(const uint8_t *const data[GK_LANES], const uint32_t bytes[GK_LANES], const uint32_t frames[GK_LANES]);
 
@@ -162,11 +165,27 @@ void gke_rec_skip(unsigned tick, unsigned lanes);  /* the lanes (8 = bass) playe
 void gke_drum_hit(unsigned lane, unsigned velocity);
 void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release that note */
 unsigned gke_arp_count(void);                   /* bass notes the arpeggiator holds */
-unsigned gke_hits_take(void);                   /* lanes (bits 0-7) and bass (bit 8) played since the last call */
-unsigned gke_reduction_db(unsigned which);       /* 0 drum comp, 1 bass comp, 2 limiter, 3.. lane 1..8 comp; dB */
+unsigned gke_hits_take(void);                   /* lanes (bits 0-15) and bass (bit 16) played since the last call */
+unsigned gke_bass_now(void);                    /* the bass note sounding, 255 none */
 unsigned gke_reduction_x10(unsigned which);      /* the same in tenths of a dB */
 int gke_meter_db(unsigned which);                /* 0 drum, 1 bass track: its peak level, dBFS (-60..0) */
 
 /* Audio interrupt: FM1_BLOCK_FRAMES stereo Q23 frames. */
 FM1_AUDIO_CODE void gke_render(int32_t *out);
+/* The CPU page's breakdown of the slowest block since gke_prof_reset (FM-1 only; the web build reads 0s):
+ * per mille of a block for the triggers and MIDI, the drum voices, the bass and click, the lane compressors,
+ * the strips and meters, the FX, the limiter; and the drum voices sounding in that block. */
+enum { GKE_PROF_SETUP, GKE_PROF_DRUMS, GKE_PROF_BASS, GKE_PROF_COMP, GKE_PROF_STRIPS, GKE_PROF_FX, GKE_PROF_OUT, GKE_PROF_N };
+void gke_prof_read(unsigned permille[GKE_PROF_N], unsigned *voices);
+void gke_prof_reset(void);
+/* Measuring only (SysEx 25; 0 = normal): parts of the engine skipped, to time them. */
+enum { GKE_BYPASS_FX = 1, GKE_BYPASS_STRIPS = 2, GKE_BYPASS_COMP = 4, GKE_BYPASS_SENDS = 8, GKE_BYPASS_TONE = 16, GKE_BYPASS_VOICES = 32, GKE_BYPASS_FETCH = 64 };
+extern volatile uint8_t gke_debug_bypass;
+#if defined(GK_SD) && GK_SD
+/* the guitar basses' sample sets (app/bass_smp.h, app/board/bass_sd.c): the control task's view */
+struct bsmp_link; struct bsmp_mem;
+extern struct bsmp_link gke_bsmp_link;
+struct bsmp_mem *gke_bsmp_mem(void);   /* over the plucked strings' memory: bsmp_link.state 1 before writing it */
+unsigned gke_bass_want(void);          /* the bass preset published, if a guitar bass (GKE_GTR), else 255 */
+#endif
 #endif

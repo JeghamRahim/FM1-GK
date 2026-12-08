@@ -80,8 +80,7 @@ function Test-Firmware {
         'audio_app_usb_microphone_enable','audio_app_usb_speaker_enable',
         'connectivity_audio_usb_microphone_enable','connectivity_audio_usb_speaker_enable')
     $required += @('audio_app_bluetooth_open','sbc_decoder','sbc_hwaccel','avdtp_packet_handler','bt_get_local_name','bt_get_mac_addr',
-        'fm1_bluetooth_configure','fm1_bluetooth_get_status',
-        'groove_tuning_capture','groove_tuning_apply','groove_project_apply_edit')
+        'fm1_bluetooth_configure','fm1_bluetooth_get_status')   # (GK keeps no engine projects: their tuning and edit hooks are not linked)
     foreach ($name in $required) { if (!$info.ContainsKey($name)) { throw "Required runtime symbol absent: $name" } }
     # Incoming connections also work with inert client stubs. Require the
     # fixed SDK's real discovery paths for A2DP reconnect and BLE HOST.
@@ -343,7 +342,7 @@ foreach ($file in Get-ChildItem -LiteralPath $sdk -Recurse -Force -File) {
     }
 }
 $variantName = 'release'
-$variant = [pscustomobject]@{user_bytes=348160; frozen='sdk/lib/libfm1_engine.a'; update_family=7}
+$variant = [pscustomobject]@{user_bytes=286720; frozen='sdk/lib/libfm1_engine.a'; update_family=7}
 $include = @('sdk/include','sdk/include/libc','app/synth','sdk/config','app','app/board')
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'app') -Recurse -File |
     Where-Object { $_.Extension -in @('.c','.S') -and !$_.FullName.StartsWith(([IO.Path]::GetFullPath((Join-Path $root 'app/synth'))+'\'),[StringComparison]::OrdinalIgnoreCase) } | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length+1).Replace('\','/') })
@@ -379,7 +378,7 @@ try {
         if ($source -eq 'app/board/panel.c') { $options += @('-fno-lto','-fno-pic') }
         $options += @('-fwrapv','-fno-fast-math','-ffp-contract=off')
         # Storage and screen run only from control; keep audio DSP on O2.
-        if ($source -in @('app/project.c','app/transfer.c','app/samples.c','app/screen.c','app/presets.c','app/midi_router.c','app/fm_factory.c','app/fm_library.c')) { $options += '-Oz' }
+        if ($source -in @('app/project.c','app/transfer.c','app/samples.c','app/screen.c','app/midi_router.c','app/fm_library.c')) { $options += '-Oz' }
         if ($source -eq 'app/screen.c') { $options += '-fno-inline-functions' }
         $arguments = @($options) + @('-MMD','-MF',($output + '.d'),'-c',$inputFile,'-o',$output)
         Write-Host "Compile $source"

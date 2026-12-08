@@ -56,8 +56,6 @@ for (const list of FX) {
   out.push('    {' + list.map(x => `{${str(x.n)}, {${x.p.map(f).join(', ')}}, ${x.ir ? IRS.indexOf(x.ir) : 0}, ${f(x.pd ?? 0)}, ${f(x.tone ?? 4500)}}`).join(',\n     ') + '},');
 }
 out.push('};');
-out.push(`static const float gke_divs[GKE_DIVS] = {${DIVS.map(d => f(d[1])).join(', ')}};`);
-out.push(`static const char *const gke_div_names[GKE_DIVS] = {${DIVS.map(d => str(d[0])).join(', ')}};`);
 const laneRoles = ['kick', 'snare', 'chh', 'ohh', 'clap', 'ltom', 'htom', 'crash'];
 out.push('static const struct gke_kit gke_kits[GKE_KITS] = {');
 for (const k of KITS) {

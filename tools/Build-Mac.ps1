@@ -8,8 +8,10 @@
 #   pwsh -NoProfile -File tools/Build-Mac.ps1 -Toolchain ~/.cache/gk-tools/jl253/pi32
 #   -Package -SourceUrl https://...: also the workbench page with this firmware inside
 #   (build/official-web/FM1-Official-Open-Source.html; its Device Update flashes it).
+#   -Sd: with the m-card's microSD (GK_SD=1, app/board/gk_sd.h): its check after the logo, and the sampled bass
+#   from the card. Both builds have the same 280 KiB user area (app/instrument.h).
 [CmdletBinding()]
-param([string]$Toolchain = $env:FM1_PI32_TOOLCHAIN, [string]$Wine = $env:FM1_WINE, [switch]$Package, [string]$SourceUrl = $env:FM1_SOURCE_URL)
+param([string]$Toolchain = $env:FM1_PI32_TOOLCHAIN, [string]$Wine = $env:FM1_WINE, [switch]$Package, [string]$SourceUrl = $env:FM1_SOURCE_URL, [switch]$Sd)
 $ErrorActionPreference = 'Stop'
 if (!$Toolchain) { throw 'Pass -Toolchain (the JieLi 2.5.3 pi32 folder) or set FM1_PI32_TOOLCHAIN.' }
 if (!$Wine) { foreach ($w in @('wine', 'wine64')) { $c = Get-Command $w -ErrorAction SilentlyContinue; if ($c) { $Wine = $c.Source; break } } }
@@ -25,6 +27,9 @@ $edits = [ordered]@{
     "`$sdk + '\'" = "`$sdk + '/'"
     "`$root + '\build\'" = "`$root + '/build/'"
     "'app/synth'))+'\'" = "'app/synth'))+'/'"
+}
+if ($Sd) {   # the SD code in (the user area is the same in both builds: app/instrument.h)
+    $edits["'-D__GCC_PI32V2__'"] = "'-D__GCC_PI32V2__','-DGK_SD=1'"
 }
 foreach ($e in $edits.GetEnumerator()) {
     if (!$text.Contains($e.Key)) { throw "sdk/Build.ps1 changed: cannot adapt '$($e.Key)'" }

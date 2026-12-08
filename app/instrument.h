@@ -190,13 +190,11 @@ int groove_arrangement_capture(struct groove_project *p);
 int groove_arrangement_tuning_capture(struct groove_tuning t[GROOVE_TRACKS]);
 int groove_arrangement_tuning_apply(const struct groove_tuning t[GROOVE_TRACKS]);
 
-enum { GROOVE_PROJECT_SLOTS = 16, GROOVE_PROJECT_BYTES = 4064,
-       GROOVE_PROJECT_LEGACY_BYTES = 4048 };
-/* Optional tuning block after an exported/imported project: magic 'FM1T'
- * (0x54314d46, little-endian), 8 x 24 B tables, then ~CRC-32 of the first 196
- * bytes. Exports append it when the capacity allows; imports accept either size. */
-enum { GROOVE_TUNING_BLOCK_BYTES = 200,
-       GROOVE_PROJECT_TUNED_BYTES = GROOVE_PROJECT_BYTES + GROOVE_TUNING_BLOCK_BYTES };
+#ifndef GK_SD
+#define GK_SD 0
+#endif
+/* The engine's project (struct groove_project): Groove Keystone keeps none in Flash (its songs are its own). */
+enum { GROOVE_PROJECT_BYTES = 4064 };
 void groove_project_arp_defaults(struct groove_project *p);
 enum { GROOVE_PROJECT_EMPTY = 1, GROOVE_PROJECT_INVALID = -7,
        GROOVE_PROJECT_MEMORY = -8, GROOVE_PROJECT_TUNING_SPACE = -9 };
@@ -216,23 +214,8 @@ void groove_project_init(void);
 /* Incremental CRC-32: start with ~0U and complement the final result. */
 uint32_t groove_crc32(uint32_t crc, const void *data, unsigned bytes);
 void groove_project_poll(void);
-unsigned groove_project_slot(void);
-uint32_t groove_project_revision(void);
-int groove_project_save_slot(unsigned slot);
-int groove_project_load_slot(unsigned slot);
-int groove_project_info(unsigned slot, char name[13]);
 void groove_project_name(char name[13]);
-void groove_project_rename(unsigned character, char value);
 void groove_project_metadata(const struct groove_project *p); /* audio gate held */
-/* File transfers use the current working project, without writing Flash. */
-int groove_project_import(const uint8_t *bytes, unsigned length);
-int groove_project_export(uint8_t *bytes, unsigned capacity);
-/* Read-only factory projects. Building only writes the caller's
- * snapshot; loading changes RAM and supports undo, never writes user slots. */
-enum { GROOVE_FACTORY_PROJECTS = 16 };
-const char *groove_factory_name(unsigned index);
-int groove_factory_build(unsigned index, struct groove_project *project);
-int groove_factory_load(unsigned index);
 /* Bluetooth master preserves audio preference and MIDI role while disabled. */
 enum { GROOVE_RADIO_ON = 1, GROOVE_RADIO_AUDIO = 2, GROOVE_RADIO_MIDI = 4,
        GROOVE_RADIO_ALL = 7 };
@@ -323,42 +306,35 @@ void groove_sequence_keep_transport(unsigned restore);
 unsigned groove_lock_parameter_count(unsigned track);
 const char *groove_lock_parameter_name(unsigned track, unsigned parameter);
 struct groove_project *groove_project_scratch(void); /* control-only, transient */
-/* Project sectors stay at 0..68 KiB; a single shared 272 KiB sample bank follows.
- * Groove Keystone: the user area is 184 KiB smaller than M-VAVE's (340 KiB, not 524)
- * so the GK firmware fits; it ends where it did, so the sectors counted from its end
- * (tuning, DX7 library, GK scenes, songs, presets) keep their places in Flash. */
-enum { GROOVE_SAMPLE_OFFSET = 69632, GROOVE_SAMPLE_BYTES = 278528,
+/* The user area (280 KiB, GROOVE_FLASH_BYTES): the device settings (sector 0) and their staging copy (1), then
+ * the 272 KiB sample bank. It ends where M-VAVE's (524 KiB) and the older GK firmware's (340 KiB, with 16 project
+ * slots) ended, so the sample bank and every sector counted from the end keep their places in Flash. */
+enum { GROOVE_SETTINGS_SECTORS = 2, GROOVE_SAMPLE_OFFSET = GROOVE_SETTINGS_SECTORS * 4096, GROOVE_SAMPLE_BYTES = 278528,
        GROOVE_FLASH_BYTES = GROOVE_SAMPLE_OFFSET + GROOVE_SAMPLE_BYTES };
-/* Five final sectors hold the four DX7 banks and tuning/session preferences.
- * New sample transfers stop before them. Larger legacy banks stay readable;
- * writes to overlapping extension storage are rejected before erasing Flash. */
-enum { GROOVE_TUNING_OFFSET = GROOVE_FLASH_BYTES - 4096,
-       GROOVE_LIBRARY_OFFSET = GROOVE_TUNING_OFFSET - 4 * 4096,
-       GROOVE_SAMPLE_LIMIT = GROOVE_LIBRARY_OFFSET - GROOVE_SAMPLE_OFFSET,
-       /* Groove Keystone: two sectors below the DX7 library hold the working song
-        * (one image of 4 KB each, written in turn).
-        * New sample banks stop before them; older, larger banks stay readable and
-        * GK then refuses to write over them. */
-       GROOVE_GK_OFFSET = GROOVE_LIBRARY_OFFSET - 2 * 4096,
+/* The last five sectors held M-VAVE's four DX7 banks and tuning; GK leaves them unused (its sectors below keep
+ * their places). New sample transfers stop before GK's sectors; older, larger banks stay readable and GK then
+ * refuses to write over them. */
+enum { GROOVE_RESERVED_OFFSET = GROOVE_FLASH_BYTES - 5 * 4096,
+       /* Two sectors below them hold the working song (one image of 4 KB each, written in turn). */
+       GROOVE_GK_OFFSET = GROOVE_RESERVED_OFFSET - 2 * 4096,
        /* Below them, 8 GK song slots of one sector each. */
        GROOVE_GK_SONGS_OFFSET = GROOVE_GK_OFFSET - 8 * 4096,
        /* Below them, one sector of GK user presets (8 bass sounds, 8 drum kits). */
        GROOVE_GK_PRESETS_OFFSET = GROOVE_GK_SONGS_OFFSET - 4096,
        GROOVE_GK_SAMPLE_LIMIT = GROOVE_GK_PRESETS_OFFSET - GROOVE_SAMPLE_OFFSET };
-/* Finish any committed shared journal before starting a new transaction. */
-int groove_storage_prepare(void);
 void groove_samples_init(void);
+void groove_tracks_release(void);   /* the FM-1: the engine's track synths off (samples.c) */
 void groove_samples_poll(void);
 void groove_samples_stop(void); /* gate already held */
 unsigned groove_samples_status(void); /* 0 empty, 1 validating, 2 ready, 3 receiving, 4 error */
 unsigned groove_samples_size(void);
 /* Name of a sample pad (0..7) in the ready bank, or NULL. */
-const char *groove_samples_name(unsigned pad);
 /* Groove Keystone banks (version 2) hold 4 groups of 8 pads; one is bound. */
-unsigned groove_samples_groups(void);                  /* 0 not ready, 1 (version 1) or 4 */
+unsigned groove_samples_groups(void);                  /* 0 not ready, 1 (version 1), 4 (version 2) or 2 (version 3) */
+unsigned groove_samples_pads(void);                    /* pads a group: 8, or 16 (version 3) */
 const char *groove_samples_group_name(unsigned group); /* its first pad's name, or NULL */
+const char *groove_samples_kit_name(void);   /* the SD card kit the bank holds (GK/DRUMS), or NULL */
 int groove_samples_entry(unsigned index, const uint8_t **data, uint32_t *bytes, uint32_t *frames);
-int groove_samples_group(unsigned group);              /* bind that group to pads 1-8 */
 int groove_samples_begin(unsigned bytes);
 int groove_samples_write(unsigned offset, const uint8_t *data, unsigned bytes);
 int groove_samples_finish(void);
@@ -379,11 +355,8 @@ void groove_midi_clock_reset(void);
 void groove_midi_poll(void);
 void groove_midi_panic(void);
 int groove_midi_local(const uint8_t *message, size_t bytes);
-void groove_midi_fader(unsigned track, unsigned value);
 unsigned groove_midi_setting(unsigned track, unsigned parameter);
 void groove_settings_midi(unsigned track, unsigned parameter, int delta);
-/* parameter 0 role, 1 input channel. Changes retain all eight project rows. */
-int groove_settings_track(unsigned track, unsigned parameter, int delta);
 int groove_midi_clock_accept(unsigned source, uint8_t status);
 uint32_t groove_midi_dropped(void);
 FM1_DSP_CODE unsigned groove_midi_mode(unsigned track);

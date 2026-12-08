@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 /* Browser platform adapter: in-memory display, storage and MIDI input. */
-#include "fm_patch.h"
 #include "internal.h"
 #include "sampledrum.h"
 #include "fm1_sea.h"
@@ -21,7 +20,7 @@ enum { FLASH_BYTES = GROOVE_FLASH_BYTES, MIDI_QUEUE = 64, STATE_BYTES = 225 };
 static struct fm1_controls controls;
 static uint16_t pixels[240 * 240];
 static uint8_t leds[41], flash[FLASH_BYTES], state[STATE_BYTES];
-static uint8_t file_buffer[GROOVE_PROJECT_TUNED_BYTES];
+static uint8_t file_buffer[4096];   /* MIDI and SysEx from the page */
 static uint32_t now_ms, frame_revision, frame_dirty, flash_revision;
 static uint64_t frames;
 static unsigned gate, midi_read, midi_write, midi_reset;
@@ -34,8 +33,6 @@ static uint8_t *sample_encoded;
 static unsigned sample_frames, sample_bytes;
 extern void groove_screen_snapshot(uint8_t state[8]);
 extern int groove_screen_open(unsigned target);
-extern int groove_screen_preset(unsigned slot);
-extern unsigned groove_screen_preset_position(void);
 
 void fm1_web_pause(void) { ++gate; }
 void fm1_web_resume(void) { if (gate) --gate; }
@@ -264,7 +261,7 @@ EXPORT("sim_release") void sim_release(void)
 }
 EXPORT("sim_clear") void sim_clear(void)
 {
-    /* Clear project slots and their staging sector, not the sample bank.
+    /* Clear the settings and their staging sector, not the sample bank or GK's songs.
      * Keep the monitor setting when restarting the browser instruments. */
     unsigned level = controls.knob;
     memset(flash, 255, GROOVE_SAMPLE_OFFSET); ++flash_revision;
@@ -288,50 +285,22 @@ EXPORT("sim_open") int sim_open(unsigned target)
     fm1_web_control();
     return result;
 }
-EXPORT("sim_preset") int sim_preset(unsigned slot)
-{
-    /* The panel loader retires Normal keys and retains live Play pitches. */
-    int result = groove_screen_preset(slot);
-    fm1_web_control();
-    return result;
-}
-extern const char *groove_screen_web_knobs(void);
-extern unsigned groove_screen_web_first(void);
-extern int groove_screen_web_step(unsigned step, unsigned toggle);
-extern const void *groove_screen_web_targets(void);
-extern unsigned groove_screen_web_target_count(void), groove_screen_web_context(void), groove_screen_web_mask(void);
-extern int groove_screen_web_adjust(unsigned context, unsigned action, unsigned index, unsigned owner, int delta);
-extern void groove_screen_web_fine(unsigned fine);
-EXPORT("sim_lcd_targets") const void *sim_lcd_targets(void) { return groove_screen_web_targets(); }
-EXPORT("sim_lcd_count") unsigned sim_lcd_count(void) { return groove_screen_web_target_count(); }
-EXPORT("sim_lcd_context") unsigned sim_lcd_context(void) { return groove_screen_web_context(); }
-EXPORT("sim_lcd_mask") unsigned sim_lcd_mask(void) { return groove_screen_web_mask(); }
-EXPORT("sim_lcd") int sim_lcd(unsigned context, unsigned action, unsigned index, unsigned owner, int delta)
-{
-    int result = groove_screen_web_adjust(context, action, index, owner, delta);
-    if (result < 0) return result;
-    groove_screen_web_fine(1);
-    if (result) sim_control(2, (unsigned)result - 1, delta);
-    else fm1_web_control();
-    groove_screen_web_fine(0);
-    return 0;
-}
-EXPORT("sim_knobs") const char *sim_knobs(void) { return groove_screen_web_knobs(); }
-EXPORT("sim_step_first") unsigned sim_step_first(void) { return groove_screen_web_first(); }
-EXPORT("sim_step") int sim_step(unsigned step, unsigned toggle)
-{
-    sim_release();
-    int result = groove_screen_web_step(step, toggle);
-    fm1_web_control(); return result;
-}
+/* The GK page has no LCD hit targets, knob labels or step window for the page: empty answers. */
+static const uint8_t web_empty[128];
+EXPORT("sim_lcd_targets") const void *sim_lcd_targets(void) { return web_empty; }
+EXPORT("sim_lcd_count") unsigned sim_lcd_count(void) { return 0; }
+EXPORT("sim_lcd_context") unsigned sim_lcd_context(void) { return 0; }
+EXPORT("sim_lcd_mask") unsigned sim_lcd_mask(void) { return 0; }
+EXPORT("sim_knobs") const char *sim_knobs(void) { return (const char *)web_empty; }
+EXPORT("sim_step_first") unsigned sim_step_first(void) { return 0; }
 EXPORT("sim_project_name") const char *sim_project_name(void)
 {
     static char name[13]; groove_project_name(name); return name;
 }
-EXPORT("sim_preset_position") unsigned sim_preset_position(void) { return groove_screen_preset_position(); }
+EXPORT("sim_preset_position") unsigned sim_preset_position(void) { return 0; }
 EXPORT("sim_project_dirty") unsigned sim_project_dirty(void) { return groove_project_dirty(); }
 EXPORT("sim_edit_revision") uint32_t sim_edit_revision(void) { return groove_edit_revision(); }
-EXPORT("sim_project_revision") uint32_t sim_project_revision(void) { return groove_project_revision(); }
+EXPORT("sim_project_revision") uint32_t sim_project_revision(void) { return 0; }
 EXPORT("sim_count_in") unsigned sim_count_in(void) { return groove_sequence_count_in(); }
 EXPORT("sim_select") int sim_select(unsigned track, unsigned source)
 {
@@ -423,38 +392,10 @@ EXPORT("sim_sample_bank") int sim_sample_bank(unsigned bytes)
     /* Browser worker writes only the sample portion of its private Flash array. */
     if (bytes < 512 || bytes > GROOVE_SAMPLE_BYTES) return -1;
     ++flash_revision;
-    groove_fm_library_init();
     groove_samples_init();
     while (groove_samples_status() == 1) groove_samples_poll();
     return groove_samples_status() == 2 ? 0 : -1;
 }
-EXPORT("sim_export") int sim_export(void) { return groove_project_export(file_buffer, sizeof file_buffer); }
-EXPORT("sim_import") int sim_import(unsigned bytes) { return groove_project_import(file_buffer, bytes); }
-EXPORT("sim_library_read") int sim_library_read(unsigned bank) { return groove_fm_library_read(bank,file_buffer); }
-EXPORT("sim_library_write") int sim_library_write(unsigned bank) { return groove_fm_library_write(bank,file_buffer); }
-EXPORT("sim_factory_name") const char *sim_factory_name(unsigned index) { return groove_factory_name(index); }
-EXPORT("sim_factory_project") int sim_factory_project(unsigned index)
-{
-    struct groove_project *p = groove_project_scratch();
-    int r = groove_factory_build(index, p);
-    if (!r) {
-        memcpy(file_buffer, p, sizeof *p);
-        uint8_t *tail = file_buffer + sizeof *p;
-        memset(tail, 0, GROOVE_TUNING_BLOCK_BYTES);
-        memcpy(tail, "FM1T", 4);
-        uint32_t crc = ~groove_crc32(~0U, tail, GROOVE_TUNING_BLOCK_BYTES - 4);
-        memcpy(tail + GROOVE_TUNING_BLOCK_BYTES - 4, &crc, sizeof crc);
-    }
-    return r;
-}
-EXPORT("sim_patch_export") int sim_patch_export(void)
-{ uint8_t v[8]; groove_screen_snapshot(v); return groove_fm_copy(v[0], file_buffer, NULL); }
-EXPORT("sim_patch_import") int sim_patch_import(void)
-{ uint8_t v[8]; groove_screen_snapshot(v); return groove_fm_import(v[0], file_buffer); }
-EXPORT("sim_timbre_export") int sim_timbre_export(void)
-{ uint8_t v[8]; groove_screen_snapshot(v); return groove_timbre_export(v[0], file_buffer, sizeof file_buffer); }
-EXPORT("sim_timbre_import") int sim_timbre_import(void)
-{ uint8_t v[8]; groove_screen_snapshot(v); return groove_timbre_import(v[0], file_buffer, sizeof(struct groove_preset)); }
 EXPORT("sim_midi_from") int sim_midi_from(unsigned source, unsigned bytes)
 {
     if (source >= 3 || !bytes || bytes > 1024) return -1;

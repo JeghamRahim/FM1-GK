@@ -23,11 +23,11 @@
           c.memory.grow((snapshot.byteLength - c.memory.buffer.byteLength) / 65536);
           new Uint8Array(c.memory.buffer).set(new Uint8Array(snapshot));
         } else {
-          /* GK: the user area is 348160 bytes (was 536576); it ends where it did, so an
-             older save keeps its last 348160 bytes (GK songs, presets, DX7 banks, tuning). */
-          if (flash?.length === 536576) flash = flash.slice(536576 - 348160);
-          const saved = flash?.length === 348160;
-          if (saved) new Uint8Array(c.memory.buffer,c.sim_flash(),348160).set(flash);
+          /* GK: the user area is 286720 bytes (M-VAVE's was 536576, older GK's 348160); it ends where they
+             did, so an older save keeps its last 286720 bytes (samples, GK songs and presets). */
+          if (flash?.length === 536576 || flash?.length === 348160) flash = flash.slice(flash.length - 286720);
+          const saved = flash?.length === 286720;
+          if (saved) new Uint8Array(c.memory.buffer,c.sim_flash(),286720).set(flash);
           c.sim_boot(saved ? 0 : 1);
         }
         this.lastFrame = this.lastFlash = -1;
@@ -41,53 +41,21 @@
           case 'tapTempo': c.sim_tap_tempo(); break;
           case 'select': result=c.sim_select(message.track,message.source); break;
           case 'open': result=c.sim_open(message.page); if(result)throw Error('当前音源不支持此编辑页。'); break;
-          case 'preset': result=c.sim_preset(message.index); break;
-          case 'step': result=c.sim_step(message.index,message.toggle?1:0); break;
-          case 'lcd': result=c.sim_lcd(message.context,message.action,message.index,message.owner,message.delta); break;
           case 'midi':
             if (!message.data || message.data.length>1024) throw Error('MIDI 数据无效');
             new Uint8Array(c.memory.buffer,c.sim_file(),message.data.length).set(message.data);
             result=c.sim_midi(message.data.length); break;
-          case 'export':
-            result=message.timbre?c.sim_timbre_export():message.patch?c.sim_patch_export():c.sim_export();
-            if (!result) data=new Uint8Array(c.memory.buffer,c.sim_file(),message.timbre?223:message.patch?156:4264).slice();
-            break;
-          case 'snapshot':
-            result=c.sim_export();
-            if(!result)data={bytes:new Uint8Array(c.memory.buffer,c.sim_file(),4264).slice(),revision:this.projectRevision()};
-            break;
-          case 'factory':
-            result=c.sim_factory_project(message.index);
-            if(!result)data=new Uint8Array(c.memory.buffer,c.sim_file(),4264).slice();
-            break;
-          case 'factories':
-            data=[];
-            for(let i=0;i<64;i++){
-              const at=c.sim_factory_name(i);if(!at)break;
-              const bytes=new Uint8Array(c.memory.buffer,at,13);let name='';
-              for(const byte of bytes){if(!byte)break;name+=String.fromCharCode(byte);}
-              data.push(name);
-            }
-            break;
-          case 'import':
-            if (!message.data || (message.timbre?message.data.length!==223:message.patch?message.data.length!==156:![4048,4064,4264].includes(message.data.length))) throw Error('文件长度无效');
-            new Uint8Array(c.memory.buffer,c.sim_file(),message.data.length).set(message.data);
-            result=message.timbre?c.sim_timbre_import():message.patch?c.sim_patch_import():c.sim_import(message.data.length); break;
-          case 'library-read':
-            result=c.sim_library_read(message.bank);if(!result)data=new Uint8Array(c.memory.buffer,c.sim_file(),4096).slice();break;
-          case 'library-write':
-            if(!(message.data instanceof Uint8Array)||message.data.length!==4096)throw Error('音色库长度无效');
-            new Uint8Array(c.memory.buffer,c.sim_file(),4096).set(message.data);result=c.sim_library_write(message.bank);break;
+          case 'factories': data=[]; break;   /* GK: no engine projects (its song slots come from gk-lists) */
           case 'clear': c.sim_clear(); break;
           case 'samples': {
-            if (!(message.data instanceof Uint8Array) || message.data.length<512 || message.data.length>446464) throw Error('采样库长度无效');
-            const flash=new Uint8Array(c.memory.buffer,c.sim_flash()+69632,466944),previous=flash.slice();
-            // Keep the final 20480 bytes (DX7 library and per-project tuning). The full backup
-            // still permits rollback of a pre-cap bank on validation failure.
-            flash.fill(255,0,446464);flash.set(message.data);
+            // GK: the bank starts after the settings sectors (8192) and stops before GK's presets,
+            // songs and working song (GROOVE_GK_SAMPLE_LIMIT, 212992 bytes); those stay untouched.
+            if (!(message.data instanceof Uint8Array) || message.data.length<512 || message.data.length>212992) throw Error('采样库长度无效');
+            const flash=new Uint8Array(c.memory.buffer,c.sim_flash()+8192,212992),previous=flash.slice();
+            flash.fill(255);flash.set(message.data);
             result=c.sim_sample_bank(message.data.length);
             if(result){
-              new Uint8Array(c.memory.buffer,c.sim_flash()+69632,466944).set(previous);
+              new Uint8Array(c.memory.buffer,c.sim_flash()+8192,212992).set(previous);
               c.sim_sample_bank(previous.length);
             }
             break;
@@ -160,7 +128,7 @@
           message.pixelBands=bands;this.lastFrame=revision;
         }
         const flash=c.sim_flash_revision();
-        if(flash!==this.lastFlash){message.flash=new Uint8Array(c.memory.buffer,c.sim_flash(),348160).slice();this.lastFlash=flash;}
+        if(flash!==this.lastFlash){message.flash=new Uint8Array(c.memory.buffer,c.sim_flash(),286720).slice();this.lastFlash=flash;}
         return message;
       }
     };
@@ -370,7 +338,7 @@
         7:'蓝牙：K1 总开关，K2 音频，K3 BLE 角色，K4 时钟；PRESETS 选屏幕下方操作，SAVE 执行，清除配对需再次确认。无线连接请在实机操作。',
         8:'保存项目：SELECT／PRESETS 选 USER 槽，再按 SAVE 保存；覆盖其他已有槽需确认，成功后自动返回。',
         9:'FM 音色命名：SELECT 选字符，K1 改字符；EDIT 返回编辑，HOME 返回轨道。',
-        10:'效果：PRESETS 切 TRACK／SHARED／DELAY。DELAY 页 K1 开关 SYNC、K2 调分频或毫秒、K3 调 BPM、K4 调反馈；连按 SEQ 或 TAP 打拍。',
+        10:'效果：SELECT 翻页，ALGORITHM 换效果（REVERB、CHORUS、DRIVE 及其 SND 1–3 发送页）；按住 HOME 连按 SEQ 或点 TAP 打拍。',
         11:'音源预览：ALGORITHM／K2／SELECT／PRESETS 选择，SAVE 确认，HOME 取消；确认前保留当前音色。',
         12:'复制与粘贴：SELECT 选操作，SAVE 执行；复制后自动选中 PASTE。PRESETS／K2 选目标步，OCT−／OCT+ 选目标页，再按一次 SAVE 粘贴。',
         15:'FM 常用参数：K1 算法、K2 反馈、K3 移调、K4 音量；PRESETS 换当前轨音色。短按 EDIT 返回，长按进细调。',
@@ -690,11 +658,11 @@
   function release(){wakingPlay=undefined;wakingKeys.clear();for(const timer of pulseTimers.values())clearTimeout(timer);pulseTimers.clear();holders.clear();latched.clear();held.clear();send('release');for(const e of ui.holds){e.classList.remove('held','latched');e.setAttribute('aria-pressed','false');}}
   function feedback(kind,index,element){
     if(((kind===0&&index===11)||(kind===10&&index===15))&&state?.[1]===10&&lcdScreen?.knobs?.[0]?.[0]==='SYNC'){
-      say('DELAY 页连按 SEQ 或 TAP 设置 BPM；外部 MIDI 时钟下速度只读。');return;
+      say('按住 HOME 连按 SEQ 或点击 TAP 设置 BPM；外部 MIDI 时钟下速度只读。');return;
     }
     if(kind===0){
     if(state?.[1]===7){say('蓝牙：K1 总开关，K2 音频，K3 BLE 角色，K4 时钟；PRESETS 选屏幕下方操作，SAVE 执行，清除配对需再次确认。无线连接请在实机操作。');return;}
-    const tips={2:'FX：SELECT 选轨，K1 混响、K2 延迟，0 关闭发送；PRESETS 切换细调页。',3:'SEL：DX7 算子键盘缩放；其他音源打开音高参数页。',10:'ARP：短按开关，长按调参数；ALGORITHM 翻页，第一页调分频／方向／音域／门长，第二页调 Swing／Hold。SELECT 选轨，开关和参数随项目保存，不保存按住的音符。',11:'SEQ：ALGORITHM 翻底部参数页，PRESETS 选步；RHYTHM/REC 页 K4 选循环长度。再按 SEQ 返回基础页并恢复跟随。'};if(tips[index])say(tips[index]);}}
+    const tips={2:'FX：SELECT 翻页，ALGORITHM 换效果（REVERB／CHORUS／DRIVE 及其 SND 1–3 发送页），0 关闭发送；再按 FX 返回。',3:'SEL：DX7 算子键盘缩放；其他音源打开音高参数页。',10:'ARP：短按开关，长按调参数；ALGORITHM 翻页，第一页调分频／方向／音域／门长，第二页调 Swing／Hold。SELECT 选轨，开关和参数随项目保存，不保存按住的音符。',11:'SEQ：ALGORITHM 翻底部参数页，PRESETS 选步；RHYTHM/REC 页 K4 选循环长度。再按 SEQ 返回基础页并恢复跟随。'};if(tips[index])say(tips[index]);}}
   function latch(item){latched.has(item)?latched.delete(item):latched.add(item);syncHolds();}
   function pulse(kind,index) {
     const owner='click:'+kind+':'+index;clearTimeout(pulseTimers.get(owner));
@@ -1000,6 +968,12 @@
   }
   function gkSetup(){
     gkMidiSetup();
+    /* GK has no engine projects, DX7 voices or timbre files: hide their buttons and the stock-only pages. */
+    for(const id of ['sim-save-device','sim-read-device','sim-save-control','sim-factory-export','sim-factory-load','sim-project-export',
+      'sim-timbre-export','sim-patch-export','sim-file','sim-file-apply','sim-voice','sim-clear'])$(id).hidden=true;
+    $('sim-library-slot').closest('.sim-file-row').hidden=true;$('sim-clear').closest('.sim-file-row').hidden=true;
+    for(const el of document.querySelectorAll('.save-options,.preset-hint,[data-sim-page="15"],[data-sim-page="6"]'))el.hidden=true;
+    for(const b of document.querySelectorAll('.editor-more [data-sim-page]'))if(!['1','10'].includes(b.dataset.simPage))b.hidden=true;
     gkLabel('sim-factory','Song slot');gkLabel('sim-track','Track');gkLabel('sim-source','Sound');
     FM1I18n.attr($('sim-factory'),'aria-label','GK song slot: choose one to load it');
     FM1I18n.attr($('sim-track'),'aria-label','GK track: drums or bass');
