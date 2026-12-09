@@ -1721,10 +1721,10 @@ function midiStartAtMusic(){const mf=E.midi,o=E.midiOpt,ps=mf.parts.filter(x=>x.
 function midiPlan(){const mf=E.midi,o=E.midiOpt,from=Math.max(1,Math.min(o.from,mf.bars)),to=Math.max(from,Math.min(o.to,mf.bars)),nb=to-from+1,bps=+o.bps,
   chunks=Math.ceil(nb/bps),start=SLOTS.indexOf(o.slot),slots=SLOTS.slice(start,start+chunks);return {from,to,nb,bps,slots,cut:chunks>slots.length}}
 // returns [{slot, pattern}] — the unselected track keeps the slot's existing part
-function midiBuild(){const mf=E.midi,o=E.midiOpt,pl=midiPlan(),spb=SPB[o.res],rg=midiRange(),tps=rg.tps,t0=rg.a,total=pl.nb*spb,cs=pl.bps*spb;
+function midiBuild(fresh){const mf=E.midi,o=E.midiOpt,pl=midiPlan(),spb=SPB[o.res],rg=midiRange(),tps=rg.tps,t0=rg.a,total=pl.nb*spb,cs=pl.bps*spb;
   const bp=mf.parts.find(x=>x.key===o.bass),dp=mf.parts.find(x=>x.key===o.drums);
   return pl.slots.map((slot,ci)=>{const bars=Math.min(pl.bps,pl.nb-ci*pl.bps),len=bars*spb,lo=ci*cs;
-    const p=clone(S.scenes[o.scene].patterns[slot]||emptyPat());if(pRes(p)!==o.res)setRes(p,o.res);p.bars=bars;fitPat(p);p.drums.forEach(r=>r.length=len);p.bass.length=len;
+    const p=fresh?emptyPat():clone(S.scenes[o.scene].patterns[slot]||emptyPat());   /* fresh: the file's notes only (the preview) */if(pRes(p)!==o.res)setRes(p,o.res);p.bars=bars;fitPat(p);p.drums.forEach(r=>r.length=len);p.bass.length=len;
     if(bp){p.bass=Array(len).fill(null);for(const n of bp.notes){const gs=Math.round((n.t-t0)/tps),i=gs-lo;if(gs<0||gs>=total||i<0||i>=len)continue;
       const m=clamp(n.n+12*o.oct,0,127),cur=p.bass[i];if(cur&&cur.n<=m)continue; // monophonic: keep the lowest note
       p.bass[i]={n:m,a:0,s:0,l:clamp(Math.round(n.dur/tps),1,len-i),v:clamp(n.v,1,127)}}}
@@ -1732,10 +1732,8 @@ function midiBuild(){const mf=E.midi,o=E.midiOpt,pl=midiPlan(),spb=SPB[o.res],rg
       const v=clamp(n.n===37?Math.round(n.v*.5):n.v,1,127),cur=p.drums[ln][i];if(cur&&(cur>>12&127)>=v)continue;p.drums[ln][i]=1|(v<<12)}}
     return {slot,p}})}
 function midiCount(key){const x=E.midi.parts.find(p=>p.key===key);if(!x)return 0;const {a,b,tps}=midiRange();return x.notes.filter(n=>n.t>=a-tps/2&&n.t<b-tps/2).length}
-// PREVIEW: loop the chosen bars as IMPORT would write them (same parts, grid, shift, octave), on the current kit and bass
-function midiPreviewPats(){const o=E.midiOpt,keep={bass:o.bass,drums:o.drums};if(!midiCount(o.bass))o.bass='';if(!midiCount(o.drums))o.drums='';
-  let out;try{out=midiBuild()}finally{o.bass=keep.bass;o.drums=keep.drums}
-  return out.map(x=>x.p)}   /* (a part left at none, or silent there, plays the slot's own part, as IMPORT keeps it) */
+// PREVIEW: loop the chosen bars of the file (same parts, grid, shift, octave as IMPORT), on the current kit and bass
+function midiPreviewPats(){return midiBuild(true).map(x=>x.p)}   /* only what the file has in those bars: a part left at none is silent */
 function midiPreview(){if(!ctx||!E.midi)return;const o=E.midiOpt;if(!o.bass&&!o.drums){msg('Pick a bass and/or drum part first');return}
   if(!midiCount(o.bass)&&!midiCount(o.drums)){msg('Nothing to preview: bars '+midiPlan().from+'–'+midiPlan().to+' are empty for these parts');render();return}
   ensureRunningCtx();ctx.resume();const pats=midiPreviewPats();
@@ -1765,8 +1763,7 @@ function midiBox(){const mf=E.midi;let h=`<div class="box"><div class="title">IM
   <div class="row"><small>INTO</small><select data-mopt="scene">${[0,1].map(v=>opt('scene',v,'SCENE '+(v+1))).join('')}</select><select data-mopt="slot">${SLOTS.map(v=>opt('slot',v,LONG[v])).join('')}</select>
     <label><input type="checkbox" data-mopt="tempo" ${o.tempo?'checked':''}> <small>set tempo</small></label></div>
   <small>${pl.nb} bar${pl.nb>1?'s':''} → ${pl.slots.map(s=>LONG[s]).join(', ')}${pl.cut?' <span style="color:var(--yel)">(not enough slots — later bars are skipped)</span>':''} · bass notes ${inR(mf.parts.find(x=>x.key===o.bass))} · drum hits ${inR(mf.parts.find(x=>x.key===o.drums))}</small>
-  <div class="row"><button class="chip ${P.prev?'on':''}" data-act="midiprev">${P.prev?'■ STOP PREVIEW':'▶ PREVIEW (LOOP)'}</button>${P.prev?`<small>bars ${midiPlan().from}–${midiPlan().to}, looping</small>`:''}</div>
-  <div class="row"><button class="chip on" data-act="midigo">IMPORT</button>${E.midiUndo?'<button class="chip" data-act="midiundo">UNDO IMPORT</button>':''}${E.midiLast?'<button class="chip" data-act="sximp">SEND IMPORTED TO FM-1</button>':''}<small>replaces those slots' bass / drums</small></div></div>`}
+  <div class="row"><button class="chip ${P.prev?'on':''}" data-act="midiprev">${P.prev?'■ STOP':'▶ PREVIEW'}</button><button class="chip on" data-act="midigo">IMPORT</button>${E.midiUndo?'<button class="chip" data-act="midiundo">UNDO IMPORT</button>':''}${E.midiLast?'<button class="chip" data-act="sximp">SEND IMPORTED TO FM-1</button>':''}<small>${P.prev?`previewing bars ${midiPlan().from}–${midiPlan().to}, looping`:"PREVIEW loops the bars · IMPORT replaces those slots' bass / drums"}</small></div></div>`}
 function padState(id){const c=[];
   if(id==='mb')return 'k-m'+(P.muteB?' mute':'');if(id==='md')return 'k-m'+(P.muteD?' mute':'');
   if(id[0]==='s'){const s=+id[1],cur=P.uiRunning?P.uiScene:P.scene;c.push('k-s');if(P.qScene===s)c.push('armed');if(cur===s)c.push('live');return c.join(' ')}
