@@ -416,7 +416,7 @@ const P={running:false,scene:0,slot:'v1',activeVar:'v1',step:0,nextTime:0,qVar:n
 const UIQ=[];
 const pat=(sc,sl)=>S.scenes[sc].patterns[sl];
 const curPat=()=>pat(E.scene,E.slot);
-const sdOf=p=>240/S.bpm/pSpb(p);
+const sdOf=p=>240/(P.prev&&P.prev.bpm||S.bpm)/pSpb(p);   /* (a MIDI preview plays at the file's tempo when SET TEMPO is on) */
 const isEmpty=p=>!p.drums.some(r=>r.some(v=>v&1))&&!p.bass.some(b=>b);
 let saveT=0;function dirty(){clearTimeout(saveT);saveT=setTimeout(()=>store.set('da.song',S),600)}
 const saveCfg=()=>store.set('da.cfg',CFG);
@@ -782,7 +782,7 @@ function synthOff(t){const rt=Math.max(S.bass.env.r,.005)/3;for(const v of [A.mo
    Sequencer / song arranger
    ===================================================================== */
 function scheduleStep(i,t){
-  const p=pat(P.scene,P.slot),sd=sdOf(p),st=t+(i%2&&pRes(p)==='16'?S.swing*sd*.66:0);
+  const p=playPat(),sd=sdOf(p),st=t+(i%2&&pRes(p)==='16'?S.swing*sd*.66:0);
   if(!P.muteD)for(let l=0;l<LANES;l++){const v=p.drums[l][i];if(v&1)playDrum(l,st,dVel(v),v&4?(v>>3)&3:-1,dLen(v)*sd)}
   const b=p.bass[i];
   if(P.muteB){if(P.bassSlide&&isSynth())synthOff(st);P.bassSlide=false;P.bassTail=0}
@@ -796,6 +796,7 @@ function scheduleStep(i,t){
   REC.tl.push({t:st,i,slot:P.slot,scene:P.scene,sd});if(REC.tl.length>128)REC.tl.shift();
 }
 function barEnd(){
+  if(P.prev){P.prev.i=(P.prev.i+1)%P.prev.pats.length;return} // the MIDI preview: its chunks in turn, looping
   if(P.slot[0]==='o'){P.running=false;if(isSynth())synthOff(P.nextTime);midiSend([0xFC],P.nextTime);UIQ.push({t:P.nextTime,run:false});return}
   if(P.qScene!=null){P.scene=P.qScene;P.qScene=null}
   if(P.qOutro){P.slot=P.qOutro;P.qOutro=null;return}
@@ -805,12 +806,14 @@ function barEnd(){
   P.slot=P.activeVar;
 }
 function tick(){if(!P.running)return;
-  while(P.running&&P.nextTime<ctx.currentTime+.12){const p=pat(P.scene,P.slot);scheduleStep(P.step,P.nextTime);P.nextTime+=sdOf(p);
+  while(P.running&&P.nextTime<ctx.currentTime+.12){const p=playPat();scheduleStep(P.step,P.nextTime);P.nextTime+=sdOf(p);
     if(++P.step>=pLen(p)){P.step=0;barEnd()}}}
 setInterval(()=>{if(ctx)tick()},20);
-function startPlay(slot){if(!ctx)return;ctx.resume();P.slot=slot;P.step=0;P.bassSlide=false;P.bassTail=0;P.nextTime=ctx.currentTime+.06;P.running=true;
+// what the sequencer plays: the slot, or during a MIDI preview the chunk of the file it is on
+function playPat(){return P.prev?P.prev.pats[P.prev.i]:pat(P.scene,P.slot)}
+function startPlay(slot){if(!ctx)return;ctx.resume();P.prev=null;P.slot=slot;P.step=0;P.bassSlide=false;P.bassTail=0;P.nextTime=ctx.currentTime+.06;P.running=true;
   if(slot[0]==='v')P.activeVar=slot;midiSend([0xFA]);tick();render()}
-function stopPlay(){P.running=false;E.rec=false;REC.open={};P.qVar=P.qFill=P.qOutro=null;if(P.qScene!=null){P.scene=P.qScene;P.qScene=null}
+function stopPlay(){P.running=false;P.prev=null;E.rec=false;REC.open={};P.qVar=P.qFill=P.qOutro=null;if(P.qScene!=null){P.scene=P.qScene;P.qScene=null}
   if(ctx&&isSynth())synthOff(ctx.currentTime);UIQ.length=0;P.uiRunning=false;P.uiStep=-1;midiSend([0xFC]);allNotesOff();render()}
 function padPress(id){if(!ctx)return;ensureRunningCtx();
   const t=id[0];
@@ -1487,8 +1490,10 @@ const HINTS={pads:'Tap a pad. Intros/fills play for 1 bar, variations switch at 
   save:'Library is stored in this browser. Export to keep a file.'};
 function renderFoot(){const f=$('#foot');if(!f)return;f.innerHTML=E.msg?'<b>'+esc(E.msg)+'</b>':
   (E.learnArm?'<b>MIDI LEARN: click a knob or pot, then move a control on the FM1.</b>':esc(HINTS[E.page==='seq'&&E.track==='bass'?'seqb':E.page]||''))}
-function renderScreen(){const sc=$('#screen');const body=pageHTML();
-  sc.innerHTML=headHTML()+`<div class="lcdbody" id="lbody">${body}</div><div class="lcdfoot" id="foot"></div>`;renderFoot();after();updatePlayhead(true)}
+let scrollPage=null;   /* the page the screen's scroll position belongs to */
+function renderScreen(){const sc=$('#screen');const body=pageHTML(),old=$('#lbody'),keep=old&&scrollPage===E.page?old.scrollTop:0;
+  sc.innerHTML=headHTML()+`<div class="lcdbody" id="lbody">${body}</div><div class="lcdfoot" id="foot"></div>`;renderFoot();after();updatePlayhead(true);
+  scrollPage=E.page;if(keep)$('#lbody').scrollTop=keep}   /* the same page redrawn keeps its place (no jump to the top) */
 function patSel(){return `<div class="patsel">${[0,1].map(i=>`<button class="chip ${E.scene===i?'on':''}" data-escene="${i}">SC${i+1}</button>`).join('')}<span class="sep"></span>
   ${SLOTS.map(s=>`<button class="chip ${E.slot===s?'on':''} ${isEmpty(pat(E.scene,s))?'':'has'}" data-eslot="${s}">${SHORT[s]}</button>`).join('')}<span class="sep"></span>
   <button class="chip" data-act="copy">COPY</button><button class="chip" data-act="paste">PASTE</button><button class="chip" data-act="clear">CLR ${E.track==='drums'?'DRM':'BAS'}</button>
@@ -1700,7 +1705,7 @@ function midiPick(mf){const nd=mf.parts.filter(x=>x.ch!==9),dr=mf.parts.filter(x
   const named=nd.find(x=>x.prog>=32&&x.prog<40)||nd.find(x=>/bass/i.test(x.name)),low=[...nd].sort((a,b)=>a.avg-b.avg)[0];return {bass:(named||low||{}).key||'',drums:(dr[0]||{}).key||''}}
 async function midiChoose(){const i=document.createElement('input');i.type='file';i.accept='.mid,.midi,audio/midi,audio/x-midi';
   i.onchange=async()=>{const f=i.files[0];if(!f)return;try{const mf=parseMidi(await f.arrayBuffer());if(!mf.parts.length)throw new Error('No notes in this file');
-    mf.file=f.name;E.midi=mf;const pk=midiPick(mf);E.midiOpt={bass:pk.bass,drums:pk.drums,from:1,to:4,res:'16',bps:4,oct:0,tempo:true,scene:E.scene,slot:E.slot};midiStartAtMusic();E.midiUndo=null;
+    mf.file=f.name;E.midi=mf;const pk=midiPick(mf);E.midiOpt={bass:pk.bass,drums:pk.drums,from:1,to:4,res:'16',bps:4,oct:0,shift:0,tempo:true,scene:E.scene,slot:E.slot};midiStartAtMusic();E.midiUndo=null;
     msg('MIDI: '+f.name+' · '+mf.parts.length+' parts · '+mf.bars+' bars')}catch(x){msg('MIDI import: '+(x.message||x))}render()};i.click()}
 const barTick=(mf,b)=>mf.barT?(b-1<mf.barT.length?mf.barT[b-1]:mf.barT[mf.barT.length-1]+(b-mf.barT.length)*mf.tpb):(b-1)*mf.tpb;
 function midiRange(){const mf=E.midi,o=E.midiOpt,pl=midiPlan(),tps=mf.tpb/SPB[o.res],sh=(o.shift||0)*mf.tpb/16,a=barTick(mf,pl.from)+sh;return {a,b:a+pl.nb*mf.tpb,tps}}
@@ -1712,7 +1717,7 @@ function midiAutoShift(){const mf=E.midi,o=E.midiOpt,dp=mf.parts.find(x=>x.key==
       if(ln===0&&bb===0)sc+=2;if((ln===1||ln===4)&&(bb===1||bb===3))sc+=2;if((ln===1||ln===4)&&(bb===0||bb===2))sc-=1}
     if(sc>bs){bs=sc;best=k}}o.shift=best}
 function midiStartAtMusic(){const mf=E.midi,o=E.midiOpt,ps=mf.parts.filter(x=>x.key===o.bass||x.key===o.drums);if(!ps.length)return;
-  const b0=Math.min(...ps.map(x=>x.b0)),span=o.to-o.from+1;o.from=b0;o.to=Math.min(mf.bars,b0+Math.max(1,span)-1);midiAutoShift()}
+  const b0=Math.min(...ps.map(x=>x.b0)),span=o.to-o.from+1;o.from=b0;o.to=Math.min(mf.bars,b0+Math.max(1,span)-1)}   /* (SHIFT stays where you set it: 0 at first) */
 function midiPlan(){const mf=E.midi,o=E.midiOpt,from=Math.max(1,Math.min(o.from,mf.bars)),to=Math.max(from,Math.min(o.to,mf.bars)),nb=to-from+1,bps=+o.bps,
   chunks=Math.ceil(nb/bps),start=SLOTS.indexOf(o.slot),slots=SLOTS.slice(start,start+chunks);return {from,to,nb,bps,slots,cut:chunks>slots.length}}
 // returns [{slot, pattern}] — the unselected track keeps the slot's existing part
@@ -1727,7 +1732,16 @@ function midiBuild(){const mf=E.midi,o=E.midiOpt,pl=midiPlan(),spb=SPB[o.res],rg
       const v=clamp(n.n===37?Math.round(n.v*.5):n.v,1,127),cur=p.drums[ln][i];if(cur&&(cur>>12&127)>=v)continue;p.drums[ln][i]=1|(v<<12)}}
     return {slot,p}})}
 function midiCount(key){const x=E.midi.parts.find(p=>p.key===key);if(!x)return 0;const {a,b,tps}=midiRange();return x.notes.filter(n=>n.t>=a-tps/2&&n.t<b-tps/2).length}
-function midiImport(){if(!E.midi)return;const o=E.midiOpt;if(!o.bass&&!o.drums){msg('Pick a bass and/or drum part first');return}
+// PREVIEW: loop the chosen bars as IMPORT would write them (same parts, grid, shift, octave), on the current kit and bass
+function midiPreviewPats(){const o=E.midiOpt,keep={bass:o.bass,drums:o.drums};if(!midiCount(o.bass))o.bass='';if(!midiCount(o.drums))o.drums='';
+  let out;try{out=midiBuild()}finally{o.bass=keep.bass;o.drums=keep.drums}
+  return out.map(x=>x.p)}   /* (a part left at none, or silent there, plays the slot's own part, as IMPORT keeps it) */
+function midiPreview(){if(!ctx||!E.midi)return;const o=E.midiOpt;if(!o.bass&&!o.drums){msg('Pick a bass and/or drum part first');return}
+  if(!midiCount(o.bass)&&!midiCount(o.drums)){msg('Nothing to preview: bars '+midiPlan().from+'–'+midiPlan().to+' are empty for these parts');render();return}
+  ensureRunningCtx();ctx.resume();const pats=midiPreviewPats();
+  Object.assign(P,{prev:{pats,i:0,bpm:o.tempo?clamp(Math.round(E.midi.bpm),40,240):0},slot:o.slot,step:0,bassSlide:false,bassTail:0,nextTime:ctx.currentTime+.06,running:true});
+  midiSend([0xFA]);tick();render()}
+function midiImport(){if(!E.midi)return;if(P.prev)stopPlay();const o=E.midiOpt;if(!o.bass&&!o.drums){msg('Pick a bass and/or drum part first');return}
   const nb=midiCount(o.bass),nd=midiCount(o.drums),pl=midiPlan();
   if(!nb&&!nd){msg('Nothing to import: bars '+pl.from+'–'+pl.to+' are empty for these parts — nothing was changed');render();return}
   const keep={bass:o.bass,drums:o.drums};if(!nb)o.bass='';if(!nd)o.drums=''; // a part that is silent in the range keeps the slot's existing part
@@ -1743,7 +1757,7 @@ function midiBox(){const mf=E.midi;let h=`<div class="box"><div class="title">IM
   const sigWarn=mf.sig&&!(mf.sig.n===4&&mf.sig.d===4)?`<small style="color:var(--yel)">File is in ${mf.sig.n}/${mf.sig.d} — bars are counted as 4/4.</small>`:'';
   return h+`<small>${esc(mf.file)} · ${mf.bars} bars · ${Math.round(mf.bpm)} BPM</small>${sigWarn}
   <div class="row"><small>BASS</small>${parts('bass')}</div><div class="row"><small>DRUMS</small>${parts('drums')}</div>
-  <small>Channels are shown 1–16; apps that count from 0 call CH 2 "channel 1". Drums are normally CH 10. SHIFT is set automatically from the drums so the kick lands on beat 1 — nudge it if the groove looks late/early.</small>
+  <small>Channels are shown 1–16; apps that count from 0 call CH 2 "channel 1". Drums are normally CH 10. SHIFT starts at 0 — nudge it if the groove looks late/early.</small>
   <div class="row"><small>FROM BAR</small><input type="number" data-mopt="from" min="1" max="${mf.bars}" value="${pl.from}"><small>TO BAR</small><input type="number" data-mopt="to" min="1" max="${mf.bars}" value="${pl.to}"></div>
   <div class="row"><small>GRID</small><select data-mopt="res">${RES.map(([v,l])=>opt('res',v,l)).join('')}</select><small>BARS/SLOT</small><select data-mopt="bps">${[1,2,4].map(v=>opt('bps',v,v)).join('')}</select>
     <small>SHIFT</small><select data-mopt="shift">${Array.from({length:25},(_,i)=>i-12).map(v=>opt('shift',v,(v>0?'+':'')+v+(v%4===0&&v?' ('+(v/4)+' beat'+(Math.abs(v)>4?'s':'')+')':''))).join('')}</select><small>16ths</small>
@@ -1751,6 +1765,7 @@ function midiBox(){const mf=E.midi;let h=`<div class="box"><div class="title">IM
   <div class="row"><small>INTO</small><select data-mopt="scene">${[0,1].map(v=>opt('scene',v,'SCENE '+(v+1))).join('')}</select><select data-mopt="slot">${SLOTS.map(v=>opt('slot',v,LONG[v])).join('')}</select>
     <label><input type="checkbox" data-mopt="tempo" ${o.tempo?'checked':''}> <small>set tempo</small></label></div>
   <small>${pl.nb} bar${pl.nb>1?'s':''} → ${pl.slots.map(s=>LONG[s]).join(', ')}${pl.cut?' <span style="color:var(--yel)">(not enough slots — later bars are skipped)</span>':''} · bass notes ${inR(mf.parts.find(x=>x.key===o.bass))} · drum hits ${inR(mf.parts.find(x=>x.key===o.drums))}</small>
+  <div class="row"><button class="chip ${P.prev?'on':''}" data-act="midiprev">${P.prev?'■ STOP PREVIEW':'▶ PREVIEW (LOOP)'}</button>${P.prev?`<small>bars ${midiPlan().from}–${midiPlan().to}, looping</small>`:''}</div>
   <div class="row"><button class="chip on" data-act="midigo">IMPORT</button>${E.midiUndo?'<button class="chip" data-act="midiundo">UNDO IMPORT</button>':''}${E.midiLast?'<button class="chip" data-act="sximp">SEND IMPORTED TO FM-1</button>':''}<small>replaces those slots' bass / drums</small></div></div>`}
 function padState(id){const c=[];
   if(id==='mb')return 'k-m'+(P.muteB?' mute':'');if(id==='md')return 'k-m'+(P.muteD?' mute':'');
@@ -1912,6 +1927,7 @@ function doAct(a){const p=curPat();
   switch(a){
   case 'midi':midiChoose();break;
   case 'midigo':midiImport();break;
+    case 'midiprev':if(P.prev)stopPlay();else midiPreview();break;
   case 'sxslot':sxSendSlots(E.scene,[E.slot]);break;
   case 'sxscene':sxSendSlots(E.scene,SLOTS.slice());break;
   case 'sxkit':gkSendKitSamples();break;
@@ -1974,7 +1990,7 @@ function dialMove(id,px){if(id[0]==='k'){knobDelta(+id[1],px);return}
 $('#fxBtn').onclick=()=>{if(E.page==='fx')E.fxSlot=(E.fxSlot+1)%4;else E.page='fx';render()};
 $('#playBtn').onclick=()=>{if(!ctx)return;if(P.running)stopPlay();else startPlay(P.activeVar)};
 document.addEventListener('change',e=>{const k=e.target.dataset&&e.target.dataset.mopt;if(!k||!E.midiOpt)return;const el=e.target;
-  E.midiOpt[k]=el.type==='checkbox'?el.checked:['from','to','bps','oct','scene','shift'].includes(k)?+el.value:el.value;if(k==='bass'||k==='drums')midiStartAtMusic();else if(k==='from'||k==='to')midiAutoShift();render()});
+  E.midiOpt[k]=el.type==='checkbox'?el.checked:['from','to','bps','oct','scene','shift'].includes(k)?+el.value:el.value;if(k==='bass'||k==='drums')midiStartAtMusic();if(P.prev&&k!=='scene'&&k!=='slot')midiPreview();render()});   /* a running preview restarts with the change */
 document.addEventListener('keydown',e=>{if(KB.open){if(e.key==='Escape')kbClose();return}if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
   if(e.code==='Space'){e.preventDefault();$('#playBtn').click();return}
   if(E.page==='seq'&&selValid()){const K2={ArrowLeft:['x',-1],ArrowRight:['x',1],ArrowUp:['y',1],ArrowDown:['y',-1]}[e.key];
