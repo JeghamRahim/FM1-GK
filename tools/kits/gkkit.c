@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
-/* Groove Keystone: a drum kit for the m-card's microSD, GK/DRUMS/<NAME>.GKK (app/samples.c: a version 3 sample bank
- * with the kit in its first group of 16 pads and "GKK1" + the kit's name in the header's padding).
- *   gkkit OUT.GKK NAME KK SN CH OH CP LT HT CR [K2 S2 RS PH MT RD SH CB]
- * the 16 lanes' sounds (kick, snare, closed hat, open hat, clap, low tom, high tom, crash, then kick 2, snare 2, stick,
- * pedal hat, mid tom, ride, shaker, cowbell; given 8, lanes 9-16 are silent) as 16-bit PCM WAV, mono,
+/* Groove Keystone: a drum kit for the m-card's microSD, GK/DRUMS/<NAME>.GKK (app/samples.c: a version 2 sample bank
+ * with the kit in its first group of 8 pads and "GKK1" + the kit's name in the header's padding).
+ *   gkkit OUT.GKK NAME KK SN CH OH FT HT CR RD
+ * the standard kit's 8 lanes' sounds (kick, snare, closed hat, open hat, floor tom, high tom, crash, ride) as 16-bit
+ * PCM WAV, mono,
  * 32 kHz ("-": the lane silent); a sound may be given as RATE@FILE.wav to play it faster or slower (1.1@hat.wav).
  * Each sound's silence before it starts is cut and it's kept to its lane's longest time (as the web app sends
  * kits), with a fade at its end; the times shrink together until the kit fits the FM1's sample space (208 KB).
@@ -16,12 +16,10 @@
 #include "gke_dqt.inc"
 #include "../../web/synth/sea_encode.h"
 
-enum { RATE = 32000, CHUNK = 228, CHUNK_FRAMES = 320, LANES = 16, HEADER = 1024, ENTRIES = 32,
+enum { RATE = 32000, CHUNK = 228, CHUNK_FRAMES = 320, LANES = 8, HEADER = 1024, ENTRIES = 32,
        LIMIT = 212992 /* GROOVE_GK_SAMPLE_LIMIT */ };
-static const double max_sec[LANES] = {.9, .9, .45, 1.6, .9, 1.3, 1.1, 3.2,   /* the web app's GKX_MAX_SEC */
-                                      .9, .9, .3, .7, 1.2, 2.4, .45, .6};
-static const char *const lane_name[LANES] = {"KICK", "SNARE", "HAT CL", "HAT OP", "CLAP", "TOM LO", "TOM HI", "CRASH",
-                                             "KICK 2", "SNARE 2", "STICK", "HAT PD", "TOM MID", "RIDE", "SHAKER", "COWBELL"};
+static const double max_sec[LANES] = {.9, .9, .45, 1.6, 1.3, 1.1, 3.2, 2.4};   /* the web app's GKX_MAX_SEC */
+static const char *const lane_name[LANES] = {"KICK", "SNARE", "HAT CL", "HAT OP", "TOM FLOOR", "TOM HI", "CRASH", "RIDE"};
 
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
@@ -63,8 +61,8 @@ int main(int argc, char **argv)
 {
     static int16_t *pcm[LANES];
     static uint32_t frames[LANES];
-    if ((argc != 3 + LANES && argc != 3 + LANES / 2) || strlen(argv[2]) > 15 || !argv[2][0]) {
-        fprintf(stderr, "usage: gkkit OUT.GKK NAME(<= 15) KK SN CH OH CP LT HT CR [K2 S2 RS PH MT RD SH CB]   (WAV files, '-' none, RATE@FILE)\n");
+    if (argc != 3 + LANES || strlen(argv[2]) > 15 || !argv[2][0]) {
+        fprintf(stderr, "usage: gkkit OUT.GKK NAME(<= 15) KK SN CH OH FT HT CR RD   (WAV files, '-' none, RATE@FILE)\n");
         return 2;
     }
     unsigned given = (unsigned)argc - 3U;
@@ -103,7 +101,7 @@ int main(int argc, char **argv)
         }
         if (total > LIMIT) continue;
         bank = calloc(1, total); size = total;
-        put32(bank, 0x53314d46u); put32(bank + 4, 3); put32(bank + 8, total);   /* (the commit word 0: the FM1 keeps it erased in Flash until the copy is whole) */
+        put32(bank, 0x53314d46u); put32(bank + 4, 2); put32(bank + 8, total);   /* (the commit word 0: the FM1 keeps it erased in Flash until the copy is whole) */
         put32(bank + 20, RATE);
         uint32_t off = HEADER;
         for (unsigned e = 0; e < ENTRIES; ++e) {

@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     int bad = 0;
 #define C(x) do { if (!(x)) { printf("BAD: %s\n", #x); bad = 1; } } while (0)
     C(n >= 1024 && n <= 212992);
-    C(rd(d) == 0x53314d46u); C(rd(d + 4) == 3); C(rd(d + 8) == n); C(rd(d + 16) == 0); C(rd(d + 20) == 32000); C(rd(d + 24) == 0 && rd(d + 28) == 0);
+    C(rd(d) == 0x53314d46u); C(rd(d + 4) == 2 || rd(d + 4) == 3);   /* the standard kit's 8 pads (version 2); 16 before it */ C(rd(d + 8) == n); C(rd(d + 16) == 0); C(rd(d + 20) == 32000); C(rd(d + 24) == 0 && rd(d + 28) == 0);
     const uint8_t *pad = d + 928;
     C(!memcmp(pad, "GKK1", 4)); C(pad[19] == 0);
     for (int i = 4; i < 19; ++i) C(!pad[i] || (pad[i] >= 32 && pad[i] <= 126));

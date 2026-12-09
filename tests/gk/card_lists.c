@@ -4,7 +4,7 @@
 #define GK_SD 1
 #include <stdint.h>
 #include <string.h>
-static const char *cf[2][3] = {{"FINGER","UPRIGHT"},{"EDM","LOFI","POP"}}, *cn[2][3] = {{"FINGER BASS","UPRIGHT"},{"EDM","LO-FI","POP"}};
+static const char *cf[2][3] = {{"FINGER","UPRIGHT"},{"EDM","LOFI","STANDARD"}}, *cn[2][3] = {{"FINGER BASS","UPRIGHT"},{"EDM","LO-FI","STANDARD"}};
 static unsigned cc_[6] = {2, 3, 0, 0, 0, 0};
 void gk_bass_sd_poll(void) {}
 unsigned gk_card_count(unsigned k) { return cc_[k < 6 ? k : 0]; }
@@ -25,16 +25,16 @@ unsigned gk_card_has_card(unsigned k, unsigned i) { return 0; }
 #define T(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
 int main(void){ int fails = 0; gk_init();
  T(gk_sound_count(1) == 5);
- T(!strcmp(gk_sound_name(1,0),"808 ENGINE") && !strcmp(gk_sound_name(1,1),"909 ENGINE") && !strcmp(gk_sound_name(1,2),"EDM") && !strcmp(gk_sound_name(1,4),"POP"));
+ T(!strcmp(gk_sound_name(1,0),"808 ENGINE") && !strcmp(gk_sound_name(1,1),"909 ENGINE") && !strcmp(gk_sound_name(1,2),"EDM") && !strcmp(gk_sound_name(1,4),"STANDARD"));
  T(!gk_sound_sampled(1,0) && gk_sound_sampled(1,3));
  T(gk_sound_count(0) == gke_bass_presets_count() + 2 && gk_sound_sampled(0, gke_bass_presets_count()) && !gk_sound_sampled(0, 8));
  printf("start: kit row %u (%s), bass row %u (%s)\n", gk_sound_row(1), gk_sound_now(1), gk_sound_row(0), gk_sound_now(0));
- row_choose(1, 3, 0);   /* LO-FI from the card */
- T(!strcmp(card_kit, "LOFI") && !strcmp(gk_kit_name(snd.kit), "LO-FI") && gk_sound_row(1) == 3 && !strcmp(gk_card_want(1), "LOFI"));
- gk_sound_step(1, 1); T(gk_sound_row(1) == 4 && !strcmp(gk_card_want(1), "POP"));
+ row_choose(1, 3, 0);   /* LO-FI from the card (on the STANDARD kit: one sampled kit) */
+ T(!strcmp(card_kit, "LOFI") && !strcmp(gk_kit_name(snd.kit), "STANDARD") && gk_sound_row(1) == 3 && !strcmp(gk_card_want(1), "LOFI"));
+ gk_sound_step(1, 1); T(gk_sound_row(1) == 4 && !strcmp(gk_card_want(1), "STANDARD"));
  gk_sound_step(1, -4); T(gk_sound_row(1) == 0 && !card_kit[0] && !gk_card_want(1) && !strcmp(gk_sound_now(1), "808 ENGINE"));
- /* the web app (or an old song) names POP: the card's POP */
- sound_choose(GK_NONE, 0, 0); T(!card_kit[0] && gk_card_want(1) && !strcmp(gk_card_want(1), "POP") && gk_sound_row(1) == 4);
+ /* the web app (or an old song) names STANDARD: the card's STANDARD */
+ sound_choose(GK_NONE, 0, 0); T(!card_kit[0] && gk_card_want(1) && !strcmp(gk_card_want(1), "STANDARD") && gk_sound_row(1) == 4);
  /* a card kit not on this card */
  memcpy(card_kit, "ROCK", 5); T(gk_sound_row(1) == GK_NO_ROW && !strcmp(gk_sound_now(1), "ROCK") && !gk_card_want(1));
  gk_sound_step(1, 1); T(gk_sound_row(1) == 0);

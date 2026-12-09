@@ -325,13 +325,14 @@ void gk_seq_view(unsigned sc, unsigned sl, struct gk_view *v)
 }
 
 /* -------------------------------------------------------------- sounds */
-/* Kits travel (SysEx) and are saved (Flash) by their web-app number;
- * removed kits get the closest kept one (ROCK, USER -> POP, DISCO -> FUNK, TECHNO -> EDM). */
-static const uint8_t kit_web_map[10] = {0, 0, 1, 2, 1, 2, 3, 0, 4, 5};
+/* Kits travel (SysEx) and are saved (Flash) by their web-app number; removed kits get the closest kept one: every
+ * sampled kit (POP, ROCK, EDM, DISCO, TECHNO, FUNK, LO-FI, USER) -> STANDARD (number 0), 808 -> 808, 909 -> 909. */
+static const uint8_t kit_web_map[10] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 2};
+static const uint8_t old_kit_wire[6] = {0, 2, 5, 6, 8, 9};   /* the kits' web numbers before the standard kit, by index */
 static unsigned kit_from_web(unsigned k) { return k < 10 ? kit_web_map[k] : GK_NONE; }
 static unsigned kit_to_web(unsigned k) { const struct gke_kit *x = gke_kit(k); return x ? x->wire : GK_NONE; }
-/* Sampled kits: the web app sends their sounds as the FM1 sample bank, 16 per
- * kit (version 3: 2 kits; version 2, 8 per kit: 4 kits), named "<KIT> <SOUND>". */
+/* Sampled kits: the web app sends their sounds as the FM1 sample bank, named "<KIT> <SOUND>": the standard kit's 8
+ * (version 2, 8 a kit). Before it: 16 a kit (version 3: 2 kits, "POP ..." the standard kit's sounds, kit_bind). */
 static char card_kit[GK_CARD_FILE], card_bass[GK_CARD_FILE];
 static char card_song[GK_CARD_FILE];   /* the card song (GK/SONGS) last loaded or saved ("" none) */   /* the song's card kit and bass set ("" none) */
 static int card_kit_index(void);
@@ -345,11 +346,13 @@ static int kit_group(unsigned k)
         return c >= 0 && b && !strcmp(b, gk_card_name(1, (unsigned)c)) ? 0 : -1;
     }
     size_t n = strlen(x->name);
+    int pop = -1;
     for (unsigned g = 0; g < groove_samples_groups(); ++g) {
         const char *name = groove_samples_group_name(g);
         if (name && !strncmp(name, x->name, n) && name[n] == ' ') return (int)g;
+        if (name && pop < 0 && !x->wire && !strncmp(name, "POP ", 4)) pop = (int)g;   /* (a bank sent before) */
     }
-    return -1;
+    return pop;
 }
 unsigned gk_kit_sampled(void) { return kit_group(snd.kit) >= 0; }
 unsigned gk_kit_wants_samples(unsigned k) { const struct gke_kit *x = gke_kit(k); return x && !x->engine; }
@@ -358,10 +361,15 @@ static void kit_bind(void)
     int g = kit_group(snd.kit);
     const uint8_t *data[GK_LANES] = {0};
     uint32_t bytes[GK_LANES] = {0}, frames[GK_LANES] = {0};
-    unsigned pads = groove_samples_pads();   /* (8 a kit: lanes 9-16 play the engine's sound) */
+    unsigned pads = groove_samples_pads();
+    /* 8 pads a kit: the lanes'. 16 (a bank or card kit before the standard kit, in the 16 lanes' order): the pads of
+     * kick snare closed-hat open-hat low-tom high-tom crash ride. */
+    static const uint8_t pad16[GK_LANES] = {0, 1, 2, 3, 5, 6, 7, 13};
     if (g >= 0)
-        for (unsigned i = 0; i < GK_LANES && i < pads; ++i)
-            (void)groove_samples_entry((unsigned)g * pads + i, &data[i], &bytes[i], &frames[i]);
+        for (unsigned i = 0; i < GK_LANES; ++i) {
+            unsigned pd = pads >= 16 ? pad16[i] : i;
+            if (pd < pads) (void)groove_samples_entry((unsigned)g * pads + pd, &data[i], &bytes[i], &frames[i]);
+        }
     gke_samples_bind(g >= 0 ? data : NULL, bytes, frames);
 }
 const char *gk_bass_name(unsigned i) { const struct gke_bass_preset *b = gke_bass_preset(i); return b ? b->name : "--"; }
@@ -519,7 +527,7 @@ void gk_track_row(unsigned row, struct gk_track_row *r)
 {
     if (row == 0) {
         float send = 0;
-        for (unsigned l = 0; l < GK_LANES; ++l) if (snd.lane[l].send[GKE_FX_REVERB] > send) send = snd.lane[l].send[GKE_FX_REVERB];
+        for (unsigned l = 0; l < GK_LANES; ++l) if (gke_lane_reverb(l) && snd.lane[l].send[GKE_FX_REVERB] > send) send = snd.lane[l].send[GKE_FX_REVERB];
         r->name = gk_sound_now(1); r->level = pct(snd.drums.level); r->pan = pct(snd.drums.pan); r->send = pct(send);
     } else {
         r->name = gk_sound_now(0); r->level = pct(snd.bass.level); r->pan = pct(snd.bass.pan);
@@ -537,6 +545,7 @@ void gk_track_edit(unsigned row, unsigned what, int delta)
     else if (what == 1) t->pan = step01(t->pan, delta, -1, 1);
     else if (row) snd.bsend[GKE_FX_REVERB] = step01(snd.bsend[GKE_FX_REVERB], delta, 0, 1);
     else for (unsigned l = 0; l < GK_LANES; ++l) {
+        if (!gke_lane_reverb(l)) continue;   /* (hats and cymbals: dry) */
         float *x = &snd.lane[l].send[GKE_FX_REVERB];
         if (*x > 0 || delta > 0) *x = step01(*x, delta, 0, 1);
     }
@@ -563,7 +572,7 @@ static const struct gk_comp_preset gk_comps[GK_COMP_PRESETS] = {
     {"SMASH", -30, GK_RATIO_ALL, 100, 80}, {"LIMIT", -4, 4, 100, 150}};
 static const uint8_t page_fx[4] = {GKE_FX_REVERB, GKE_FX_DELAY, GKE_FX_DIST, GKE_FX_CHORUS};
 static const float eq_lo[GKE_EQ_BANDS] = {20, 60, 300, 1500, 200}, eq_hi[GKE_EQ_BANDS] = {500, 4000, 10000, 18000, 20000};
-static uint8_t fx_target;                        /* 0 drums, 1 bass, 2..17 lane 1..16 (COMP only) */
+static uint8_t fx_target;                        /* 0 drums, 1 bass, 2..3 the kick, the snare (COMP only: the lanes with one) */
 static uint8_t eq_choice = GK_NONE, comp_choice = GK_NONE;
 static unsigned fx_count(unsigned fx)
 {
@@ -576,17 +585,18 @@ static struct gke_comp *target_comp(void)
 }
 void gk_fx_target_step(unsigned fx, int delta)
 {
-    /* The drums' COMP page: the drum track, then lanes 1-16 (the bass has its own pages). */
+    /* The drums' COMP page: the drum track, then the kick and the snare (the bass has its own pages). */
     if (!delta || fx != GK_FX_COMP || fx_target == 1) return;
-    int i = fx_target ? (int)fx_target - 1 : 0;
+    int i = fx_target ? (int)fx_target - 1 : 0, last = 0;
+    while (last < GK_LANES && gke_lane_comp((unsigned)last)) ++last;
     i += delta > 0 ? 1 : -1;
-    i = i < 0 ? 0 : i > GK_LANES ? GK_LANES : i;
+    i = i < 0 ? 0 : i > last ? last : i;
     gk_fx_target_set(i ? (unsigned)i + 1U : 0U);
 }
 unsigned gk_fx_target(void) { return fx_target; }
 void gk_fx_target_set(unsigned target)
 {
-    if (target >= 2 + GK_LANES || target == fx_target) return;
+    if (target >= 2 + GK_LANES || target == fx_target || (target >= 2 && !gke_lane_comp(target - 2U))) return;
     fx_target = (uint8_t)target;
     eq_choice = comp_choice = GK_NONE;
 }
@@ -713,15 +723,23 @@ void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *v)
         v->label[0] = "RATE"; v->label[1] = md ? "AMOUNT" : "DEPTH"; v->label[2] = md ? "WAVE" : "SHAPE"; v->label[3] = md ? "MOD TO" : "DEST";
         put_hundredths(v->value[0], l->rate, "Hz"); put_pct(v->value[1], l->depth);
         strcpy(v->value[2], shapes[l->shape & 3U]); strcpy(v->value[3], dests[md][l->dest & 3U]);
-    } else if (target < GK_LANES) {
+    } else if (page == GK_MOD_ENV2 && target < GK_LANES) {   /* a drum lane's second page: PITCH and the TONE's low shelf, bell, high shelf */
         const struct gke_lane *L = &snd.lane[target];
-        v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "PITCH"; v->label[3] = "TONE";
+        v->label[0] = "PITCH"; v->label[1] = "LOW -4"; v->label[2] = "BELL +4"; v->label[3] = "HIGH -4";
+        int p = (int)(L->p + (L->p < 0 ? -0.5f : 0.5f));
+        if (p > 0) { v->value[0][0] = '+'; put_number(v->value[0] + 1, p); } else put_number(v->value[0], p);
+        strcat(v->value[0], "st");
+        if (L->lo <= 0.01f) strcpy(v->value[1], "OFF"); else put_hz(v->value[1], 30.0f * exp2_ctl(L->lo * 5.06f));   /* OFF, then 30 Hz .. 1 kHz */
+        if (L->t >= 0.99f) strcpy(v->value[2], "OFF"); else put_hz(v->value[2], 50.0f * exp2_ctl(L->t * 7.644f));   /* the bell: 50 Hz .. 10 kHz, then OFF */
+        if (L->hi >= 0.99f) strcpy(v->value[3], "OFF"); else put_hz(v->value[3], 1000.0f * exp2_ctl(L->hi * 4.0f));   /* 1 .. 16 kHz, then OFF */
+    } else if (target < GK_LANES) {   /* a drum lane's ADSR */
+        const struct gke_lane *L = &snd.lane[target];
+        v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "SUSTAIN"; v->label[3] = "RELEASE";
         put_unit(v->value[0], (int)(L->a * 100.0f + 0.5f), "ms");
         if (L->d >= 0.995f) strcpy(v->value[1], "NATURAL"); else put_pct(v->value[1], L->d);
-        int p = (int)(L->p + (L->p < 0 ? -0.5f : 0.5f));
-        if (p > 0) { v->value[2][0] = '+'; put_number(v->value[2] + 1, p); } else put_number(v->value[2], p);
-        strcat(v->value[2], "st");
-        if (L->t >= 0.99f) strcpy(v->value[3], "OPEN"); else put_hz(v->value[3], 150.0f * exp2_ctl(L->t * 7.0f));
+        put_pct(v->value[2], L->s);
+        if (L->r >= 0.995f) strcpy(v->value[3], "NATURAL");
+        else put_ms(v->value[3], 0.005f * exp2_ctl(L->r * 9.0f));
     } else if (target > GK_LANES) {   /* the MOOG's filter contour */
         v->label[0] = "ATTACK"; v->label[1] = "DECAY"; v->label[2] = "SUSTAIN"; v->label[3] = "AMOUNT";
         put_ms(v->value[0], snd.mfa); put_ms(v->value[1], snd.synth.fdec);
@@ -735,9 +753,9 @@ void gk_mod_view(unsigned page, unsigned target, struct gk_fx_view *v)
 unsigned gk_env_shape(unsigned target, float v[4])
 {
     if (target < GK_LANES) {
-        const struct gke_lane *L = &snd.lane[target];
-        v[0] = L->a * 0.1f; v[2] = L->d; v[1] = 0.04f + L->d * 1.2f; v[3] = 0;
-        return 0;
+        const struct gke_lane *L = &snd.lane[target];   /* an ADSR, as the bass's (decay and release NATURAL: long) */
+        v[0] = L->a * 0.1f; v[1] = 0.04f + L->d * 1.2f; v[2] = L->s; v[3] = L->r >= 0.995f ? 3.0f : 0.005f * exp2_ctl(L->r * 9.0f);
+        return 1;
     }
     if (target > GK_LANES) { v[0] = snd.mfa; v[1] = snd.synth.fdec; v[2] = snd.mfs; v[3] = snd.synth.fdec; return 2; }
     v[0] = snd.benv.a; v[1] = snd.benv.d; v[2] = snd.benv.s; v[3] = snd.benv.r;
@@ -765,9 +783,12 @@ void gk_mod_dials(unsigned page, unsigned target, float pos[4])
         const struct gke_lfo *l = &snd.bass.lfo;
         pos[0] = mod_lg(l->rate, 0.05f, 20); pos[1] = l->depth; pos[2] = (float)(l->shape & 3U) / 3.0f;
         pos[3] = (float)(l->dest & 3U) / 3.0f;
+    } else if (page == GK_MOD_ENV2 && target < GK_LANES) {
+        const struct gke_lane *L = &snd.lane[target];
+        pos[0] = (L->p + 12.0f) / 24.0f; pos[1] = L->lo; pos[2] = L->t; pos[3] = L->hi;
     } else if (target < GK_LANES) {
         const struct gke_lane *L = &snd.lane[target];
-        pos[0] = L->a; pos[1] = (L->d - 0.02f) / 0.98f; pos[2] = (L->p + 12.0f) / 24.0f; pos[3] = L->t;
+        pos[0] = L->a; pos[1] = (L->d - 0.02f) / 0.98f; pos[2] = L->s; pos[3] = L->r;
     } else if (target > GK_LANES) {
         pos[0] = mod_lg(snd.mfa, 0.001f, 2); pos[1] = mod_lg(snd.synth.fdec, 0.01f, 3);
         pos[2] = snd.mfs; pos[3] = snd.synth.env / 8000.0f;
@@ -790,12 +811,18 @@ void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
         else if (k == 1) l->depth = lin_step(l->depth, d, 0.01f, 0, 1);
         else if (k == 2) { int x = (int)l->shape + d; l->shape = (uint8_t)(x < 0 ? 0 : x > 3 ? 3 : x); }
         else { int x = (int)(l->dest & 3U) + d; l->dest = (uint8_t)(x < 0 ? 0 : x > 3 ? 3 : x); }
+    } else if (page == GK_MOD_ENV2 && target < GK_LANES) {
+        struct gke_lane *L = &snd.lane[target];
+        if (k == 0) L->p = lin_step((float)(int)(L->p + (L->p < 0 ? -0.5f : 0.5f)), d, 1, -12, 12);
+        else if (k == 1) L->lo = lin_step(L->lo, d, 0.01f, 0, 1);
+        else if (k == 2) L->t = lin_step(L->t, d, 0.01f, 0, 1);
+        else L->hi = lin_step(L->hi, d, 0.01f, 0, 1);
     } else if (target < GK_LANES) {
         struct gke_lane *L = &snd.lane[target];
         if (k == 0) L->a = lin_step(L->a, d, 0.01f, 0, 1);
         else if (k == 1) L->d = lin_step(L->d, d, 0.01f, 0.02f, 1);
-        else if (k == 2) L->p = lin_step((float)(int)(L->p + (L->p < 0 ? -0.5f : 0.5f)), d, 1, -12, 12);
-        else L->t = lin_step(L->t, d, 0.01f, 0, 1);
+        else if (k == 2) L->s = lin_step(L->s, d, 0.01f, 0, 1);
+        else L->r = lin_step(L->r, d, 0.01f, 0, 1);
     } else if (target > GK_LANES) {
         struct gke_synth *y = &snd.synth;
         if (k == 0) snd.mfa = log_step(snd.mfa, d, 0.001f, 2);
@@ -978,8 +1005,26 @@ int gk_send_value(unsigned fx, unsigned row)
 void gk_send_edit(unsigned fx, unsigned row, int delta)
 {
     if (!delta || fx >= GKE_FX || row > GK_LANES) return;
+    if (fx == GKE_FX_REVERB && row < GK_LANES && !gke_lane_reverb(row)) return;   /* hats and cymbals: no reverb send */
+    if (fx == GKE_FX_CHORUS && row < GK_LANES) return;                            /* the chorus is the bass's only */
     float *x = row < GK_LANES ? &snd.lane[row].send[fx] : &snd.bsend[fx];
     *x = lin_step(*x, delta, 0.01f, 0, 1);
+    sound_publish(); mark_dirty(fm1_millis());
+}
+/* MIXER page: each drum lane's level and pan (the bass: its track's), the reverb send (-1 where it has none), the drive send. */
+int gk_mix_value(unsigned row, unsigned what)
+{
+    if (row >= GK_LANES) return 0;
+    if (what == 2) return !gke_lane_reverb(row) ? -1 : gk_send_value(GKE_FX_REVERB, row);
+    if (what == 3) return gk_send_value(GKE_FX_DIST, row);
+    return pct(what ? snd.lane[row].pan : snd.lane[row].level);
+}
+void gk_mix_edit(unsigned row, unsigned what, int delta)
+{
+    if (!delta || row >= GK_LANES || what > 3) return;
+    if (what >= 2) { gk_send_edit(what == 2 ? GKE_FX_REVERB : GKE_FX_DIST, row, delta); return; }
+    float *x = what ? &snd.lane[row].pan : &snd.lane[row].level;
+    *x = step01(*x, delta, what ? -1.0f : 0.0f, 1.0f);
     sound_publish(); mark_dirty(fm1_millis());
 }
 /* FX returns act as a mixer's return fader: the gain stays linear (0..1, as the web
@@ -1110,13 +1155,13 @@ void gk_fx_dials(unsigned fx, float pos[4])
     unsigned i = page_fx[fx];
     const struct gke_fx *f = &snd.fx[i];
     pos[0] = i == GKE_FX_CHORUS ? (f->p[0] - 0.1f) / 7.9f : f->p[0];
-    pos[1] = f->p[1]; pos[2] = f->on ? f->p[2] : 0; pos[3] = snd.bsend[i];
+    pos[1] = f->p[1]; pos[2] = f->on ? f->p[2] : 0; pos[3] = i == GKE_FX_CHORUS ? -1.0f : snd.bsend[i];
 }
 void gk_fx_view(unsigned fx, struct gk_fx_view *view)
 {
     static const char *const labels[GK_FX_PAGES][4] = {
         {"SIZE", "DAMP", "RETURN", "BASS SEND"}, {"TIME", "FEEDBACK", "RETURN", "BASS SEND"},
-        {"DRIVE", "TONE", "RETURN", "BASS SEND"}, {"RATE", "DEPTH", "RETURN", "BASS SEND"},
+        {"DRIVE", "TONE", "RETURN", "BASS SEND"}, {"RATE", "DEPTH", "RETURN", NULL},   /* (CHORUS: its send is on DRUM GROUP + BASS) */
         {"LOW FREQ", "LOW", "LM FREQ", "LO MID"}, {"HM FREQ", "HI MID", "HI FREQ", "HIGH"},
         {"HI CUT", "SLOPE", NULL, NULL}, {"THRESHOLD", "RATIO", "ATTACK", "RELEASE"}};
     memset(view, 0, sizeof *view);
@@ -1147,7 +1192,7 @@ void gk_fx_view(unsigned fx, struct gk_fx_view *view)
         else put_pct(view->value[0], f->p[0]);
         put_pct(view->value[1], f->p[1]);
         put_return(view->value[2], f);
-        put_pct(view->value[3], snd.bsend[i]);
+        if (i != GKE_FX_CHORUS) put_pct(view->value[3], snd.bsend[i]);
         return;
     }
     if (fx == GK_FX_COMP) {
@@ -1204,6 +1249,7 @@ void gk_fx_knob(unsigned fx, unsigned knob, int delta)
     if (fx < GK_FX_EQ) {
         unsigned i = page_fx[fx];
         struct gke_fx *f = &snd.fx[i];
+        if (knob == 3 && i == GKE_FX_CHORUS) return;   /* the chorus send: on DRUM GROUP + BASS */
         if (knob == 3) snd.bsend[i] = stepf(snd.bsend[i], delta, 0.01f, 0, 1);
         else {
             if (knob == 0 && i == GKE_FX_CHORUS) f->p[0] = stepf(f->p[0], delta, 0.1f, 0.1f, 8);
@@ -1318,7 +1364,7 @@ static void sound_unpack(const struct gk_sound2_record *r)
 }
 /* Full settings (gke_fields): staged as int32 before they are applied, so a
  * song image is checked whole first. */
-enum { GK_FIELDS_MAX = 456 };   /* the sound fields (16 lanes) and the GLOB, USR, RVB, FLT, MDC and SDN blocks */
+enum { GK_FIELDS_MAX = 512 };   /* the sound fields (16 lanes) and the GLOB, USR, RVB, FLT, MDC, SDN, DEN and TON blocks */
 static int32_t staged[GK_FIELDS_MAX];
 static unsigned staged_count;
 static uint8_t staged_kit, staged_bass;   /* web kit number, bass preset (GK_NONE / 127 = none) */
@@ -1330,7 +1376,8 @@ static struct gke_global glob = {9, 0, 0, 0, 9, 0, 0, 0, 1, 1, -8, 0, 3, 0, 0, 1
 /* The block holds GLOB_N values; older ones hold the first 10 (no arpeggiator). */
 enum { GLOB_MAGIC = 0x424f4c47 /* "GLOB" */, GLOB_N = 21, USR_MAGIC = 0x50525355 /* "USRP" */, RVB_MAGIC = 0x31425652 /* "RVB1" */,
        FLT_MAGIC = 0x31544c46 /* "FLT1" */, FLT_N = 4, MDC_MAGIC = 0x3143444d /* "MDC1" */, MDC_N = 3,
-       SDN_MAGIC = 0x314e4453 /* "SDN1" */, SDN_N = 4 };
+       SDN_MAGIC = 0x314e4453 /* "SDN1" */, SDN_N = 4, DEN_MAGIC = 0x314e4544 /* "DEN1" */, DEN_N = 2 * GK_LANES,
+       TON_MAGIC = 0x314e4f54 /* "TON1" */, TON_N = 2 * GK_LANES };
 static uint8_t *const glob_u8[GLOB_N] = {&glob.in_drum, &glob.in_bass, &glob.map, &glob.fixed, &glob.out_drum,
                                          &glob.out_bass, &glob.out_notes, &glob.transport_in, &glob.limiter, NULL,
                                          &glob.arp_on, &glob.arp_rate, &glob.arp_dir, &glob.arp_range, &glob.arp_gate, &glob.arp_hold,
@@ -1375,43 +1422,73 @@ static void staged_from_v3(void)
     for (unsigned i = x.i; i < staged_count; ++i) staged[x.o++] = staged[i];
     if (x.o < staged_count) staged_count = x.o;
 }
-/* staged with 8 lanes (songs before GKS5, the web app before 16 lanes) -> 16 lanes: lanes 9-16 as a new song has
- * them, with the staged kit's sounds; what follows the lanes (and the blocks after the fields) moves up. */
+/* staged in the old lane order (songs before GKS6: 8 lanes kick snare chh ohh clap ltom htom crash, GKS5 16; the web
+ * app before the standard kit) -> the standard kit's 8 lanes: each new lane takes the first old lane whose sound has
+ * its role (gke_old_lane), the others are as a new song has them; what follows the lanes moves down. lane_map: an old
+ * lane's new lane or -1 (its hits dropped), for the patterns. */
+static int8_t lane_map[GK_LANES_16];
 struct lane_at { unsigned i, at0, at1, from, to; int32_t *v; };
 static void lane_at_fn(void *c, const struct gke_field *f)
 {
     struct lane_at *x = c;
     if (f->p == &snd.lane[0].snd) x->at0 = x->i;
     if (f->p == &snd.lane[1].snd) x->at1 = x->i;
-    if (x->v && x->i >= x->from && x->i < x->to) x->v[x->i] = gke_field_get(f);
+    if (x->v && x->i >= x->from && x->i < x->to) x->v[x->i - x->from] = gke_field_get(f);
     ++x->i;
 }
-static void staged_widen(void)
+static void lane_map_fixed(unsigned lanes)   /* the old default lanes' roles: no kit or sounds known */
+{
+    static const int8_t m[GK_LANES_16] = {0, 1, 2, 3, -1, 4, 5, 6, -1, -1, -1, -1, -1, 7, -1, -1};
+    for (unsigned i = 0; i < GK_LANES_16; ++i) lane_map[i] = i < lanes ? m[i] : -1;
+}
+enum { GK_LANE_FIELDS = 15 /* a lane's values in gke_fields */ };
+static void staged_lanes_from_old(unsigned lanes)
 {
     struct lane_at x = {0, 0, 0, 0, 0, NULL};
     (void)gke_fields(&snd, lane_at_fn, &x);
-    unsigned per = x.at1 - x.at0, from = x.at0 + GK_LANES_OLD * per, add = (GK_LANES - GK_LANES_OLD) * per;
-    if (staged_count < from) return;   /* (too short: it had no lanes) */
-    if (staged_count + add > GK_FIELDS_MAX) staged_count = GK_FIELDS_MAX - add;
-    memmove(&staged[from + add], &staged[from], (staged_count - from) * sizeof staged[0]);
-    staged_count += add;
-    static struct gke_lane keep[GK_LANES - GK_LANES_OLD];
-    memcpy(keep, &snd.lane[GK_LANES_OLD], sizeof keep);
-    unsigned kit = snd.kit, k = kit_from_web(staged_kit);
-    if (k < gke_kits_count()) snd.kit = (uint8_t)k;
-    for (unsigned l = GK_LANES_OLD; l < GK_LANES; ++l) gke_lane_defaults(&snd, l);
-    struct lane_at y = {0, 0, 0, from, from + add, staged};
+    unsigned per = x.at1 - x.at0, from = x.at0 + lanes * per, wire = staged_kit;
+    lane_map_fixed(lanes);
+    if (per != GK_LANE_FIELDS || staged_count < from) return;   /* (too short: it had no lanes) */
+    static int32_t def[GK_LANES * GK_LANE_FIELDS], out[GK_LANES * GK_LANE_FIELDS];
+    static struct gke_lane keep[GK_LANES];
+    memcpy(keep, snd.lane, sizeof keep);
+    unsigned kit = snd.kit, k = kit_from_web(wire);
+    snd.kit = (uint8_t)(k < gke_kits_count() ? k : 0U);
+    for (unsigned l = 0; l < GK_LANES; ++l) gke_lane_defaults(&snd, l);
+    struct lane_at y = {0, 0, 0, x.at0, x.at0 + GK_LANES * per, def};
     (void)gke_fields(&snd, lane_at_fn, &y);
-    memcpy(&snd.lane[GK_LANES_OLD], keep, sizeof keep);
+    memcpy(snd.lane, keep, sizeof keep);
     snd.kit = (uint8_t)kit;
+    for (unsigned i = 0; i < lanes; ++i) lane_map[i] = (int8_t)gke_old_lane(wire, (unsigned)staged[x.at0 + i * per]);
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        int src = -1;
+        for (unsigned i = 0; i < lanes && src < 0; ++i) if (lane_map[i] == (int)l) src = (int)i;
+        memcpy(out + l * per, src >= 0 ? &staged[x.at0 + (unsigned)src * per] : def + l * per, per * sizeof out[0]);
+        out[l * per] = def[l * per];   /* its sound: the new kit's for the lane */
+    }
+    memcpy(&staged[x.at0], out, sizeof out);
+    unsigned to = x.at0 + GK_LANES * per;
+    memmove(&staged[to], &staged[from], (staged_count - from) * sizeof staged[0]);
+    staged_count -= from - to;
 }
-/* staged from an older sender: v3 with the delay's settings, lanes 8 or 16 */
-static void staged_from_old(unsigned v3, unsigned lanes)
+/* staged from an older sender: v3 with the delay's settings, lanes 8 or 16; by_role: in the old lane order */
+static void staged_from_old(unsigned v3, unsigned lanes, unsigned by_role)
 {
     unsigned o = gke_fields_lanes(lanes);
     if (v3) staged_from_v3();
     gke_fields_lanes(o);
-    if (lanes < GK_LANES) staged_widen();
+    if (by_role) staged_lanes_from_old(lanes);
+    else lane_map_fixed(0);
+}
+/* An old pattern's drum lanes -> the standard kit's (lane_map). */
+static void pattern_lanes_from_old(struct gk_pattern *p)
+{
+    for (unsigned c = 0; c < GK_STEPS; ++c) {
+        unsigned d = p->drum[c], n = 0;
+        for (unsigned i = 0; i < GK_LANES_16; ++i) if ((d >> i & 1U) && lane_map[i] >= 0) n |= 1U << lane_map[i];
+        p->drum[c] = (uint16_t)n;
+        if (!n) p->dvel[c] = 0;
+    }
 }
 static void stage_current_lanes(unsigned v3, unsigned lanes)   /* v3: the web app's order (its full settings, SysEx 0B / 0C) */
 {
@@ -1423,7 +1500,7 @@ static void stage_current_lanes(unsigned v3, unsigned lanes)   /* v3: the web ap
     staged_kit = (uint8_t)kit_to_web(snd.kit);
     staged_bass = snd.bass_preset < gke_bass_presets_count() ? snd.bass_preset : 127;
 }
-static void stage_current_v3(unsigned v3) { stage_current_lanes(v3, v3 ? GK_LANES_OLD : GK_LANES); }   /* (an older web app: 8 lanes) */
+static void stage_current_v3(unsigned v3) { stage_current_lanes(v3, GK_LANES); }
 static void stage_current(void) { stage_current_v3(0); }
 /* The web app's full settings (gke_fields_v3) hold this many values with 8 or 16 lanes. */
 static unsigned web_fields(unsigned lanes)
@@ -1507,10 +1584,11 @@ static void extras_defaults(struct gk_extras *x)
  * streamed through a 256-byte buffer. */
 /* GKS4: as GKS3 without the delay's settings (gke_fields); GKS2 and GKS3 images are read with them
  * (gke_fields_v3) and lose them (staged_from_v3). */
-/* GKS5: as GKS4 with 16 lanes (gke_fields as it is now); the fields and blocks as zigzag varints (7 bits a byte, low
- * first) and a cell's drum lanes in 2 bytes (low first). GKS2-4 have 8 lanes: lanes 9-16 get a new song's. */
+/* GKS5: as GKS4 with 16 lanes; the fields and blocks as zigzag varints (7 bits a byte, low first) and a cell's drum
+ * lanes in 2 bytes (low first). GKS6 (written now): as GKS5 with the standard kit's 8 lanes (gke_fields as it is now).
+ * GKS2-5 have the old lanes (GKS2-4 8, GKS5 16): converted by their sounds' roles (staged_lanes_from_old). */
 enum { GK_MAGIC2 = 0x32534b47U /* "GKS2" */, GK_MAGIC3 = 0x33534b47U /* "GKS3" */, GK_MAGIC4 = 0x34534b47U /* "GKS4" */,
-       GK_MAGIC5 = 0x35534b47U /* "GKS5" */, GK_EXTRA_V2 = 0xffffU };
+       GK_MAGIC5 = 0x35534b47U /* "GKS5" */, GK_MAGIC6 = 0x36534b47U /* "GKS6" */, GK_EXTRA_V2 = 0xffffU };
 static struct {
     uint32_t at, n, end, crc; unsigned fill, pos; int err; uint8_t dry, card /* a song file on the card */;
     uint8_t v5 /* GKS5 / GKQ2: varints, 16-lane cells */; uint8_t buf[256];
@@ -1615,7 +1693,7 @@ static void image3_body(void)
     stage_current();
     for (unsigned i = 0; i < GK_NAME; ++i) io_put((uint8_t)song_name[i]);
     io_put(song_slot); io_put(staged_kit); io_put(staged_bass);
-    unsigned total = staged_count + 2U + GLOB_N + 4U + 5U + 2U + FLT_N + 2U + MDC_N + 2U + SDN_N;   /* the sound fields, the GLOBAL, USR, RVB, FLT, MDC and SDN blocks */
+    unsigned total = staged_count + 2U + GLOB_N + 4U + 5U + 2U + FLT_N + 2U + MDC_N + 2U + SDN_N + 2U + DEN_N + 2U + TON_N;   /* the sound fields, the GLOBAL, USR, RVB, FLT, MDC, SDN, DEN and TON blocks */
     io_put((uint8_t)total); io_put((uint8_t)(total >> 8));
     for (unsigned i = 0; i < staged_count; ++i) io_put32((uint32_t)staged[i]);
     io_put32(GLOB_MAGIC); io_put32(GLOB_N);
@@ -1642,6 +1720,16 @@ static void image3_body(void)
         for (unsigned b = 0; b < 4; ++b) v |= (uint32_t)(uint8_t)f[(w & 1U) * 4U + b] << 8 * b;
         io_put32(v);
     }
+    /* The drum lanes' SUSTAIN and RELEASE, x 10000 (older firmware skips it). */
+    io_put32(DEN_MAGIC); io_put32(DEN_N);
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        io_put32((uint32_t)(int32_t)(snd.lane[l].s * 10000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(snd.lane[l].r * 10000.0f + 0.5f));
+    }
+    /* Their TONE's low and high shelf, x 10000 (older firmware skips it). */
+    io_put32(TON_MAGIC); io_put32(TON_N);
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        io_put32((uint32_t)(int32_t)(snd.lane[l].lo * 10000.0f + 0.5f)); io_put32((uint32_t)(int32_t)(snd.lane[l].hi * 10000.0f + 0.5f));
+    }
     for (unsigned sc = 0; sc < GK_SCENES; ++sc)
         for (unsigned sl = 0; sl < GK_SLOTS; ++sl) pattern_put(&store[sc][sl]);
     io_flush();
@@ -1658,7 +1746,7 @@ static unsigned song_fits(void)
 static int image23_read(uint32_t at, const struct gk_record *r, struct gk_extras *x)
 {
     if (r->bytes > GK_BANK_BYTES - sizeof *r) return -1;
-    io.at = at; io.n = 0; io.end = r->bytes; io.crc = ~0U; io.fill = io.pos = 0; io.err = 0; io.v5 = r->magic == GK_MAGIC5;
+    io.at = at; io.n = 0; io.end = r->bytes; io.crc = ~0U; io.fill = io.pos = 0; io.err = 0; io.v5 = r->magic == GK_MAGIC5 || r->magic == GK_MAGIC6;
     for (unsigned i = 0; i < GK_NAME; ++i) x->nm.name[i] = (char)io_get();
     x->mr.song_slot = (uint8_t)io_get();
     staged_kit = (uint8_t)io_get(); staged_bass = (uint8_t)io_get();
@@ -1668,7 +1756,7 @@ static int image23_read(uint32_t at, const struct gk_record *r, struct gk_extras
         uint32_t v = io_get32();
         if (i < GK_FIELDS_MAX) staged[staged_count++] = (int32_t)v;
     }
-    if (r->magic == GK_MAGIC3 || r->magic == GK_MAGIC4 || r->magic == GK_MAGIC5) {
+    if (r->magic == GK_MAGIC3 || r->magic == GK_MAGIC4 || r->magic == GK_MAGIC5 || r->magic == GK_MAGIC6) {
         for (unsigned k = 0; k < GK_SCENES * GK_SLOTS && !io.err; ++k)
             if (pattern_get(load_slot(k))) return -1;
     } else {
@@ -1701,10 +1789,13 @@ static int image_read_patterns(uint32_t at, uint32_t *sequence, struct gk_extras
     struct gk_record r;
     extras_defaults(x);
     if (io_read(at, &r, sizeof r)) return -1;
-    if (r.magic == GK_MAGIC2 || r.magic == GK_MAGIC3 || r.magic == GK_MAGIC4 || r.magic == GK_MAGIC5) {
+    if (r.magic == GK_MAGIC2 || r.magic == GK_MAGIC3 || r.magic == GK_MAGIC4 || r.magic == GK_MAGIC5 || r.magic == GK_MAGIC6) {
         if (image23_read(at, &r, x)) return -1;
-        /* an older image: its delay settings dropped (GKS2-3), its 8 lanes made 16 (GKS2-4) */
-        if (r.magic != GK_MAGIC5) staged_from_old(r.magic != GK_MAGIC4, GK_LANES_OLD);
+        /* an older image: its delay settings dropped (GKS2-3), its lanes (8, GKS5 16) made the standard kit's */
+        if (r.magic != GK_MAGIC6) {
+            staged_from_old(r.magic == GK_MAGIC2 || r.magic == GK_MAGIC3, r.magic == GK_MAGIC5 ? GK_LANES_16 : GK_LANES_OLD, 1);
+            if (load_to) for (unsigned k = 0; k < GK_SCENES * GK_SLOTS; ++k) pattern_lanes_from_old(load_to + k);
+        }
         x->nm.name[GK_NAME - 1] = 0;
         if (sequence) *sequence = r.sequence;
         last_extra = GK_EXTRA_V2;
@@ -1724,6 +1815,8 @@ static int image_read_patterns(uint32_t at, uint32_t *sequence, struct gk_extras
     if (extra && io_read(at + sizeof r + OLD_STORE, x, extra)) return -1;
     if (extra) crc = groove_crc32(crc, x, extra);
     if (~crc != r.crc) return -1;
+    lane_map_fixed(GK_LANES_OLD);   /* (GKS1: the old 8 lanes as a new song had them) */
+    if (load_to) for (unsigned k = 0; k < GK_SCENES * GK_SLOTS; ++k) pattern_lanes_from_old(load_to + k);
     x->nm.name[GK_NAME - 1] = 0;
     if (sequence) *sequence = r.sequence;
     last_extra = extra;
@@ -1740,7 +1833,7 @@ static int image_write(uint32_t at, uint32_t sequence, const struct gk_extras *x
     io.at = at; io.n = 0; io.crc = ~0U; io.fill = 0; io.err = 0; io.dry = 0;
     image3_body();
     if (io.err) return io.err;
-    struct gk_record rec = {GK_MAGIC5, sequence, io.n, ~io.crc};
+    struct gk_record rec = {GK_MAGIC6, sequence, io.n, ~io.crc};
     return io_write(at, &rec, sizeof rec); /* header last = commit */
 }
 /* store (read by image_read) and *x become the working song (RAM only). */
@@ -2447,7 +2540,7 @@ int gk_card_seq_save(unsigned sc, unsigned sl, unsigned i, const char *name)
     pattern_put(&store[sc][sl]);
     io_flush();
     int r = io.err;
-    struct gk_record rec = {GK_SEQ_MAGIC2, 0, io.n, ~io.crc};
+    struct gk_record rec = {GK_SEQ_MAGIC3, 0, io.n, ~io.crc};
     if (!r) r = io_write(0, &rec, sizeof rec);   /* header last */
     io.card = 0;
     if (gk_card_close(r ? NULL : file) || r) return -1;
@@ -2465,12 +2558,16 @@ int gk_card_seq_load(unsigned sc, unsigned sl, unsigned i)
     struct gk_record rec;
     io.card = 1;
     int r = io_read(0, &rec, sizeof rec);
-    if (!r && ((rec.magic != GK_SEQ_MAGIC && rec.magic != GK_SEQ_MAGIC2) || rec.bytes < GK_NAME + 3U || rec.bytes > GK_BANK_BYTES)) r = -1;
+    if (!r && ((rec.magic != GK_SEQ_MAGIC && rec.magic != GK_SEQ_MAGIC2 && rec.magic != GK_SEQ_MAGIC3) || rec.bytes < GK_NAME + 3U || rec.bytes > GK_BANK_BYTES)) r = -1;
     if (!r) {
-        io.at = 0; io.n = 0; io.end = rec.bytes; io.crc = ~0U; io.fill = io.pos = 0; io.err = 0; io.v5 = rec.magic == GK_SEQ_MAGIC2;
+        io.at = 0; io.n = 0; io.end = rec.bytes; io.crc = ~0U; io.fill = io.pos = 0; io.err = 0; io.v5 = rec.magic != GK_SEQ_MAGIC;
         for (unsigned c = 0; c < GK_NAME; ++c) (void)io_get();
         r = pattern_get(&pat);
         if (!r && (io.err || io.pos != io.fill || io.n != io.end || ~io.crc != rec.crc)) r = -1;
+        if (!r && rec.magic != GK_SEQ_MAGIC3) {   /* the old lanes (GKQ1 8, GKQ2 16), as a new song had them */
+            lane_map_fixed(rec.magic == GK_SEQ_MAGIC ? GK_LANES_OLD : GK_LANES_16);
+            pattern_lanes_from_old(&pat);
+        }
     }
     io.card = 0;
     gk_card_close(NULL);
@@ -2486,11 +2583,13 @@ int gk_card_seq_load(unsigned sc, unsigned sl, unsigned i)
  * factory preset or kit it was made from and its own settings (the bass synth and
  * envelope; the 8 lanes), each setting in 16 bits of its range. Choosing one copies it
  * into the song, so a song keeps its sound when the preset changes later. */
-/* GKU2: the kits' settings without the delay sends; a GKUP bank's kits have them (converted as it loads). */
-/* (Flash has room for 8 lanes a kit: UK_FLASH values, lanes 9-16 as a new song has them. A card preset holds 16.) */
-enum { GK_LANE_FIELDS = 15 /* a lane's values in gke_fields */, UK_FLASH = GK_LANES_OLD * GK_LANE_FIELDS,
-       UK_CARD = GK_LANES * GK_LANE_FIELDS, UK_CARD_OLD = 136 /* a card kit preset before 16 lanes: 120 used */ };
-enum { UB_FIELDS = 40, UK_FIELDS = 136, GK_UMAGIC = 0x50554b47 /* "GKUP" */, GK_UMAGIC2 = 0x32554b47 /* "GKU2" */ };
+/* GKU3: the standard kit's 8 lanes. GKU2: the old 8 lanes (kick snare chh ohh clap ltom htom crash) and old kit
+ * numbers, without the delay sends; a GKUP bank's kits have them. Both converted as they load. A card kit preset holds
+ * 8 lanes (UK_CARD values), 16 (UK_CARD_16) or 8 old ones (UK_CARD_OLD) before the standard kit. */
+enum { UK_FLASH = GK_LANES * GK_LANE_FIELDS, UK_CARD = GK_LANES * GK_LANE_FIELDS, UK_CARD_16 = GK_LANES_16 * GK_LANE_FIELDS,
+       UK_CARD_OLD = 136 /* a card kit preset before 16 lanes: 120 used */ };
+enum { UB_FIELDS = 40, UK_FIELDS = 136, GK_UMAGIC = 0x50554b47 /* "GKUP" */, GK_UMAGIC2 = 0x32554b47 /* "GKU2" */,
+       GK_UMAGIC3 = 0x33554b47 /* "GKU3" */ };
 struct user_bass { uint8_t used, base; char name[GK_NAME + 1]; uint16_t v[UB_FIELDS]; };
 struct user_kit { uint8_t used, base; char name[GK_NAME + 1]; uint16_t v[UK_FIELDS]; };
 struct user_bank { struct gk_record r; struct user_bass bass[GK_USER]; struct user_kit kit[GK_USER]; };
@@ -2522,12 +2621,14 @@ static void user_kit_from_v3(uint16_t *v)
     gke_fields_lanes(o);
     while (x.o < UK_FIELDS) v[x.o++] = 0;
 }
+static void uk_lanes_from_old(uint16_t *v, unsigned lanes, unsigned wire);
+static unsigned old_kit_index(unsigned base) { return kit_from_web(base < 6 ? old_kit_wire[base] : 0U); }
 static void user_load(void)
 {
     user_loaded = 1;
     uint32_t body = sizeof ubank - sizeof ubank.r;
     if (fm1_flash_size() < GROOVE_FLASH_BYTES ||
-        fm1_flash_read(GROOVE_GK_PRESETS_OFFSET, &ubank, sizeof ubank) || (ubank.r.magic != GK_UMAGIC && ubank.r.magic != GK_UMAGIC2) ||
+        fm1_flash_read(GROOVE_GK_PRESETS_OFFSET, &ubank, sizeof ubank) || (ubank.r.magic != GK_UMAGIC && ubank.r.magic != GK_UMAGIC2 && ubank.r.magic != GK_UMAGIC3) ||
         ubank.r.bytes != body || groove_crc32(~0U, (const uint8_t *)&ubank + sizeof ubank.r, body) != ubank.r.crc)
         memset(&ubank, 0, sizeof ubank);
     for (unsigned i = 0; i < GK_USER; ++i) { ubank.bass[i].name[GK_NAME] = 0; ubank.kit[i].name[GK_NAME] = 0; }
@@ -2537,6 +2638,13 @@ static void user_load(void)
     for (unsigned i = 0; i < GK_USER; ++i) { ucards.bass[i][GK_CARD_FILE - 1] = 0; ucards.kit[i][GK_CARD_FILE - 1] = 0; }
     if (ubank.r.magic == GK_UMAGIC)
         for (unsigned i = 0; i < GK_USER; ++i) if (ubank.kit[i].used) user_kit_from_v3(ubank.kit[i].v);
+    if (ubank.r.magic != GK_UMAGIC3)   /* before the standard kit: its lanes and kit numbers (saved as GKU3 next time) */
+        for (unsigned i = 0; i < GK_USER; ++i) {
+            if (!ubank.kit[i].used) continue;
+            unsigned wire = ubank.kit[i].base < 6 ? old_kit_wire[ubank.kit[i].base] : 0U;
+            uk_lanes_from_old(ubank.kit[i].v, GK_LANES_OLD, wire);
+            ubank.kit[i].base = (uint8_t)old_kit_index(ubank.kit[i].base);
+        }
 }
 /* The settings a user preset holds: the bass synth, its envelope and gate; or the 8 lanes. */
 static unsigned user_field(unsigned which, const void *p)
@@ -2560,6 +2668,29 @@ static void user_fields(void *c, const struct gke_field *f)
         gke_field_set(f, (int32_t)(x + (x >= 0 ? 0.5f : -0.5f)));
     }
     ++io->n;
+}
+/* A kit preset's lanes in the old order (lanes x GK_LANE_FIELDS values, 0-65535 of each range; the old kit's web
+ * number) -> the standard kit's 8, by their sounds' roles (as staged_lanes_from_old). */
+static void uk_lanes_from_old(uint16_t *v, unsigned lanes, unsigned wire)
+{
+    static uint16_t def[UK_FLASH], out[UK_FLASH];
+    static struct gke_lane keep[GK_LANES];
+    memcpy(keep, snd.lane, sizeof keep);
+    unsigned kit = snd.kit, k = kit_from_web(wire);
+    snd.kit = (uint8_t)(k < gke_kits_count() ? k : 0U);
+    for (unsigned l = 0; l < GK_LANES; ++l) gke_lane_defaults(&snd, l);
+    struct user_io io = {1, 0, UK_FLASH, 1, def};
+    (void)gke_fields(&snd, user_fields, &io);
+    memcpy(snd.lane, keep, sizeof keep);
+    snd.kit = (uint8_t)kit;
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        int src = -1;
+        for (unsigned i = 0; i < lanes && src < 0; ++i)
+            if (gke_old_lane(wire, ((unsigned)v[i * GK_LANE_FIELDS] * 15U + 32767U) / 65535U) == (int)l) src = (int)i;
+        memcpy(out + l * GK_LANE_FIELDS, src >= 0 ? v + (unsigned)src * GK_LANE_FIELDS : def + l * GK_LANE_FIELDS, sizeof out[0] * GK_LANE_FIELDS);
+        out[l * GK_LANE_FIELDS] = def[l * GK_LANE_FIELDS];
+    }
+    memcpy(v, out, sizeof out);
 }
 const char *gk_user_name(unsigned which, unsigned n)
 {
@@ -2623,7 +2754,7 @@ static int user_apply(unsigned which, unsigned n)
 }
 int gk_user_load(unsigned which, unsigned n) { return user_apply(which ? 1U : 0U, n); }
 /* ------------------------------------------------------- presets on the card (GK/PRESETS, bass_sd.h) */
-static struct { uint8_t head[GK_PRESET_HEAD]; uint16_t v[UK_CARD]; } pfile;   /* a preset file read or written */
+static struct { uint8_t head[GK_PRESET_HEAD]; uint16_t v[UK_CARD_16]; } pfile;   /* a preset file read or written */
 int gk_preset_on(unsigned which)
 {
     which = which ? 1U : 0U;
@@ -2641,20 +2772,25 @@ int gk_card_preset_load(unsigned which, unsigned i)
     if (gk_card_open(k, file, 0)) return -1;
     const uint8_t *h = pfile.head;
     int r = gk_card_read(0, pfile.head, GK_PRESET_HEAD);
-    if (!r) {   /* the values it holds: a bass's, a kit's (16 lanes, or 8 before) */
+    if (!r) {   /* the values it holds: a bass's, a kit's (the standard kit's 8 lanes; before it 16, or 8 old ones) */
         n = (unsigned)(h[10] | h[11] << 8);
-        if (which ? n != UK_CARD && n != UK_CARD_OLD : n != UB_FIELDS) r = -1;
+        if (which ? n != UK_CARD && n != UK_CARD_16 && n != UK_CARD_OLD : n != UB_FIELDS) r = -1;
         bytes = GK_PRESET_HEAD + 2U * n;
     }
     if (!r) r = gk_card_read(GK_PRESET_HEAD, pfile.v, bytes - GK_PRESET_HEAD);
     gk_card_close(NULL);
     if (r || rd32le(h) != (which ? GK_PRESET_KIT : GK_PRESET_BASS) || rd32le(h + 4) != groove_crc32(~0U, h + 8, bytes - 8U))
         return -1;
-    if (n == UK_CARD_OLD) n = UK_FLASH;   /* (its last 16 values unused) */
+    unsigned base = h[8];
+    if (which && n != UK_CARD) {   /* before the standard kit: its lanes by role, its kit number */
+        unsigned wire = base < 6 ? old_kit_wire[base] : 0U;
+        uk_lanes_from_old(pfile.v, n == UK_CARD_16 ? GK_LANES_16 : GK_LANES_OLD, wire);
+        base = old_kit_index(base); n = UK_CARD;
+    }
     char card[GK_CARD_FILE];
     memset(card, 0, sizeof card);
     for (unsigned b = 0; b < GK_CARD_FILE - 1U && h[28 + b] > 32 && h[28 + b] < 127; ++b) card[b] = (char)h[28 + b];
-    preset_apply(which, h[8], card, pfile.v, n);
+    preset_apply(which, base, card, pfile.v, n);
     user_on[which] = 0;
     card_copy(preset_on[which], file);
     preset_base[which] = which ? snd.kit : snd.bass_preset;
@@ -2710,7 +2846,7 @@ int gk_user_save(unsigned which, unsigned n, const char *name)
     for (int i = GK_NAME - 1; i >= 0 && (nm[i] == ' ' || !nm[i]); --i) nm[i] = 0;
     if (!nm[0]) { strcpy(nm, "USER 1"); nm[5] = (char)('1' + n); }
     *used = 1;
-    ubank.r.magic = GK_UMAGIC2; ubank.r.sequence++; ubank.r.bytes = sizeof ubank - sizeof ubank.r;
+    ubank.r.magic = GK_UMAGIC3; ubank.r.sequence++; ubank.r.bytes = sizeof ubank - sizeof ubank.r;
     ubank.r.crc = groove_crc32(~0U, (const uint8_t *)&ubank + sizeof ubank.r, ubank.r.bytes);
     ucards.magic = GK_UCARDS; ucards.crc = ucards_crc();
     int r = fm1_flash_erase(GROOVE_GK_PRESETS_OFFSET);
@@ -2754,6 +2890,18 @@ static void filter_from_staged(unsigned from)
     for (unsigned i = from; i + 2U + MDC_N <= staged_count; ++i)   /* the Model D's contour (else as the presets) */
         if (staged[i] == (int32_t)MDC_MAGIC && staged[i + 1U] == MDC_N) {
             snd.mfa = flt_f(staged[i + 2U], 10000, 0.001f, 2); snd.mfs = flt_f(staged[i + 3U], 10000, 0, 1); snd.mkb = flt_f(staged[i + 4U], 10000, 0, 1);
+            break;
+        }
+    for (unsigned l = 0; l < GK_LANES; ++l) { snd.lane[l].s = 0; snd.lane[l].r = 1; }   /* the drums' SUSTAIN, RELEASE (an older song: none) */
+    for (unsigned i = from; i + 2U + DEN_N <= staged_count; ++i)
+        if (staged[i] == (int32_t)DEN_MAGIC && staged[i + 1U] == DEN_N) {
+            for (unsigned l = 0; l < GK_LANES; ++l) { snd.lane[l].s = flt_f(staged[i + 2U + 2U * l], 10000, 0, 1); snd.lane[l].r = flt_f(staged[i + 3U + 2U * l], 10000, 0, 1); }
+            break;
+        }
+    for (unsigned l = 0; l < GK_LANES; ++l) { snd.lane[l].lo = 0; snd.lane[l].hi = 1; }   /* the TONE's shelves (an older song: off) */
+    for (unsigned i = from; i + 2U + TON_N <= staged_count; ++i)
+        if (staged[i] == (int32_t)TON_MAGIC && staged[i + 1U] == TON_N) {
+            for (unsigned l = 0; l < GK_LANES; ++l) { snd.lane[l].lo = flt_f(staged[i + 2U + 2U * l], 10000, 0, 1); snd.lane[l].hi = flt_f(staged[i + 3U + 2U * l], 10000, 0, 1); }
             break;
         }
     sound_publish();
@@ -2955,7 +3103,7 @@ static void send_slot(unsigned sc, unsigned sl)
 }
 /* Full settings: 0B kit(web) bass(127 none) count(2 x 7 bits) then each gke_fields_v3 value as 21-bit signed
  * (3 x 7 bits, high first); body[0] the command. Applied and saved. ACK 03 127 123 status (0 ok, 2 bad).
- * The count says the lanes: 16, else 8 (an older app). */
+ * The count says the lanes: 8 the standard kit's, 16 an app before it (converted by role). */
 static void full_apply(const uint8_t *body, unsigned count)
 {
     unsigned fields = count >= 5 ? (unsigned)body[3] << 7 | body[4] : 0U;
@@ -2968,7 +3116,9 @@ static void full_apply(const uint8_t *body, unsigned count)
             uint32_t u = (uint32_t)q[0] << 14 | (uint32_t)q[1] << 7 | q[2];
             staged[i] = (int32_t)(u & 0x100000U ? u | 0xffe00000U : u);
         }
-        staged_from_old(1, fields == web_fields(GK_LANES) ? GK_LANES : GK_LANES_OLD);   /* the web app's order: the delay's settings */
+        /* the web app's order (the delay's settings); 16 lanes: an app before the standard kit */
+        if (fields == web_fields(GK_LANES_16)) staged_from_old(1, GK_LANES_16, 1);
+        else staged_from_old(1, GK_LANES, 0);
         uint32_t now = fm1_millis();
         if (stage_apply()) kit_bind();
         sound_ms = now; sound_publish(); mark_dirty(now);
@@ -3080,10 +3230,10 @@ static void sysex_poll(void)
             if (part_next == total) { part_next = 0; part_scene = 0; full_apply(part_buffer, part_length); }
         }
     } else if (cmd == 12) {
-        /* Full-settings request: answered in parts 0D part total <bytes of a 0B body>. 0C 16: with 16 lanes
-         * (an app that knows them), else 8. */
+        /* Full-settings request: answered in parts 0D part total <bytes of a 0B body>: the standard kit's 8 lanes
+         * (an app before it asks 0C 16: it gets 8 too, and its capability check sends it to update). */
         static uint8_t full[5 + GK_FIELDS_MAX * 3];
-        stage_current_lanes(1, count >= 2 && body[1] == 16 ? GK_LANES : GK_LANES_OLD);   /* in the web app's order (the delay's settings as the sound holds them) */
+        stage_current_lanes(1, GK_LANES);   /* in the web app's order (the delay's settings as the sound holds them); 8 lanes */
         unsigned k = 0;
         full[k++] = staged_kit; full[k++] = staged_bass;
         full[k++] = (uint8_t)(staged_count >> 7); full[k++] = (uint8_t)(staged_count & 127U);

@@ -43,7 +43,11 @@ struct gke_eq { float f, g, q; uint8_t slope24; };
 struct gke_comp { uint8_t on; float th, ra, at, re; };
 struct gke_lfo { uint8_t shape, dest; float rate, depth; };   /* shape: sine tri saw square */
 struct gke_track { float level, pan; struct gke_eq eq[GKE_EQ_BANDS]; struct gke_comp comp; struct gke_lfo lfo; };
-struct gke_lane { uint8_t snd; float level, pan, send[4]; float a, d, p, t; struct gke_comp comp; };
+/* a, d, s, r: the hit's envelope (attack x 100 ms, decay 0-1 (1 = the whole sound), sustain level 0-1, release 0-1 (1 = none:
+ * the sound plays on); the release starts when the hit's key or MIDI note is let go, or its step ends); p pitch; the TONE: t a +4 dB bell, 1 octave
+ * wide, 50 Hz .. 10 kHz (0.99 and up off), lo a -4 dB low shelf 30 Hz .. 1 kHz (0.01 and down off), hi a -4 dB high
+ * shelf 1 .. 16 kHz (0.99 and up off). */
+struct gke_lane { uint8_t snd; float level, pan, send[4]; float a, d, p, t; struct gke_comp comp; float s, r, lo, hi; };
 struct gke_fx { uint8_t on, ir, preset; float p[3], pd, tone;     /* preset: 255 = edited */
                float mod, diff, bass; };   /* reverb character (GK only): modulation 0-1, diffusion 0-1, bass decay x0.5-2 */
 
@@ -76,6 +80,9 @@ struct gke_kit {
 unsigned gke_bass_presets_count(void);
 const struct gke_bass_preset *gke_bass_preset(unsigned i);
 unsigned gke_kits_count(void);
+unsigned gke_lane_comp(unsigned lane);     /* 1: the lane has a compressor (kick, snare) */
+unsigned gke_lane_reverb(unsigned lane);   /* 1: it sends to the reverb (kick, snare, the toms) */
+int gke_old_lane(unsigned wire, unsigned snd);   /* an old song's lane -> the standard kit's, or -1 (dropped) */
 const struct gke_kit *gke_kit(unsigned i);
 unsigned gke_fx_presets_count(unsigned fx);
 const struct gke_fx_preset *gke_fx_preset(unsigned fx, unsigned i);
@@ -97,7 +104,7 @@ struct gke_field { void *p; uint8_t kind; int32_t scale; float lo, hi; };
 typedef void (*gke_field_fn)(void *ctx, const struct gke_field *f);
 unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx);   /* returns the count */
 unsigned gke_fields_v3(struct gke_sound *s, gke_field_fn fn, void *ctx);   /* the older list, with the delay's settings */
-/* The lanes the lists enumerate (GK_LANES; GK_LANES_OLD for songs, presets and the web app before 16 lanes):
+/* The lanes the lists enumerate (GK_LANES; up to GK_LANES_16 for an old sender's, the ones past 8 in a spare):
  * set, returns the previous count. */
 unsigned gke_fields_lanes(unsigned n);
 int gke_field_is_dropped(const struct gke_sound *s, const void *p);          /* a delay setting (not in gke_fields) */
@@ -163,9 +170,14 @@ int gke_play_pos16(void);                          /* the playhead in 1/16 ticks
 void gke_rec_skip(unsigned tick, unsigned lanes);  /* the lanes (8 = bass) played live: not again on this tick */
 /* Audition (pads, keys): drum lane or bass note now. */
 void gke_drum_hit(unsigned lane, unsigned velocity);
+void gke_drum_release(unsigned lane);   /* the lane's held hit let go: its RELEASE starts */
 void gke_bass_note(unsigned note, unsigned velocity);  /* velocity 0 = release that note */
 unsigned gke_arp_count(void);                   /* bass notes the arpeggiator holds */
 unsigned gke_hits_take(void);                   /* lanes (bits 0-15) and bass (bit 16) played since the last call */
+/* The bass as it leaves its strip, the last GKE_SCOPE_N samples at 44.1 kHz / 8 (46 ms), oldest first: the bass
+ * keyboard page's scope. Control task; the audio may write while it copies (a torn picture, never a fault). */
+enum { GKE_SCOPE_N = 256 };
+void gke_bass_scope(int16_t *out);
 unsigned gke_bass_now(void);                    /* the bass note sounding, 255 none */
 unsigned gke_reduction_x10(unsigned which);      /* the same in tenths of a dB */
 int gke_meter_db(unsigned which);                /* 0 drum, 1 bass track: its peak level, dBFS (-60..0) */

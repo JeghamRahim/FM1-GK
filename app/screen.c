@@ -164,14 +164,16 @@ static unsigned gk_rec_page;   /* the live recording page (REC) */
 /* The EQ and COMP pages come twice: the drums', then the bass's (GK_FX_BASS). */
 /* FX steps through pages 1..GK_FX_MAIN (the 4 FX slots and their sends), SEL through the
  * rest (the EQ and COMP pages). */
-enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 21, GK_FX_MAIN = 13 };   /* (no DELAY pages: GK dropped the delay) */
-#define GK_SENDS(slot) GK_FX_SENDS | (slot), GK_FX_SENDS | 4 | (slot), GK_FX_SENDS | 8 | (slot)
+enum { GK_FX_SENDS = 0x10, GK_FX_BASS = 0x20, GK_FX_SEQ = 12, GK_FX_MAIN = 4 };   /* (no DELAY pages: GK dropped the delay;
+                                                                                    no reverb or drive SENDS pages: the MIXER and
+                                                                                    DRUM GROUP + BASS have them;
+                                                                                    the chorus: none, its bass send is there too) */
 static const uint8_t gk_fx_order[GK_FX_SEQ] = {
-    GK_FX_REVERB, GK_FX_MORE | GK_FX_REVERB, GK_SENDS(0), GK_FX_CHORUS, GK_SENDS(2), GK_FX_DRIVE, GK_SENDS(3),
+    GK_FX_REVERB, GK_FX_MORE | GK_FX_REVERB, GK_FX_CHORUS, GK_FX_DRIVE,
     GK_FX_EQ, GK_FX_EQ_FREQ, GK_FX_EQ_CUT, GK_FX_COMP,
     GK_FX_BASS | GK_FX_EQ, GK_FX_BASS | GK_FX_EQ_FREQ, GK_FX_BASS | GK_FX_EQ_CUT, GK_FX_BASS | GK_FX_COMP};
 /* Groove Keystone: SEQ on the GK page opens the step grid of one slot:
- * the 16 drum lanes as rows (8 at a time), or the bass as a piano roll (row 16). */
+ * the 8 drum lanes as rows, or the bass as a piano roll (row 8). */
 static unsigned gk_seq_page, gk_seq_sel, gk_seq_row, gk_seq_pitch = 36, gk_seq_keys, gk_seq_vel = 100, gk_seq_len = 2;
 static int gk_seq_cursor = -1;
 static unsigned gk_seq_curmode;
@@ -204,7 +206,7 @@ static unsigned gk_peek, gk_peek_ret; static uint32_t gk_peek_ms;   /* the list 
 static unsigned gk_list_bass;   /* HOME pages 3-4: the keys play the bass (K4), else the drums */
 static unsigned gk_osc_page;   /* EDIT: SYNTH page 1.. (0 off) */
 static unsigned gk_sends_page, gk_sends_part;   /* FX: on a SENDS page 1-4 (reverb delay chorus dist), its part 0-2 */
-static unsigned gk_sends_bank;   /* the lanes the SENDS pages' parts 1-2 show: 0 lanes 1-8, 8 lanes 9-16 (PRESETS) */
+static const unsigned gk_sends_bank = 0;   /* the lanes the SENDS pages' parts 1-2 show: 1-4, 5-8 (8 lanes) */
 /* FX page 1..GK_FX_SEQ, or 0: the pads. */
 /* An effect's first page: REVERB, DELAY, CHORUS, DIST, the EQs (LOW) and the COMPs. */
 static unsigned gk_fx_first(int pg)
@@ -226,8 +228,22 @@ static void gk_fx_goto(unsigned pg)
     }
 }
 static unsigned gk_mod_page, gk_mod_target[3];   /* ENV / LFO page (GK_MOD_*) and each page's target */
-static uint32_t gk_cell_ms[16], gk_lane_key_ms[GK_LANES];   /* the drum page's cells lit (white keys 1-16), a lane played from the keys */
-static unsigned gk_inst = 1;   /* HOME 2nd / 3rd press (gk_track_page 1): 1 the bass keyboard, 0 the drums' 16 cells */
+static unsigned gk_env_part;   /* ENV on a drum lane: 0 its ADSR, 1 its PITCH and TONE: low shelf, bell, high shelf (GK_MOD_ENV2) */
+/* The LFO button's pages in order: the bass's FILTER first, then its LFO (gk_mod_target[GK_MOD_LFO] counts them;
+ * gk.c's targets are 0 the LFO, 1 the FILTER). */
+static unsigned gk_mod_tg(unsigned pg) { return pg == GK_MOD_LFO ? 1U - (gk_mod_target[pg] & 1U) : gk_mod_target[pg]; }
+static uint32_t gk_cell_ms[GK_LANES], gk_lane_key_ms[GK_LANES];   /* a lane's cells lit on the drum page, a lane played from the keys */
+/* White keys 1-16 on the drums: the standard layout, mirrored for two hands, bottom row first (keys 1-4 kick, closed
+ * hat, closed hat, kick; 5-8 snare, open hat x2, snare; 9-12 floor tom, high tom x2, floor tom; 13-16 crash, ride x2,
+ * crash). */
+static const uint8_t gk_key_lane[16] = {0, 2, 2, 0, 1, 3, 3, 1, 4, 5, 5, 4, 6, 7, 7, 6};
+static unsigned gk_draw_seq;      /* draw() calls: a page drawn in consecutive frames knows it was already on screen */
+static unsigned gk_inst = 1;   /* HOME 2nd-5th press (gk_track_page 1): 1 the bass keyboard, 0 the drums' 16 cells, 2 the MIXER,
+                                * 3 DRUM GROUP + BASS */
+static uint32_t gk_bus_ms[2];     /* DRUM GROUP + BASS: each fader's name lit as its track plays */
+static unsigned gk_mix_sel;       /* the MIXER's drum lane (0-7) */
+static unsigned gk_bus_sel;       /* DRUM GROUP + BASS: 0 the drums, 1 the bass */
+static unsigned gk_on_mixer(void) { return gk_track_page == 1 && gk_inst == 2; }
 static unsigned gk_song_page, gk_song_sel, gk_song_confirm;   /* confirm: 1 save, 2 load */
 static unsigned gk_f_step;           /* SAVE / LOAD's step: 0 SAVE or LOAD, 1 what, 2 the list and name */
 static unsigned gk_name_cur;       /* SONG page: the name letter K2 changes */
@@ -235,7 +251,7 @@ static uint32_t gk_name_ms;        /* the last name edit (the cursor shows for 5
 /* The pads page: the GK page with no other page on it. Only there do the white keys
  * play the pads; on the other pages (not SEQ, where they are steps) the keys play
  * the instrument the page is about: the bass (all keys, chromatic from C2) or the
- * drums (white keys 1-8 the lanes, 9-16 the lanes accented). */
+ * drums (white keys 1-16 the standard layout, gk_key_lane). */
 static unsigned gk_on_pads(void)
 {
     return !gk_fx_page && !gk_song_page && !gk_seq_page && !gk_mod_page && !gk_sends_page &&
@@ -250,11 +266,11 @@ static unsigned gk_keys_bass(void)
     if (gk_sends_page) return gk_sends_part == 2;
     if (gk_fx_page) return gk_fx_page > GK_FX_MAIN && gk_fx_target() == 1;   /* the BASS EQ / COMP pages */
     if (gk_track_page >= 2) return gk_list_bass;
-    if (gk_track_page == 1) return gk_inst;
+    if (gk_track_page == 1) return gk_inst == 3 ? gk_bus_sel : gk_inst == 2 ? 0U : gk_inst;   /* DRUM GROUP + BASS: the selected track's */
     return 0;
 }
 /* The FM-1's 27 keys run F to G (F3-G5 on the panel): key 0 is an F, F2 at OCT 0. */
-enum { GK_KEY_BASE = 41, GK_KEY_NONE = 255 };
+enum { GK_KEY_BASE = 29, GK_KEY_NONE = 255 };   /* the bass keyboard starts on F1 (OCT 0) */
 static uint32_t gk_bass_keys;   /* keys holding a bass note (bit per key) */
 static int gk_bass_oct;         /* the bass keyboard's transposition, octaves (-2..2; OCT on HOME pages 2-4) */
 static unsigned gk_key_note(unsigned k) { return (unsigned)((int)GK_KEY_BASE + 12 * gk_bass_oct + (int)k); }
@@ -373,7 +389,7 @@ static void leds(const struct groove_view *v)
             fm1_led_set(key + 14, (bits >> key) & 1U);
     led_cache = bits;
     const struct gk_pattern *gk_seq_p = gk_seq_page ? gk_seq_pattern(gk_seq_sel / GK_SLOTS, gk_seq_sel % GK_SLOTS) : NULL;
-    unsigned gk_home_oct = gk_track_page && (gk_track_page != 1 || gk_inst) && !gk_fx_page && !gk_song_page;
+    unsigned gk_home_oct = gk_track_page && (gk_track_page != 1 || gk_inst == 1) && !gk_fx_page && !gk_song_page;
     bits = ((gk_song_page ? 1U : gk_seq_page ? gk_seq_keys > 0 : gk_home_oct && gk_bass_oct < 0) << OCT_DOWN)
         | ((gk_song_page ? gk_f_step < 2 : gk_seq_page ? gk_seq_keys + 1U < gk_seq_windows(gk_seq_p) : gk_home_oct && gk_bass_oct > 0) << OCT_UP)
         | ((gk_fx_page && gk_fx_page <= GK_FX_MAIN) << FX)
@@ -403,13 +419,11 @@ static void gk_center(unsigned x, unsigned y, unsigned w, const char *t, uint16_
     unsigned n = (unsigned)strlen(t) * 6U;
     text(x + (w > n ? (w - n) / 2U : 0U), y, t, 1, color, bg);
 }
-static const char *const gk_lane_names[GK_LANES] = {"KK", "SN", "CH", "OH", "CP", "LT", "HT", "CR",
-                                                    "K2", "S2", "RS", "PH", "MT", "RD", "SH", "CB"};
-/* Each drum lane's colour on the SEQ grid: kick red, snare orange, closed hat yellow,
- * open hat lime, clap cyan, low tom blue, high tom violet, crash magenta; lanes 9-16 paler kin of theirs
- * (kick 2 pink, snare 2 peach, stick grey, pedal hat pale yellow, mid tom sky, ride lilac, shaker mint, cowbell salmon). */
-static const uint16_t gk_lane_colors[GK_LANES] = {0xf8a2, 0xfd20, 0xffe0, 0x87e0, 0x07ff, 0x3c9f, 0xa81f, 0xf81f,
-                                                  0xfb2c, 0xfe6c, 0xbdf7, 0xfff0, 0x5d1f, 0xc59f, 0x9ff3, 0xfc10};
+/* The standard kit's lanes: kick, snare, closed and open hat, floor and high tom, crash, ride. */
+static const char *const gk_lane_names[GK_LANES] = {"KK", "SN", "CH", "OH", "FT", "HT", "CR", "RD"};
+/* Each drum lane's colour on the SEQ grid: kick red, snare orange, closed hat yellow, open hat lime, floor tom blue,
+ * high tom violet, crash magenta, ride lilac. */
+static const uint16_t gk_lane_colors[GK_LANES] = {0xf8a2, 0xfd20, 0xffe0, 0x87e0, 0x3c9f, 0xa81f, 0xf81f, 0xc59f};
 static uint16_t gk_half(uint16_t c) { return (uint16_t)((c >> 1) & 0x7befU); }
 static const char *const gk_note_names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 static void gk_note_name(char out[6], unsigned note)
@@ -419,7 +433,7 @@ static void gk_note_name(char out[6], unsigned note)
     if (oct < 0) { out[n++] = '-'; oct = 1; }
     out[n] = (char)('0' + oct); out[n + 1] = 0;
 }
-/* SEQ page, y 82..239: one bar of the slot's grid. Drums: 8 lanes as rows (1-8, or 9-16 when the lane chosen is there).
+/* SEQ page, y 82..239: one bar of the slot's grid. Drums: the 8 lanes as rows.
  * Bass: a piano roll, one octave around the chosen pitch. */
 /* A GK page body (y 82 down) to draw again: not while painting the bands above it, and only when its
  * signature changed (then cleared). 0: leave it as it is. */
@@ -451,8 +465,7 @@ static __attribute__((noinline)) void gk_seq_draw(void)
     char line[40] = "SEQ SC1 ";
     line[6] = (char)('1' + sc);
     strcat(line, gk_slot_name(sl));
-    unsigned lane0 = gk_seq_row < GK_LANES && gk_seq_row >= 8U ? 8U : 0U;   /* the drum lanes shown */
-    if (gk_seq_row < GK_LANES) strcat(line, lane0 ? "  LANES 9-16" : "  LANES 1-8");
+    unsigned lane0 = 0;   /* the drum lanes shown: all 8 */
     text(4, 84, line, 1, TEXT, BACK);
     char right[24]; strcpy(right, grids[p->grid < GK_GRIDS ? p->grid : 0]);
     strcat(right, "  BAR 1/1"); size_t rn = strlen(right);
@@ -576,12 +589,19 @@ static void gk_oct_text(char *o)
     if (gk_bass_oct > 0) strcat(o, "+");
     char v[4]; gk_int(v, gk_bass_oct); strcat(o, v);
 }
-/* HOME 2nd press: the bass keyboard; 3rd press: the drums' 16 cells (white keys 1-8 the lanes, 9-16 accented). The
+/* HOME 2nd press: the bass keyboard; 3rd press: the drums' 16 cells (white keys 1-16, gk_key_lane). The
  * sound and its level / pan on top; the keys or cells light while they play (the keys, the song, MIDI, the arpeggiator). */
 static __attribute__((noinline)) void gk_inst_draw(const struct gk_status *s)
 {
-    enum { HY = 44, KX = 8, KY = 92, WW = 14, WH = 132, BW = 9, BH = 80, CY = 90, CW = 56, CH = 32, CG = 2, CR = 35 };
-    unsigned bass = gk_inst;
+    enum { KX = 8, KY = 92, WW = 14, WH = 132, CY = 90, CW = 56, CH = 32, CG = 2, CR = 35 };
+    /* The bass page takes the whole screen: its name and level at the top, the scope, then a lower keyboard. */
+    enum { SX = 8, SY = 52, SW = 224, SH = 72, SN = SW / 2, BKY = 130, BWH = 96, BW = 9, BH = 58 };
+    unsigned bass = gk_inst, HY = bass ? 2U : 44U;
+    if (bass && !paint_rendering) {   /* the bass page just came (other pages share these caches): all of it is drawn */
+        static unsigned seen;
+        if (seen + 1U != gk_draw_seq) cache->tile_cache[1] = cache->tile_cache[2] = cache->tile_cache[3] = ~0U;
+        seen = gk_draw_seq;
+    }
     if (!paint_rendering) {   /* the lanes the song played (a key's own hit is already lit) */
         unsigned h = gke_hits_take();
         for (unsigned l = 0; l < GK_LANES; ++l)
@@ -592,10 +612,10 @@ static __attribute__((noinline)) void gk_inst_draw(const struct gk_status *s)
     struct gk_track_row t; gk_track_row(bass, &t);
     unsigned muted = bass ? s->muted_bass : s->muted_drums;
     uint32_t sig = ((uint32_t)t.level | (uint32_t)(t.pan + 100) << 7 | (uint32_t)muted << 15 | (uint32_t)bass << 16 |
-                    (uint32_t)(gk_bass_oct + 2) << 17 | (uint32_t)(bass ? now_note : 255U) << 20) * 31U + (uint32_t)(uintptr_t)t.name;
+                    (uint32_t)(gk_bass_oct + 2) << 17) * 31U + (uint32_t)(uintptr_t)t.name;
     if (!(paint_rendering && (HY - 2 >= paint_top + PAINT_ROWS || HY + 46 <= paint_top)) && sig != cache->tile_cache[0]) {
         cache->tile_cache[0] = sig;
-        paint_fill(0, HY - 2, 240, 48, BACK);
+        paint_fill(0, HY - 2, 240, bass ? 50U : 48U, BACK);
         text(4, HY, bass ? "BASS" : "DRUMS", 1, AMBER, BACK);
         if (muted) text(206, HY, "MUTED", 1, AMBER, BACK);
         char name[20] = ""; strncat(name, t.name ? t.name : "--", 16);
@@ -606,35 +626,103 @@ static __attribute__((noinline)) void gk_inst_draw(const struct gk_status *s)
         else { v[0] = t.pan < 0 ? 'L' : 'R'; gk_int(v + 1, t.pan < 0 ? -t.pan : t.pan); strcat(line, v); }
         if (bass) { char o[16]; gk_oct_text(o); strcat(line, "  "); strcat(line, o); }
         text(4, HY + 31, line, 1, DIM, BACK);
-        if (bass && now_note < 255U) { char nn[6]; gk_note_name(nn, now_note); text(236 - 12U * (unsigned)strlen(nn), HY + 11, nn, 2, AMBER, BACK); }
+    }
+    /* The note playing (bass), top right over the name: only its own corner is redrawn as notes change (the header
+     * above draws the name under it first). */
+    if (bass) {
+        enum { NX = 176, NW = 62 };
+        uint32_t nsig = 0x6e6f7400U | now_note;
+        if (!paint_rendering) {
+            if (nsig != cache->tile_cache[3]) { cache->tile_cache[3] = nsig; paint_mark(NX, HY + 10, NW, 16); }
+        } else if (now_note < 255U && !(HY + 10 >= paint_top + PAINT_ROWS || HY + 26 <= paint_top)) {
+            char nn[6]; gk_note_name(nn, now_note);
+            paint_fill(NX, HY + 10, NW, 16, BACK);
+            text(236 - 12U * (unsigned)strlen(nn), HY + 11, nn, 2, AMBER, BACK);
+        }
     }
     if (bass) {
+        /* The scope: the bass after its strip, 20 ms (2 px a sample at 44.1 kHz / 8), from a rising zero crossing so a
+         * held note stands still; scaled to its peak (but not past 36 dB, so silence stays a flat line). Read once a
+         * frame, before the bands are drawn: every band draws the same picture. */
+        static uint8_t ys[SN], old[SN];
+        static uint32_t ysig;
+        if (!paint_rendering) {   /* every frame (draw() runs every 33 ms) */
+            memcpy(old, ys, sizeof old);
+            static int16_t w[GKE_SCOPE_N];
+            gke_bass_scope(w);
+            unsigned t0 = GKE_SCOPE_N - SN;
+            for (unsigned t = GKE_SCOPE_N - SN; t > 1U; --t)
+                if (w[t - 2U] < -64 && w[t - 1U] < 0 && w[t] >= 0) { t0 = t; break; }
+            int peak = 512;
+            for (unsigned i = 0; i < SN; ++i) { int v = w[t0 + i]; if (v < 0) v = -v; if (v > peak) peak = v; }
+            const int half = SH / 2 - 3;
+            ysig = 2166136261U;
+            for (unsigned i = 0; i < SN; ++i) {
+                int y = SH / 2 - w[t0 + i] * half / peak;
+                ys[i] = (uint8_t)(y < 1 ? 1 : y > SH - 2 ? SH - 2 : y);
+                ysig = (ysig ^ ys[i]) * 16777619U;
+            }
+        }
+        if (!paint_rendering) {
+            uint32_t prev = cache->tile_cache[2];
+            if (ysig != prev) {
+                cache->tile_cache[2] = ysig;
+                if (prev == ~0U) paint_mark(0, SY - 2, 240, SH + 4);   /* the page just came: all of it */
+                else for (unsigned i = 0; i < SN; ++i) {   /* each column: where its line was and where it goes */
+                    unsigned a = ys[i], b = i ? ys[i - 1U] : a, c = old[i], d = i ? old[i - 1U] : c;
+                    unsigned lo = a, hi = a;
+                    if (b < lo) lo = b; if (c < lo) lo = c; if (d < lo) lo = d;
+                    if (b > hi) hi = b; if (c > hi) hi = c; if (d > hi) hi = d;
+                    paint_mark(SX + 2U * i, SY + lo, 2, hi - lo + 1U);
+                }
+            }
+        } else if (!(SY - 2 >= paint_top + PAINT_ROWS || SY + SH + 2 <= paint_top)) {
+            paint_fill(0, SY - 2, 240, SH + 4, BACK);
+            frame(SX - 1, SY - 1, SW + 2, SH + 2, PANEL);
+            for (unsigned x = 0; x < SW; x += 4) paint_fill(SX + x, SY + SH / 2, 2, 1, PANEL);
+            for (unsigned i = 0; i < SN; ++i) {
+                unsigned y = ys[i], p = i ? ys[i - 1U] : y, lo = y < p ? y : p, hi = y < p ? p : y;
+                paint_fill(SX + 2U * i, SY + lo, 2, hi - lo + 1U, AMBER);
+            }
+        }
         /* 27 keys from F, as on the FM-1: 16 white, 11 black; lit while held or while the bass plays their note. */
         uint32_t lit = gk_bass_keys;
         int k0 = now_note < 255U ? (int)now_note - (int)gk_key_note(0) : -1;
         if (k0 >= 0 && k0 < 27) lit |= 1U << k0;
         uint32_t ks = lit | 1U << 31;
-        if (!(paint_rendering && (KY >= paint_top + PAINT_ROWS || KY + WH <= paint_top)) && ks != cache->tile_cache[1]) {
-            cache->tile_cache[1] = ks;
-            static const uint8_t white_of[12] = {0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6};
-            paint_fill(0, KY - 2, 240, WH + 4, BACK);
+        static const uint8_t white_of[12] = {0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6};
+        if (!paint_rendering) {
+            uint32_t prev = cache->tile_cache[1];
+            if (ks != prev) {
+                cache->tile_cache[1] = ks;
+                if ((prev >> 27) != 0x10U) paint_mark(0, BKY - 2, 240, BWH + 5);   /* not the keyboard before: all of it */
+                else for (unsigned k = 0; k < 27; ++k) {   /* only the keys that lit or went out */
+                    if (!((prev ^ ks) >> k & 1U)) continue;
+                    unsigned n = k + 5U, pc = n % 12U, oc = n / 12U, black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+                    if (black) paint_mark(KX + (oc * 7U + white_of[pc] + 1U - 3U) * WW - (BW + 1U) / 2U - 1U, BKY, BW + 2U, BH + 1U);
+                    else paint_mark(KX + (oc * 7U + white_of[pc] - 3U) * WW, BKY, WW - 1U, BWH);
+                }
+            }
+        } else if (!(BKY - 2 >= paint_top + PAINT_ROWS || BKY + BWH + 2 <= paint_top)) {
+            paint_fill(0, BKY - 2, 240, BWH + 5, BACK);
             /* n counts from the C below key 0 (an F: 5 semitones and 3 white keys up) */
             for (unsigned k = 0; k < 27; ++k) {
                 unsigned n = k + 5U, pc = n % 12U, oc = n / 12U, black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
                 if (black) continue;
                 unsigned x = KX + (oc * 7U + white_of[pc] - 3U) * WW;
-                paint_fill(x, KY, WW - 1U, WH, lit >> k & 1U ? AMBER : TEXT);
+                paint_fill(x, BKY, WW - 1U, BWH, lit >> k & 1U ? AMBER : TEXT);
             }
             for (unsigned k = 0; k < 27; ++k) {
                 unsigned n = k + 5U, pc = n % 12U, oc = n / 12U, black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
                 if (!black) continue;
                 unsigned x = KX + (oc * 7U + white_of[pc] + 1U - 3U) * WW - (BW + 1U) / 2U;
-                paint_fill(x - 1U, KY, BW + 2U, BH + 1U, BACK);
-                paint_fill(x, KY, BW, BH, lit >> k & 1U ? AMBER : PANEL);
+                paint_fill(x - 1U, BKY, BW + 2U, BH + 1U, BACK);
+                paint_fill(x, BKY, BW, BH, lit >> k & 1U ? AMBER : PANEL);
             }
         }
     } else {
-        /* 4 x 4: the 16 lanes (keys 1-16); a cell lights as it plays. Coming from the keyboard: the area cleared and
+        /* 4 x 4: keys 1-16 as the standard layout's chart draws them (keys 1-4 the bottom row, 13-16 the top: the
+         * cymbals); a lane's two cells light as it plays. Coming from the keyboard: the area cleared and
          * every cell drawn again (their cache may hold them from an earlier visit). */
         if (!(paint_rendering && (KY - 2 >= paint_top + PAINT_ROWS || KY + WH + 2 <= paint_top)) && cache->tile_cache[1] != 0x0d0d0d0dU) {
             cache->tile_cache[1] = 0x0d0d0d0dU;
@@ -642,9 +730,9 @@ static __attribute__((noinline)) void gk_inst_draw(const struct gk_status *s)
             memset(cache->cell_cache[0], 0xff, sizeof cache->cell_cache[0]);
         }
         for (unsigned c = 0; c < 16; ++c) {
-            unsigned x = 4 + (c % 4U) * (CW + CG), y = CY + (c / 4U) * CR, lane = c;
+            unsigned x = 4 + (c % 4U) * (CW + CG), y = CY + (c / 4U) * CR, lane = gk_key_lane[(3U - c / 4U) * 4U + c % 4U];
             if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + CH <= paint_top)) continue;
-            unsigned lit = gk_cell_ms[c] && frame_time - gk_cell_ms[c] < 150U;
+            unsigned lit = gk_cell_ms[lane] && frame_time - gk_cell_ms[lane] < 150U;
             const char *nm = gk_mod_target_name(GK_MOD_ENV, lane);
             uint32_t cs = ((uint32_t)(uintptr_t)nm * 3U + lit) ^ 0x5a5a0000U;
             if (cs == cache->cell_cache[0][c]) continue;
@@ -661,6 +749,162 @@ static __attribute__((noinline)) void gk_inst_draw(const struct gk_status *s)
         cache->hint_cache = hint;
         paint_fill(0, 229, 240, 11, BACK);
         text(4, 231, bass ? "PRESETS SOUNDS  K1 LVL K2 PAN  OCT +/-" : "PRESETS SOUNDS  K1 LVL  K2 PAN  K3 SND", 1, DIM, BACK);
+    }
+}
+/* HOME 4th press: the MIXER. The 8 drum lanes on 2 pages of 4 faders (KK SN CH OH, then FT HT CR RD): the page is the one
+ * holding the selected lane. K1 moves between them (on to the next page); K2 the level, K3 the pan, K4 the reverb send
+ * (kick, snare, toms). A drum key selects its lane. A strip's name lights as it plays. */
+static void gk_pan_text(char *o, int pan)
+{
+    if (pan > -3 && pan < 3) { strcpy(o, "C"); return; }
+    o[0] = pan < 0 ? 'L' : 'R'; gk_int(o + 1, pan < 0 ? -pan : pan);
+}
+static float gk_sin(float x);
+static float gk_cos(float x);
+/* A small knob for the MIXER strips: a ring of radius 9-10 lit up to f (from the top when centred, as pan), a needle. */
+static void gk_mini_dial(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred)
+{
+    f = f < 0 ? 0 : f > 1 ? 1 : f;
+    const float fk = f * 27.0f;
+    for (int k = 0; k <= 27; ++k) {   /* -135..+135 degrees in 10 degree steps */
+        float a = (-135.0f + 10.0f * (float)k) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
+        unsigned on = centred ? (fk >= 13.5f ? (float)k >= 13.5f - 0.6f && (float)k <= fk + 0.01f
+                                              : (float)k <= 13.5f + 0.6f && (float)k >= fk - 0.01f)
+                              : (float)k <= fk + 0.01f;
+        paint_fill((unsigned)((float)cx + sx * 9.5f), (unsigned)((float)cy - c * 9.5f), 2, 2, on ? col : PANEL);
+    }
+    paint_fill(cx - 5, cy - 5, 11, 11, PANEL);
+    float a = (-135.0f + 270.0f * f) * 0.0174533f, sx = gk_sin(a), c = gk_cos(a);
+    for (unsigned r = 0; r <= 6; ++r) paint_fill((unsigned)((float)cx + sx * (float)r), (unsigned)((float)cy - c * (float)r), 2, 2, TEXT);
+}
+static __attribute__((noinline)) void gk_mix_draw(const struct gk_status *s)
+{
+    enum { TOP = 0, SX = 4, SW = 58, PER = 4, NY = 4, FY0 = 25, FY1 = 120, VY = 125, L1 = 144, K1Y = 160, V1 = 173,
+           L2 = 184, K2Y = 200, V2 = 213, BOX = 224, BOT = 226 };   /* the whole screen: no header */
+    const unsigned page = gk_mix_sel / PER;
+    if (!paint_rendering) {   /* the strips the song (or the keys) played */
+        unsigned h = gke_hits_take();
+        for (unsigned l = 0; l < GK_LANES; ++l) if (h >> l & 1U) gk_cell_ms[l] = frame_time | 1U;
+    }
+    if (!(paint_rendering && (TOP >= paint_top + PAINT_ROWS || BOT <= paint_top)) && cache->tile_cache[0] != (0x6d697800U | page)) {
+        cache->tile_cache[0] = 0x6d697800U | page;
+        paint_fill(0, TOP, 240, BOT - TOP, BACK);
+        memset(cache->cell_cache[0], 0xff, sizeof cache->cell_cache[0]);
+        cache->tile_cache[2] = ~0U;
+    }
+    for (unsigned j = 0; j < PER; ++j) {
+        unsigned i = page * PER + j, x = SX + j * SW, cx = x + SW / 2U, sel = i == gk_mix_sel;
+        if (paint_rendering && (TOP >= paint_top + PAINT_ROWS || BOX <= paint_top)) continue;
+        uint32_t ms = gk_cell_ms[i];
+        unsigned lit = ms && frame_time - ms < 150U;
+        int lv = gk_mix_value(i, 0), pan = gk_mix_value(i, 1), rev = gk_mix_value(i, 2), drv = gk_mix_value(i, 3);
+        const char *snd = gk_mod_target_name(GK_MOD_ENV, i);
+        uint32_t sig = ((uint32_t)lv | (uint32_t)(pan + 100) << 7 | (uint32_t)sel << 15 | (uint32_t)lit << 16 | (uint32_t)i << 20 |
+                        0x40000000U) + (uint32_t)(uintptr_t)snd * 7U + (uint32_t)(rev + 1) * 0x9e3779b9U + (uint32_t)drv * 0x85ebca6bU;
+        if (sig == cache->cell_cache[0][j]) continue;
+        cache->cell_cache[0][j] = sig;
+        uint16_t col = gk_lane_colors[i];
+        paint_fill(x, TOP, SW - 2U, BOX - TOP, BACK);
+        frame(x, TOP, SW - 2U, BOX - TOP, sel ? AMBER : BACK);
+        /* the lane, lit while it plays */
+        const char *nm = gk_lane_names[i];
+        if (lit) paint_fill(x + 3, NY - 2, SW - 8U, 17, col);
+        text(cx - 1U - 6U * (unsigned)strlen(nm), NY, nm, 2, lit ? BACK : sel ? col : gk_half(col), lit ? col : BACK);
+        /* the fader: its slot, filled up to the cap */
+        unsigned span = FY1 - FY0, cy = FY1 - (unsigned)lv * span / 100U;
+        if (cy > FY0) paint_fill(cx - 3, FY0, 5, cy - FY0, PANEL);
+        if (cy < FY1) paint_fill(cx - 3, cy, 5, FY1 - cy, sel ? col : gk_half(col));
+        paint_fill(cx - 16, cy - 3, 31, 7, sel ? AMBER : TEXT);
+        paint_fill(cx - 16, cy, 31, 1, BACK);
+        /* the level, then the knobs: PAN and REV (dim, `--`, on the lanes without a reverb send), then DRV */
+        char v[8]; gk_int(v, lv);
+        text(cx - 1U - 6U * (unsigned)strlen(v), VY, v, 2, sel ? TEXT : DIM, BACK);
+        const unsigned px = cx - 14U, rx = cx + 13U;
+        const uint16_t kc = sel ? col : gk_half(col), vc = sel ? TEXT : DIM;
+        text(px - 9U, L1, "PAN", 1, DIM, BACK);
+        text(rx - 9U, L1, "REV", 1, DIM, BACK);
+        gk_mini_dial(px, K1Y, (float)(pan + 100) / 200.0f, kc, 1);
+        gk_mini_dial(rx, K1Y, rev < 0 ? 0.0f : (float)rev / 100.0f, rev < 0 ? PANEL : kc, 0);
+        gk_pan_text(v, pan);
+        text(px - 3U * (unsigned)strlen(v), V1, v, 1, vc, BACK);
+        if (rev < 0) strcpy(v, "--"); else gk_int(v, rev);
+        text(rx - 3U * (unsigned)strlen(v), V1, v, 1, vc, BACK);
+        text(cx - 9U, L2, "DRV", 1, DIM, BACK);
+        gk_mini_dial(cx, K2Y, (float)drv / 100.0f, kc, 0);
+        gk_int(v, drv);
+        text(cx - 3U * (unsigned)strlen(v), V2, v, 1, vc, BACK);
+    }
+    (void)s;
+    if (cache->hint_cache != 0x6d697801U + gk_mix_sel / 4U) {
+        cache->hint_cache = 0x6d697801U + gk_mix_sel / 4U;
+        paint_fill(0, 229, 240, 11, BACK);
+        text(4, 231, "SEL:TRK K1:VOL K2:PAN K3:REV K4:DRV", 1, DIM, BACK);
+        text(218, 231, gk_mix_sel < 4U ? "1/2" : "2/2", 1, TEXT, BACK);
+    }
+}
+/* HOME 5th press: DRUM GROUP + BASS, the two tracks' faders (the drum track after its lanes, the bass track), no pan.
+ * SELECT picks one, K1 its volume; the bass also has its CHORUS (K2) and DRIVE (K3) sends as knobs. A name lights as
+ * its track plays. */
+static __attribute__((noinline)) void gk_bus_draw(void)
+{
+    enum { TOP = 0, TY = 3, SY = 14, NY = 20, FY0 = 38, FY1 = 150, VY = 158, KL = 180, KY = 197, KV = 211, BOT = 226 };   /* no header */
+    static const unsigned bx[2] = {14, 126};
+    enum { BW = 100 };
+    if (!paint_rendering) {   /* what the song (or the keys) played */
+        unsigned h = gke_hits_take();
+        if (h & ((1U << GK_LANES) - 1U)) gk_bus_ms[0] = frame_time | 1U;
+        if (h >> GK_LANES & 1U) gk_bus_ms[1] = frame_time | 1U;
+    }
+    if (!(paint_rendering && (TOP >= paint_top + PAINT_ROWS || BOT <= paint_top)) && cache->tile_cache[0] != 0x62757300U) {
+        cache->tile_cache[0] = 0x62757300U;
+        paint_fill(0, TOP, 240, BOT - TOP, BACK);
+        memset(cache->cell_cache[0], 0xff, sizeof cache->cell_cache[0]);
+        text(120 - 6U * 17U / 2U, TY, "DRUM GROUP + BASS", 1, DIM, BACK);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (paint_rendering && (TOP >= paint_top + PAINT_ROWS || BOT <= paint_top)) continue;
+        struct gk_track_row r; gk_track_row(i, &r);
+        unsigned x = bx[i], cx = x + BW / 2U, sel = i == gk_bus_sel, lit = gk_bus_ms[i] && frame_time - gk_bus_ms[i] < 150U;
+        int cho = i ? gk_send_value(GKE_FX_CHORUS, GK_LANES) : 0, drv = i ? gk_send_value(GKE_FX_DIST, GK_LANES) : 0;
+        uint32_t sig = ((uint32_t)r.level | (uint32_t)cho << 7 | (uint32_t)sel << 15 | (uint32_t)lit << 16 | 0x40000000U) +
+                       (uint32_t)drv * 0x85ebca6bU;
+        if (sig == cache->cell_cache[0][i]) continue;
+        cache->cell_cache[0][i] = sig;
+        uint16_t col = i ? ACCENT : GREEN;
+        paint_fill(x, SY, BW, BOT - SY, BACK);
+        frame(x, SY, BW, BOT - SY, sel ? AMBER : BACK);
+        /* the name: lit while it plays */
+        const char *nm = i ? "BASS" : "DRUM GROUP";
+        unsigned nw = 6U * (unsigned)strlen(nm);
+        if (lit) paint_fill(x + 4, NY - 3, BW - 8U, 13, col);
+        text(cx - nw / 2U, NY, nm, 1, lit ? BACK : sel ? col : gk_half(col), lit ? col : BACK);
+        /* the fader: a wide slot filled up to the cap */
+        int lv = r.level < 0 ? 0 : r.level > 100 ? 100 : r.level;
+        unsigned span = FY1 - FY0, cy = FY1 - (unsigned)lv * span / 100U;
+        if (cy > FY0) paint_fill(cx - 3, FY0, 7, cy - FY0, PANEL);
+        if (cy < FY1) paint_fill(cx - 3, cy, 7, FY1 - cy, sel ? col : gk_half(col));
+        paint_fill(cx - 22, cy - 4, 45, 9, sel ? AMBER : TEXT);
+        paint_fill(cx - 22, cy, 45, 1, BACK);
+        /* the volume, and the bass's CHORUS and DRIVE sends */
+        char v[8];
+        gk_int(v, lv);
+        text(cx - 6U * (unsigned)strlen(v), VY, v, 2, sel ? TEXT : DIM, BACK);
+        if (i) {
+            const unsigned kx[2] = {cx - 22U, cx + 22U};
+            const int val[2] = {cho, drv};
+            static const char *const lab[2] = {"CHORUS", "DRIVE"};
+            for (unsigned k = 0; k < 2; ++k) {
+                text(kx[k] - 3U * (unsigned)strlen(lab[k]), KL, lab[k], 1, DIM, BACK);
+                gk_mini_dial(kx[k], KY, (float)val[k] / 100.0f, sel ? col : gk_half(col), 0);
+                gk_int(v, val[k]);
+                text(kx[k] - 3U * (unsigned)strlen(v), KV, v, 1, sel ? TEXT : DIM, BACK);
+            }
+        }
+    }
+    if (cache->hint_cache != 0x62757301U) {
+        cache->hint_cache = 0x62757301U;
+        paint_fill(0, 229, 240, 11, BACK);
+        text(4, 231, "SEL:TRACK K1:VOL K2:CHORUS K3:DRIVE", 1, DIM, BACK);
     }
 }
 /* Preset lists (HOME 3rd and 4th press): the drum kits or the bass presets, then USER 1-8 (no card) or the card's
@@ -728,9 +972,12 @@ static void gk_list_band(const char *title, const char *right)
     const uint16_t *th = gk_theme();
     paint_fill(0, 0, 240, 38, th[0]);
     paint_fill(0, 38, 240, 2, th[2]);
-    /* Large, as InfeKt's titles; a long title one size down. */
-    unsigned n = (unsigned)(strlen(title) + strlen(right)), sz = n <= 12 ? 3U : n <= 18 ? 2U : 1U, y = sz == 3 ? 8U : sz == 2 ? 12U : 16U;
-    text(8, y, title, sz, th[1], th[0]);
+    /* Every title in the same type (size 2, as the ENV pages'), a very long one a size down; TOM FLOOR as TOM FL. */
+    char t[40] = ""; strncat(t, title, sizeof t - 1U);
+    char *fl = strstr(t, "TOM FLOOR");
+    if (fl) memmove(fl + 6, fl + 9, strlen(fl + 9) + 1U);
+    unsigned n = (unsigned)(strlen(t) + strlen(right)), sz = n <= 18 ? 2U : 1U, y = sz == 2 ? 12U : 16U;
+    text(8, y, t, sz, th[1], th[0]);
     if (right[0]) text(234 - 6 * sz * (unsigned)strlen(right), y, right, sz, th[1], th[0]);
 }
 static void gk_dial_arc(unsigned cx, unsigned cy, float f, uint16_t col, unsigned centred);
@@ -880,6 +1127,7 @@ static void gk_sends_view(unsigned fx, unsigned part, struct gk_fx_view *view, f
     memset(view, 0, sizeof *view);
     for (unsigned k = 0; k < 4; ++k) {
         unsigned r = part < 2 ? gk_sends_bank + part * 4U + k : k == 0 ? GK_LANES : GK_NONE, is_ret = part == 2 && k == 3;
+        if (fx == GKE_FX_REVERB && r < GK_LANES && !gke_lane_reverb(r)) r = GK_NONE;   /* hats and cymbals: no reverb */
         int v = r != GK_NONE ? gk_send_value(fx, r) : is_ret ? gk_return_value(fx) : 0;
         pos[k] = r == GK_NONE && !is_ret ? -1.0f : (float)(v < 0 ? 0 : v > 100 ? 100 : v) / 100.0f;
         if (pos[k] < 0) continue;
@@ -896,8 +1144,10 @@ static void gk_fx_page_name(unsigned pg, char *t)
     *t = 0;
     if (e & GK_FX_SENDS) {
         unsigned part = gk_fx_part(pg);
-        strcat(t, snd[e & 3U]); strcat(t, " SND ");
-        size_t n = strlen(t); t[n] = (char)(part < 2 ? '1' + part + gk_sends_bank / 4U : '5'); t[n + 1] = 0;   /* 1-4: lanes 1-16, 5 bass */
+        strcat(t, snd[e & 3U]);
+        if ((e & 3U) == 2U) { strcat(t, " BASS"); return; }   /* the chorus: the bass's only */
+        strcat(t, " SND ");
+        size_t n = strlen(t); t[n] = (char)(part < 2 ? '1' + part + gk_sends_bank / 4U : '5'); t[n + 1] = 0;   /* 1-2: lanes 1-8, 5 bass */
         return;
     }
     if (f >= GK_FX_EQ) strcat(t, e & GK_FX_BASS ? "BASS " : "DRUM ");
@@ -922,7 +1172,7 @@ static __attribute__((noinline)) void gk_ik_next(unsigned top)
 {
     unsigned dy = gk_dy; gk_dy = 0;
     paint_fill(0, top - 4U, 240, 244U - top, BACK);
-    if (gk_fx_page < GK_FX_SEQ && gk_fx_page != GK_FX_MAIN) {   /* the last page of FX (DRIVE SND 3) or SEL: none */
+    if (gk_fx_page < GK_FX_SEQ && gk_fx_page != GK_FX_MAIN) {   /* the last page of FX (DRIVE) or SEL: none */
         unsigned pg = gk_fx_page + 1U, e = gk_fx_order[pg - 1U], f = e & 15U;
         struct gk_fx_view v; memset(&v, 0, sizeof v);
         float pos[4] = {0, 0, 0, 0};
@@ -945,8 +1195,9 @@ static __attribute__((noinline)) void gk_sends_draw(void)
     if (!(paint_rendering && paint_top + gk_dy >= 104) && cache->title_cache != tsig) {
         cache->title_cache = tsig;
         paint_fill(0, 82, 240, 22, BACK);
-        char t[24] = ""; strcat(t, names[fx]); strcat(t, " SND ");   /* "CHORUS SND 3": 12 large letters */
-        size_t n = strlen(t); t[n] = (char)(part < 2 ? '1' + part + gk_sends_bank / 4U : '5'); t[n + 1] = 0;   /* 1-4: lanes 1-16, 5 bass */
+        char t[24] = ""; strcat(t, names[fx]); strcat(t, " SND ");   /* "DRIVE SND 3": 12 large letters */
+        size_t n = strlen(t); t[n] = (char)(part < 2 ? '1' + part + gk_sends_bank / 4U : '5'); t[n + 1] = 0;   /* 1-2: lanes 1-8, 5 bass */
+        if (fx == 2U) strcpy(t, "CHORUS BASS");   /* the chorus: the bass's only */
         { unsigned d = gk_dy; gk_dy = 0; gk_list_band(t, ""); gk_dy = d; }   /* title band, no header, no page number */
     }
     struct gk_fx_view view; float pos[4];
@@ -1602,6 +1853,11 @@ static __attribute__((noinline)) void gk_draw(void)
                    (uint32_t)(uint8_t)s.storage << 19;
     sig = sig * 31U + h_slot * 7U + s.playing + ext * 0x9e3779b9U;
     unsigned fx_full = gk_fx_page || gk_sends_page || gk_mod_page || gk_osc_page;   /* FX pages: a title band instead of the header */
+    /* The bass keyboard, MIXER and DRUM GROUP + BASS pages: no header or progress bar either, they take the whole screen. */
+    unsigned mix_full = !fx_full && !gk_song_page && !gk_glo_page && gk_track_page == 1 && gk_inst != 0;
+    static unsigned was_full;
+    if ((fx_full | mix_full) != was_full) { was_full = fx_full | mix_full; cache->header_cache = cache->middle_cache = ~0U; }
+    fx_full |= mix_full;
     if (!fx_full && !(paint_rendering && paint_top >= 30) && sig != cache->header_cache) {
         cache->header_cache = sig;
         paint_fill(0, 0, 240, 29, BACK);
@@ -1863,10 +2119,11 @@ static __attribute__((noinline)) void gk_draw(void)
     }
     if (gk_mod_page) {
         /* ENV / LFO page: target, four knobs (as the FX pages). */
-        unsigned pg = gk_mod_page, tg = gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_target[pg] : 0U;   /* LFO: the bass's LFO, or its FILTER */
-        struct gk_fx_view view; gk_mod_view(pg, tg, &view);
+        unsigned pg = gk_mod_page, tg = gk_mod_target[pg] < gk_mod_targets(pg) ? gk_mod_tg(pg) : 0U;   /* LFO: the bass's FILTER, or its LFO */
+        unsigned vpg = pg == GK_MOD_ENV && gk_env_part && tg < GK_LANES ? (unsigned)GK_MOD_ENV2 : pg;   /* a lane's 2nd ENV page */
+        struct gk_fx_view view; gk_mod_view(vpg, tg, &view);
         const char *name = gk_mod_target_name(pg, tg);
-        uint32_t sig = signature(0x3c1U + pg * 977U + tg * 31U + (uint32_t)(uintptr_t)name * 7U, view.value, sizeof view.value);
+        uint32_t sig = signature(0x3c1U + vpg * 977U + tg * 31U + (uint32_t)(uintptr_t)name * 7U, view.value, sizeof view.value);
         if (sig == cache->hint_cache) return;
         cache->hint_cache = sig;
         /* Full screen, InfeKt style: the title band, the target, the knobs in a box. */
@@ -1874,26 +2131,27 @@ static __attribute__((noinline)) void gk_draw(void)
         if (pg == GK_MOD_ENV || !tg) strcat(title, pg == GK_MOD_ENV ? "ENV " : "LFO ");   /* LFO BASS, FILTER */
         if (pg == GK_MOD_ENV && tg < GK_LANES) { char l[4]; gk_int(l, (int)tg + 1); strcat(title, l); strcat(title, " "); }
         strncat(title, name, 14);
+        if (pg == GK_MOD_ENV && tg < GK_LANES) strcat(title, vpg == GK_MOD_ENV2 ? " 2/2" : " 1/2");
         unsigned d = gk_dy; gk_dy = 0;
         paint_fill(0, 40, 240, 200, BACK);
         gk_list_band(title, "");
         unsigned md = gk_bass_moog();   /* the Model D's names */
         text(8, 50, pg == GK_MOD_ENV ? (tg < GK_LANES ? "DRUM LANE" : tg > GK_LANES ? "FILTER CONTOUR" : md ? "LOUDNESS CONTOUR" : "BASS ENVELOPE")
                     : (tg ? "ANALOGUE LADDER" : md ? "MODULATION" : "BASS TRACK"), 2, ACCENT, BACK);
-        float pos[4]; gk_mod_dials(pg, tg, pos);
+        float pos[4]; gk_mod_dials(vpg, tg, pos);
         if (pg == GK_MOD_ENV) {   /* ENV: its shape drawn, the knobs smaller under it */
             gk_env_graph(tg, 70, 76);
-            gk_ik_small = 1; gk_ik_knobs(&view, pos, 152, tg < GK_LANES ? 4U : 0U, 0); gk_ik_small = 0;   /* PITCH from the middle */
-            text(4, 229, "ALGO DRUM/BASS  PRESETS LANE  HOME PADS", 1, GKL_GREY, BACK);
+            gk_ik_small = 1; gk_ik_knobs(&view, pos, 152, vpg == GK_MOD_ENV2 ? 1U : 0U, 0); gk_ik_small = 0;   /* PITCH from the middle */
+            text(4, 229, tg < GK_LANES ? "SEL LANE+PAGE PRESETS LANE ALGO BASS" : "ALGO DRUM/BASS  PRESETS LANE  HOME PADS", 1, GKL_GREY, BACK);
         } else {
-            text(8, 72, "SELECT / PRESETS: LFO, FILTER", 1, GKL_GREY, BACK);
+            text(8, 72, "SELECT / PRESETS: FILTER, LFO", 1, GKL_GREY, BACK);
             gk_ik_knobs(&view, pos, 92, 0, 0);
             text(8, 229, "LFO: PADS   HOME: PADS", 1, GKL_GREY, BACK);
         }
         gk_dy = d;
         return;
     }
-    if (gk_track_page == 1) { gk_inst_draw(&s); return; }
+    if (gk_track_page == 1) { if (gk_inst == 3) gk_bus_draw(); else if (gk_inst == 2) gk_mix_draw(&s); else gk_inst_draw(&s); return; }
     /* Pads: 4 x 4, white keys 1-16. */
     for (unsigned pad = 0; pad < 16; ++pad) {
         unsigned row = pad / 4U, col = pad % 4U, x = 4 + col * 58U, y = 84 + row * 38U;
@@ -1973,9 +2231,10 @@ static void draw_page(void)
     /* ARP held: the bar fills until its page opens (0.6 s). */
     unsigned width = arp_down && !arp_long ? (unsigned)clamp((int)(frame_time - arp_ms), 0, 600) * 224U / 600U : 0;
     if (cache->hold_cache == width) return;
+    unsigned had = cache->hold_cache && cache->hold_cache != ~0U;   /* a bar was drawn */
     cache->hold_cache = width;
-    paint_fill(8, 27, 224, 2, BACK);
-    if (width) paint_fill(8, 27, width, 2, ACCENT);
+    if (width) { paint_fill(8, 27, 224, 2, BACK); paint_fill(8, 27, width, 2, ACCENT); }
+    else if (had) cache->shown_page = ~0U;   /* the bar let go early: the page drawn again (no black line over a title band) */
 }
 static void draw(void)
 {
@@ -1989,6 +2248,7 @@ static void draw(void)
      * frame; no stale queue of old encoder positions needs to be displayed. */
     paint_priority = 0;
     cache = &saved_cache;
+    ++gk_draw_seq;
     draw_page();
 }
 static void paint_flush(void)
@@ -2236,7 +2496,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
              * the same for the BASS > pads. HOME on an FX, SEL or SONG page: pads. */
             unsigned next = 0;
             if (pressed & BUTTON(FX))
-                next = !gk_song_page && gk_fx_page && gk_fx_page <= GK_FX_MAIN ? 0U : 1U;                /* FX: REVERB .. DIST SND 3, again: out */
+                next = !gk_song_page && gk_fx_page && gk_fx_page <= GK_FX_MAIN ? 0U : 1U;                /* FX: REVERB .. DRIVE, again: out */
             else if (pressed & BUTTON(SCL))
                 next = !gk_song_page && gk_fx_page > GK_FX_MAIN ? 0U : GK_FX_MAIN + 1U;   /* SEL: the EQs and COMPs, again: out */
             if (gk_seq_curmode && gk_seq_cursor >= 0) gk_seq_cursor_last = gk_seq_cursor;
@@ -2251,8 +2511,10 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
             /* HOME on the pads: the TRACKS view, and back. */
             gk_home_used = 1;
             if (gk_peek && gk_track_page >= 2) gk_track_page = gk_peek_ret;   /* HOME on a list: back under it */
-            else if (!gk_track_page) { gk_track_page = 1; gk_inst = 1; }        /* pads > the bass keyboard > the drums > pads */
-            else if (gk_track_page == 1 && gk_inst) gk_inst = 0;
+            else if (!gk_track_page) { gk_track_page = 1; gk_inst = 1; }        /* pads > the bass keyboard > the drums > the MIXER > DRUM GROUP + BASS > pads */
+            else if (gk_track_page == 1 && gk_inst == 1) gk_inst = 0;
+            else if (gk_track_page == 1 && gk_inst == 0) gk_inst = 2;
+            else if (gk_track_page == 1 && gk_inst == 2) gk_inst = 3;
             else gk_track_page = 0;
             gk_peek = 0;
             cache->title_cache = ~0U; cache->middle_cache = ~0U;
@@ -2263,7 +2525,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
         if ((pressed & (BUTTON(ENV) | BUTTON(LFO))) && !gk_seq_page) {
             /* ENV / LFO: their page (the SEQ page uses them to choose the slot). Again: the pads. */
             unsigned want = (pressed & BUTTON(ENV)) ? GK_MOD_ENV : GK_MOD_LFO;
-            gk_mod_page = gk_mod_page == want ? 0U : want;
+            gk_mod_page = gk_mod_page == want ? 0U : want; gk_env_part = 0;
             gk_fx_page = gk_song_page = gk_track_page = gk_sends_page = gk_osc_page = gk_glo_page = gk_arp_page = gk_rec_page = 0;
             memset(cache->tile_cache, 0xff, sizeof cache->tile_cache); cache->hint_cache = ~0U; cache->middle_cache = ~0U;
             goto controls_done;
@@ -2509,16 +2771,44 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
             } else {
                 for (unsigned i = 0; i < 16; ++i)
                     if (down & (1U << white_keys[i])) {
-                        gke_drum_hit(i, 100U); if (gk_rec_page) gk_rec_drum(i, 100U);   /* keys 1-16: lanes 1-16 */
-                        gk_cell_ms[i] = now | 1U; gk_lane_key_ms[i] = now | 1U;
+                        unsigned l = gk_key_lane[i];   /* keys 1-16: the standard layout */
+                        if (gk_on_mixer()) gk_mix_sel = l;   /* MIXER: the key's lane selected */
+                        gke_drum_hit(l, 100U); if (gk_rec_page) gk_rec_drum(l, 100U);
+                        gk_cell_ms[l] = now | 1U; gk_lane_key_ms[l] = now | 1U;
+                    }
+                for (unsigned i = 0; i < 16; ++i)   /* a lane's keys all let go: its hit's RELEASE */
+                    if (up & (1U << white_keys[i])) {
+                        unsigned l = gk_key_lane[i], held = 0;
+                        for (unsigned j = 0; j < 16; ++j) if (gk_key_lane[j] == l && (controls->keys & (1U << white_keys[j]))) held = 1;
+                        if (!held) gke_drum_release(l);
                     }
             }
         }
         if (gk_song_page) { gk_files_knobs(e, now); goto controls_done; }   /* SAVE / LOAD: every knob its own */
-        if (e[0] && !gk_fx_page && !gk_mod_page && !gk_osc_page) gk_tempo_edit(e[0]);                       /* SELECT: tempo (on the FX pages: the page) */
+        if (e[0] && !gk_fx_page && !gk_mod_page && !gk_osc_page && !(gk_track_page == 1 && gk_inst >= 2)) gk_tempo_edit(e[0]);   /* (the two mixer pages: the track) */                       /* SELECT: tempo (on the FX pages: the page) */
         int oct_step = !!(pressed & BUTTON(OCT_DOWN)) - !!(pressed & BUTTON(OCT_UP));   /* OCT: down / up a row */
         unsigned gk_tracks_here = gk_track_page && !gk_fx_page && !gk_song_page;
         unsigned gk_home_here = gk_tracks_here || gk_on_pads();
+        if (gk_tracks_here && gk_on_mixer()) {
+            /* MIXER: SELECT the track (left / right, on to the other page), K1 its level, K2 its pan, K3 its reverb send,
+             * K4 its drive send. */
+            if (e[0]) {
+                int m = (int)gk_mix_sel + (e[0] > 0 ? 1 : -1);
+                gk_mix_sel = m < 0 ? 0U : m > (int)GK_LANES - 1 ? GK_LANES - 1U : (unsigned)m;
+            }
+            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_mix_edit(gk_mix_sel, k, e[2 + k]);
+            goto controls_done;
+        }
+        if (gk_tracks_here && gk_track_page == 1 && gk_inst == 3) {
+            /* DRUM GROUP + BASS: SELECT the track (left / right), K1 its volume; the bass's K2 chorus send, K3 drive send. */
+            if (e[0]) gk_bus_sel = e[0] > 0 ? 1U : 0U;
+            if (e[2]) gk_track_edit(gk_bus_sel, 0, e[2]);
+            if (gk_bus_sel == 1) {
+                if (e[3]) gk_send_edit(GKE_FX_CHORUS, GK_LANES, e[3]);
+                if (e[4]) gk_send_edit(GKE_FX_DIST, GK_LANES, e[4]);
+            }
+            goto controls_done;
+        }
         if (gk_home_here) {
             /* HOME pages: ALGORITHM the drum kit, PRESETS the bass preset (each also selects
              * its track for K3); OCT on pages 2-4 transposes the bass keyboard. */
@@ -2607,7 +2897,13 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
         if (gk_mod_page) {
             /* ENV / LFO page: SELECT chooses the lane or track, K1-K4 its settings. */
             unsigned n = gk_mod_targets(gk_mod_page), *t = &gk_mod_target[gk_mod_page];
-            if (e[0]) { int v = (int)*t + e[0]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
+            if (e[0] && gk_mod_page == GK_MOD_ENV && *t <= GK_LANES) {
+                /* ENV: SELECT walks each lane's 2 pages in turn (KICK 1/2, KICK 2/2, SNARE 1/2 ...), then the BASS. */
+                int v = (*t < GK_LANES ? (int)(*t * 2U + gk_env_part) : 2 * GK_LANES) + e[0];
+                if (v < 0) v = 0;
+                if (v >= 2 * GK_LANES) { *t = GK_LANES + (unsigned)(v - 2 * GK_LANES); if (*t >= n) *t = n - 1U; gk_env_part = 0; }
+                else { *t = (unsigned)v / 2U; gk_env_part = (unsigned)v & 1U; }
+            } else if (e[0]) { int v = (int)*t + e[0]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }
             if (gk_mod_page == GK_MOD_LFO && e[6]) { int v = (int)*t + e[6]; *t = (unsigned)(v < 0 ? 0 : v >= (int)n ? (int)n - 1 : v); }   /* PRESETS: LFO, FILTER */
             if (gk_mod_page == GK_MOD_ENV) {
                 /* ENV: ALGORITHM right the bass, left back to the drum lane; PRESETS the lanes 1-8. */
@@ -2617,7 +2913,8 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
                 if (e[6]) { int v = (int)lane + e[6]; *t = lane = (unsigned)(v < 0 ? 0 : v >= GK_LANES ? GK_LANES - 1 : v); }
             }
             if (*t >= n) *t = 0;
-            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_mod_knob(gk_mod_page, *t, k, e[2 + k]);
+            unsigned tg = gk_mod_tg(gk_mod_page), vpg = gk_mod_page == GK_MOD_ENV && gk_env_part && tg < GK_LANES ? (unsigned)GK_MOD_ENV2 : gk_mod_page;
+            for (unsigned k = 0; k < 4; ++k) if (e[2 + k]) gk_mod_knob(vpg, tg, k, e[2 + k]);
             goto controls_done;
         }
         if (gk_fx_page) {
@@ -2630,7 +2927,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
                 goto controls_done;
             }
             if (oct_step || e[0] || e[1]) {
-                /* SELECT / OCT: the pages of this block in turn (FX: REVERB .. DIST SND 3;
+                /* SELECT / OCT: the pages of this block in turn (FX: REVERB .. DIST;
                  * SEL: DRUM EQ LOW .. BASS COMP); ALGORITHM: the next / previous effect's first page. */
                 int v = (int)gk_fx_page, lo = gk_fx_page > GK_FX_MAIN ? GK_FX_MAIN + 1 : 1, hi = lo == 1 ? GK_FX_MAIN : GK_FX_SEQ;
                 if (e[1]) {
@@ -2648,8 +2945,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now)
             }
             if (gk_sends_page) {
                 /* SENDS page: K1-K4 the sends of its 4 lanes (bass page: K1 the bass send, K4 the FX return);
-                 * PRESETS: lanes 1-8 or 9-16. */
-                if (e[6] && gk_sends_part < 2) { gk_sends_bank = e[6] > 0 ? 8U : 0U; cache->title_cache = ~0U; }
+                 * the reverb's hat and cymbal lanes have none). */
                 for (unsigned k = 0; k < 4; ++k) {
                     if (!e[2 + k]) continue;
                     if (gk_sends_part < 2) gk_send_edit(gk_sends_page - 1U, gk_sends_bank + gk_sends_part * 4U + k, e[2 + k]);

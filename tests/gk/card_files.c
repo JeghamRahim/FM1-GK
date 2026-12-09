@@ -38,7 +38,7 @@ int main(void){ int fails = 0; gk_init();
  store[0][0].drum[3] = 5; store[0][0].dvel[3] = 99; store[1][2].note[0] = 40; store[1][2].bvel[0] = 77; store[1][2].blen[0] = 6;
  T(gk_card_song_save(cc_[2]) == 0);
  T(cc_[2] == 1 && !strcmp(sf[2][0], "GROOVEON") && !strcmp(sn[2][0], "GROOVE ONE") && !strcmp(gk_card_song_now(), "GROOVEON") && gk_song_slot() == GK_NONE);
- T(!open_ && slen[2][0] > 16 && !memcmp(sdata[2][0], "GKS5", 4));
+ T(!open_ && slen[2][0] > 16 && !memcmp(sdata[2][0], "GKS6", 4));
  /* the working song changed, then the card's song back */
  gk_song_set_name("OTHER"); row_choose(1, 0, 0); row_choose(0, 0, 0); pattern_clear(&store[0][0]); pattern_clear(&store[1][2]);
  T(!card_kit[0] && !card_bass[0]);
@@ -93,7 +93,7 @@ int main(void){ int fails = 0; gk_init();
  store[1][5].drum[5] = 9; store[1][5].dvel[5] = 120; store[1][5].note[30] = 45; store[1][5].bvel[30] = 88; store[1][5].blen[30] = 12; store[1][5].bflag[30] = 1;
  struct gk_pattern keep = store[1][5];
  T(gk_card_seq_save(1, 5, cc_[5], "groove a") == 0 && cc_[5] == 1 && !strcmp(sn[5][0], "GROOVE A") && !strcmp(gk_card_seq_saved(), "GROOVE A"));
- T(!memcmp(sdata[5][0], "GKQ2", 4));
+ T(!memcmp(sdata[5][0], "GKQ3", 4));
  pattern_clear(&store[0][3]); store[0][3].drum[0] = 1;
  T(gk_card_seq_load(0, 3, 0) == 0 && !memcmp(&store[0][3], &keep, sizeof keep));
  T(!memcmp(&store[1][5], &keep, sizeof keep));
@@ -105,5 +105,11 @@ int main(void){ int fails = 0; gk_init();
  sdata[5][0][20] ^= 1; keep = store[0][3];
  T(gk_card_seq_load(0, 3, 0) == -1 && !memcmp(&store[0][3], &keep, sizeof keep));
  T(gk_card_seq_load(0, 3, 9) == -2 && gk_card_seq_load(9, 0, 0) == -3);
+ /* a sequence from before the standard kit (GKQ2: the 16 old lanes): kick clap low-tom ride shaker -> kick, floor tom, ride */
+ pattern_clear(&store[0][6]); store[0][6].drum[0] = 1U | 1U << 4 | 1U << 5 | 1U << 13 | 1U << 14; store[0][6].dvel[0] = 100;
+ store[0][6].drum[1] = 1U << 4; store[0][6].dvel[1] = 90; store[0][6].note[1] = 40; store[0][6].bvel[1] = 70;
+ T(gk_card_seq_save(0, 6, cc_[5], "OLD") == 0); memcpy(sdata[5][cc_[5] - 1], "GKQ2", 4);
+ T(gk_card_seq_load(0, 7, cc_[5] - 1) == 0 && store[0][7].drum[0] == (1U | 1U << 4 | 1U << 7) && store[0][7].dvel[0] == 100);
+ T(store[0][7].drum[1] == 0 && store[0][7].dvel[1] == 0 && store[0][7].note[1] == 40);
  ready = 0; T(gk_card_seq_save(0, 0, 0, "X") == -2);
  printf(fails ? "%d FAILED\n" : "card songs, presets and sequences: ok\n", fails); return fails; }

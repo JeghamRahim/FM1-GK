@@ -25,8 +25,8 @@ enum { GK_CARD_MAX = 32 /* files of a kind listed */, GK_CARD_SONGS_MAX = 100 /*
        GK_CARD_PRESETS = 3 /* the bass presets' list; + 1 the kit presets' */,
        GK_CARD_SEQS = 5 /* the sequences' list */ };
 /* A sequence file (gk.c): a record as a song's ("GKQ2", 0, bytes, CRC), its name (16), one pattern as in a song
- * (GKS5: 16 lanes; "GKQ1" files, 8 lanes, as GKS4). */
-enum { GK_SEQ_MAGIC = 0x31514b47 /* "GKQ1" */, GK_SEQ_MAGIC2 = 0x32514b47 /* "GKQ2" */ };
+ * (GKQ3: the standard kit's 8 lanes, as GKS6; GKQ2 16 old lanes as GKS5; GKQ1 8 old lanes as GKS4: converted by role). */
+enum { GK_SEQ_MAGIC = 0x31514b47 /* "GKQ1" */, GK_SEQ_MAGIC2 = 0x32514b47 /* "GKQ2" */, GK_SEQ_MAGIC3 = 0x33514b47 /* "GKQ3": the standard kit's lanes */ };
 /* A preset file (gk.c): magic, CRC of what follows it, base sound, field count (u16) at 10, name (16) at 12,
  * card file (8, no 0) at 28, the fields (u16 each) from 36: a bass's 40, a kit's 240 (16 lanes; 136 before, 120 used). */
 enum { GK_PRESET_BASS = 0x42504b47 /* "GKPB" */, GK_PRESET_KIT = 0x4b504b47 /* "GKPK" */, GK_PRESET_HEAD = 36 };

@@ -67,7 +67,7 @@ static int command(unsigned cmd, const uint8_t *data, unsigned n, uint8_t *out, 
     if (cmd == 22 && !n) {
         out[0]=1; out[1]=128; out[2]=0; out[3]=0;   /* no DX7 library banks */
         put32(out+4,GROOVE_GK_SAMPLE_LIMIT); out[8]=1; /* session roles */
-        out[9]=3;   /* Groove Keystone: 1 sample banks of version 3 (2 kits of 16 pads), 2 16 drum lanes (SYSEX.md 0B/0C) */
+        out[9]=4;   /* Groove Keystone: 4 the standard kit (8 drum lanes, one sample kit of 8 pads, SYSEX.md); before it 1 banks v3, 2 16 lanes */
         *count=10; return 0;
     }
     /* The audio engine's breakdown of its slowest block since the reset (24), as the CPU page:

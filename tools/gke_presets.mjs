@@ -56,7 +56,7 @@ for (const list of FX) {
   out.push('    {' + list.map(x => `{${str(x.n)}, {${x.p.map(f).join(', ')}}, ${x.ir ? IRS.indexOf(x.ir) : 0}, ${f(x.pd ?? 0)}, ${f(x.tone ?? 4500)}}`).join(',\n     ') + '},');
 }
 out.push('};');
-const laneRoles = ['kick', 'snare', 'chh', 'ohh', 'clap', 'ltom', 'htom', 'crash'];
+const laneRoles = ['kick', 'snare', 'chh', 'ohh', 'ltom', 'htom', 'crash', 'ride'];   // the standard layout
 out.push('static const struct gke_kit gke_kits[GKE_KITS] = {');
 for (const k of KITS) {
   const roles = k.sounds.map(s => { const i = ROLES.indexOf(s[1]); if (i < 0) throw new Error('role ' + s[1]); return i; });

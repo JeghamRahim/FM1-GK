@@ -226,46 +226,41 @@ const FX_PRESETS=[
   {n:'1/8 TRIPLET',p:[3,.35,.45],tone:4500},{n:'1/4 DUB',p:[6,.62,.55],tone:1800},{n:'TAPE 1/4D',p:[7,.45,.5],tone:2500},{n:'LONG 1/2',p:[8,.5,.45],tone:3000}],
  [{n:'SUBTLE',p:[.3,.2,.5]},{n:'CLASSIC',p:[.6,.45,.8]},{n:'WIDE',p:[.25,.75,.9]},{n:'SLOW SWIRL',p:[.12,.9,.8]},{n:'FAST VIBE',p:[4,.25,1]}],
  [{n:'WARM',p:[.15,.35,.35]},{n:'OVERDRIVE',p:[.4,.55,.45]},{n:'CRUNCH',p:[.6,.7,.5]},{n:'FUZZ',p:[.95,.5,.45]},{n:'DARK GRIT',p:[.7,.2,.5]},{n:'LO-FI',p:[.35,.15,.6]}]];const FXS=['R','D','C','X'];
-// 16 drum lanes (8 before): kick snare chh ohh clap ltom htom crash, then kick2 snare2 rim phh mtom ride shaker cowbell
-const LANES=16,LANES_OLD=8,LANE_ROLES=['kick','snare','chh','ohh','clap','ltom','htom','crash','kick2','snare2','rim','phh','mtom','ride','shaker','cowbell'];
-const LANE_PANS=[0,0,.2,.2,0,-.25,.25,-.15,0,.05,-.1,.2,0,.3,-.3,.15];
-const LANE_NOTES=[36,38,42,46,39,41,48,49,35,40,37,44,45,51,54,56];   // lane -> GM drum note (as the firmware)
+// The standard kit's 8 drum lanes: kick snare chh ohh, floor tom (ltom) high tom, crash ride. Before it: 16 lanes
+// (LANE_ROLES_16), and 8 before those (the first 8 of LANE_ROLES_16): old songs are converted by role (stdFromOld).
+const LANES=8,LANES_OLD=8,LANE_ROLES=['kick','snare','chh','ohh','ltom','htom','crash','ride'];
+const LANE_ROLES_16=['kick','snare','chh','ohh','clap','ltom','htom','crash','kick2','snare2','rim','phh','mtom','ride','shaker','cowbell'];
+// Only the kick and snare have a compressor; only they and the toms send to the reverb (the hats and cymbals stay dry);
+// the chorus is the bass's only.
+const LANE_COMP=l=>l<2,LANE_REV=l=>l<2||l===4||l===5;
+// A drum lane's send i that doesn't exist: the reverb on the hats and cymbals, the chorus on every lane (the bass's only).
+const LANE_NOSEND=(i,l)=>(i===0&&!LANE_REV(l))||i===2;
+// Rows written in the old lane order (kick snare chh ohh clap ltom htom crash, 9-16 as LANE_ROLES_16) -> the standard
+// kit's lanes; a clap joins the snare where the snare is silent (the built-in grooves).
+const stdRows=r=>{const a=r[1]||'',b=r[4]||'',n=Math.max(a.length,b.length),sn=Array.from({length:n},(_,i)=>{const x=a[i]||'.';return x!=='.'?x:(b[i]||'.')}).join('');
+  return [r[0],sn,r[2],r[3],r[5],r[6],r[7],r[13]]};
+const LANE_PANS=[0,0,.2,.2,-.25,.25,-.15,.3];
+const LANE_NOTES=[36,38,42,46,43,50,49,51];   // lane -> GM drum note (as the firmware)
 const DIVS=[['1/32',.125],['1/16',.25],['1/16D',.375],['1/8T',1/3],['1/8',.5],['1/8D',.75],['1/4',1],['1/4D',1.5],['1/2',2]];
 const SHAPES=['sine','triangle','sawtooth','square'];
 const SAMPLED=[['KICK','kick'],['KICK 2','kick2'],['SNARE','snare'],['SNARE 2','snare2'],['RIM','rim'],['CLAP','clap'],['HAT CL','chh'],['HAT PD','phh'],
   ['HAT OP','ohh'],['TOM LO','ltom'],['TOM MID','mtom'],['TOM HI','htom'],['CRASH','crash'],['RIDE','ride'],['SHAKER','shaker'],['COWBELL','cowbell']];
-const E808=[['BD','kick'],['SD','snare'],['LT','ltom'],['MT','mtom'],['HT','htom'],['RS','rim'],['CP','clap'],['CH','chh'],['OH','ohh'],['CY','crash'],['CB','cowbell'],['MA','shaker'],['CL','clave'],['PH','phh'],['RD','ride'],['S2','snare2']];
-const E909=[['BD','kick'],['SD','snare'],['LT','ltom'],['MT','mtom'],['HT','htom'],['RS','rim'],['CP','clap'],['CH','chh'],['OH','ohh'],['CR','crash'],['RD','ride'],['PH','phh'],['SH','shaker'],['CB','cowbell'],['CL','clave'],['S2','snare2']];
+const E808=[['BD','kick'],['SD','snare'],['CH','chh'],['OH','ohh'],['LT','ltom'],['HT','htom'],['CY','crash'],['RD','ride']];
+const E909=[['BD','kick'],['SD','snare'],['CH','chh'],['OH','ohh'],['LT','ltom'],['HT','htom'],['CR','crash'],['RD','ride']];
 // recorded kits: "NAME|role|sample[|rate]"  (samples: Sonic Pi library, CC0)
 const S16=s=>s.trim().split(/\s*,\s*/).map(x=>{const [n,r,f,rt]=x.split('|');return [n,r,f||null,rt?+rt:1]});
 const KITS=[
- {id:'pop',wire:0,name:'POP',sounds:S16(`KICK|kick|drum_bass_hard, KICK SOFT|kick2|drum_bass_soft, SNARE|snare|drum_snare_hard, SNARE SOFT|snare2|drum_snare_soft,
-   STICK|rim|elec_wood, SNAP|clap|perc_snap, HAT CL|chh|drum_cymbal_closed, HAT PD|phh|drum_cymbal_pedal, HAT OP|ohh|drum_cymbal_open,
-   TOM LO|ltom|drum_tom_lo_hard, TOM MID|mtom|drum_tom_mid_hard, TOM HI|htom|drum_tom_hi_hard, CRASH|crash|drum_splash_hard, RIDE|ride|drum_cymbal_hard,
-   TAMB|shaker|hat_tap, COWBELL|cowbell|drum_cowbell`),
+ /* One sampled kit, the standard layout (kick snare closed/open hat floor/high tom crash ride); id 'pop' kept for saved songs. */
+ {id:'pop',wire:0,name:'STANDARD',sounds:S16(`KICK|kick|drum_bass_hard, SNARE|snare|drum_snare_hard, HAT CL|chh|drum_cymbal_closed, HAT OP|ohh|drum_cymbal_open,
+   TOM FLOOR|ltom|drum_tom_lo_hard, TOM HI|htom|drum_tom_hi_hard, CRASH|crash|drum_splash_hard, RIDE|ride|drum_cymbal_hard`),
   c:{kf:55,kd:.13,kc:.5,kdrv:.2,sf:190,sd:.07,sn:.65,sc:7000,hd:.022,od:.16,tf:1,td:.14,cd:.55,br:.65,room:.15,real:{room:.12}}},
- {id:'edm',wire:2,name:'EDM',sounds:S16(`KICK|kick|bd_haus, KICK 2|kick2|bd_fat, SNARE|snare|sn_dolf, SNARE 2|snare2|elec_hi_snare,
-   TICK|rim|elec_tick, CLAP|clap|perc_snap2, HAT CL|chh|hat_snap, HAT PD|phh|hat_tap, HAT OP|ohh|drum_cymbal_open|1.1,
-   TOM LO|ltom|elec_fuzz_tom|.8, TOM MID|mtom|elec_fuzz_tom, TOM HI|htom|elec_fuzz_tom|1.26, CRASH|crash|elec_cymbal, RIDE|ride|ride_tri,
-   SHAKER|shaker|hat_raw, TRIANGLE|cowbell|elec_triangle`),
-  c:{kf:48,kd:.17,kc:.9,kdrv:.6,sf:200,sd:.06,sn:.85,sc:10000,hd:.015,od:.12,tf:1.1,td:.12,cd:.5,br:.95,room:.05,real:{drv:.15}}},
- {id:'funk',wire:5,name:'FUNK',sounds:S16(`KICK|kick|bd_jazz, KICK 2|kick2|drum_bass_soft, SNARE|snare|drum_snare_hard, SNARE 2|snare2|elec_mid_snare,
-   STICK|rim|elec_wood, SNAP|clap|perc_snap, HAT CL|chh|drum_cymbal_closed, HAT PD|phh|drum_cymbal_pedal, HAT OP|ohh|drum_cymbal_open,
-   TOM LO|ltom|drum_tom_lo_soft, TOM MID|mtom|drum_tom_mid_soft, TOM HI|htom|drum_tom_hi_soft, CRASH|crash|drum_cymbal_soft, RIDE|ride|drum_cymbal_hard,
-   TAMB|shaker|hat_tap, COWBELL|cowbell|drum_cowbell`),
-  c:{kf:60,kd:.1,kc:.55,kdrv:.15,sf:225,sd:.055,sn:.6,sc:9000,hd:.016,od:.13,tf:1.15,td:.11,cd:.5,br:.8,room:.1,real:{}}},
- {id:'lofi',wire:6,name:'LO-FI',sounds:S16(`KICK|kick|bd_boom, KICK 2|kick2|bd_pure, SNARE|snare|sn_dub, SNARE 2|snare2|elec_lo_snare,
-   TICK|rim|elec_tick, SNAP|clap|perc_snap, HAT CL|chh|hat_snap, HAT PD|phh|drum_cymbal_pedal, HAT OP|ohh|drum_cymbal_open,
-   TOM LO|ltom|drum_tom_lo_soft|.9, TOM MID|mtom|drum_tom_mid_soft|.9, TOM HI|htom|drum_tom_hi_soft|.9, CRASH|crash|drum_cymbal_soft, RIDE|ride|ride_via,
-   TAMB|shaker|hat_tap, COWBELL|cowbell|drum_cowbell`),
-  c:{kf:54,kd:.12,kc:.2,kdrv:.4,sf:180,sd:.07,sn:.55,sc:4000,hd:.025,od:.15,tf:.95,td:.14,cd:.5,br:.25,room:.2,crush:1,real:{crush:1,lp:5500,room:.15}}},
  {id:'808',wire:8,name:'808 ENGINE',engine:true,sounds:E808},
  {id:'909',wire:9,name:'909 ENGINE',engine:true,out:1.7,sounds:E909}, // out = kit output boost (≈ +4.6 dB)
 ];
 const KIT=Object.fromEntries(KITS.map(k=>[k.id,k]));
 /* Removed kits: songs that used them get the closest kept kit. `wire` is the
    kit's fixed SysEx number (the FM-1 and its saved songs use it). */
-const KIT_GONE={rock:'pop',user:'pop',disco:'funk',techno:'edm'};
+const KIT_GONE={rock:'pop',user:'pop',disco:'pop',techno:'pop',edm:'pop',funk:'pop',lofi:'pop'};
 const kitByWire=w=>KITS.find(k=>k.wire===w);
 const ROLE_FALLBACK={kick2:'kick',snare2:'snare',phh:'chh',ride:'crash',shaker:'chh',cowbell:'rim',clave:'rim',mtom:'ltom'};
 function findRole(kitId,role){const s=KIT[kitId].sounds;let i=s.findIndex(x=>x[1]===role);
@@ -326,7 +321,7 @@ const KS_DEFAULT={damp:.996,bright:.4,pos:.2,pop:0,fund:.55}; // fallback if a s
 
 /* ---------------- song model ---------------- */
 // drum step: bit0 on, bit1 accent, bit2 fx-throw, bits3-4 fx slot
-function D(...rows){return Array.from({length:LANES},(_,i)=>{const s=(rows[i]||'').padEnd(16,'.');
+function D(...rows){rows=stdRows(rows);return Array.from({length:LANES},(_,i)=>{const s=(rows[i]||'').padEnd(16,'.');
   return [...s.slice(0,16)].map(c=>({x:1,X:3,r:5,R:7,d:13,D:15}[c]||0))})}
 function B(str){const t=(str||'').trim().split(/\s+/);return Array.from({length:16},(_,i)=>{const k=t[i]||'.';
   const m=k.match(/^([A-G]#?)(-?\d)([\^~]*)$/);if(!m)return null;
@@ -335,7 +330,7 @@ const emptyPat=()=>({drums:D(),bass:B('')});
 /* pattern length & grid: bars 1-4, res '16' (16/bar) | '16T' (24/bar) | '8T' (12/bar) */
 const SPB={'16':16,'16T':24,'8T':12},RES=[['16','1/16'],['16T','1/16T'],['8T','1/8T']];
 const pRes=p=>p.res||'16',pBars=p=>p.bars||1,pSpb=p=>SPB[pRes(p)],pLen=p=>pBars(p)*pSpb(p);
-function fitPat(p){const n=pLen(p);while(p.drums.length<LANES)p.drums.push([]);p.drums.forEach(r=>{while(r.length<n)r.push(0)});while(p.bass.length<n)p.bass.push(null);return p}
+function fitPat(p){const n=pLen(p);if(p.drums.length>LANES)p.drums.length=LANES;while(p.drums.length<LANES)p.drums.push([]);p.drums.forEach(r=>{while(r.length<n)r.push(0)});while(p.bass.length<n)p.bass.push(null);return p}
 function setBars(p,b){const old=pLen(p);p.bars=b;fitPat(p);const n=pLen(p);if(n<=old)return;
   const empty=p.drums.every(r=>r.slice(old,n).every(v=>!v))&&p.bass.slice(old,n).every(v=>!v);
   if(empty)for(let i=old;i<n;i++){p.drums.forEach(r=>r[i]=r[i%old]);p.bass[i]=p.bass[i%old]?clone(p.bass[i%old]):null}}
@@ -343,7 +338,7 @@ function setRes(p,res){const oS=pSpb(p),oL=pLen(p),nS=SPB[res],nL=pBars(p)*nS,dr
   for(let i=0;i<oL;i++){const j=Math.round(i*nS/oS);p.drums.forEach((r,l)=>{if(r[i]){if(j<nL&&!dr[l][j])dr[l][j]=r[i];else lost++}});
     if(p.bass[i]){if(j<nL&&!bs[j])bs[j]=p.bass[i];else lost++}}
   p.drums=dr;p.bass=bs;p.res=res;return lost}
-// lanes: kick snare chh ohh clap ltom htom crash (9-16: kick2 snare2 rim phh mtom ride shaker cowbell)
+// rows in the old lane order: kick snare chh ohh clap ltom htom crash (stdRows makes them the standard kit's)
 function scene1(){return {name:'SCENE 1',patterns:{
  i1:{drums:D('x.......x.......','','x.x.x.x.x.x.x.x.'),bass:B('')},
  i2:{drums:D('','X...X...X...x.xx','','','','','','............x...'),bass:B('')},
@@ -376,21 +371,33 @@ const defEQ=()=>[{t:'lowshelf',f:80,g:0,q:.7},{t:'peaking',f:400,g:0,q:1},{t:'pe
 const HC=4,hcOff=b=>b.f>=19990;
 const EQR=[[20,500],[60,4000],[300,10000],[1500,18000],[200,20000]];
 const laneComp=()=>({on:false,th:-18,ra:4,at:.003,re:.1});
-const newLane=(kit,i)=>({snd:findRole(kit,LANE_ROLES[i]),level:.85,pan:LANE_PANS[i],send:[i===1||i===4||i===9?.18:0,0,0,0],env:{a:0,d:1,p:0,t:1},comp:laneComp()});
+const newLane=(kit,i)=>({snd:findRole(kit,LANE_ROLES[i]),level:.85,pan:LANE_PANS[i],send:[i===1?.18:i===4||i===5?.12:0,0,0,0],env:{a:0,d:1,p:0,t:1},comp:laneComp()});
 const MOOG_DEF={o1oct:0,o2oct:0,o2semi:0,l1:.5,l2:.5,subOct:-1,subW:'square',noise:0,pw1:.25,pw2:.25,pwmRate:.6,pwmDepth:0};
 const OSC_W=['sine','triangle','sawtooth','square','pulse','noise'];
-function migrate(s){if(!(s.bass.preset<BASS_PRESETS.length))s.bass.preset=0;
+/* A song from before the standard kit: each new lane takes the first old lane whose sound has its role (the old kit's
+   sound orders below), its hits too; old lanes of other roles (clap, kick 2, rim, pedal hat, mid tom, shaker…) are dropped. */
+const OLD_ROLES={'808':['kick','snare','ltom','mtom','htom','rim','clap','chh','ohh','crash','cowbell','shaker','clave','phh','ride','snare2'],
+  '909':['kick','snare','ltom','mtom','htom','rim','clap','chh','ohh','crash','ride','phh','shaker','cowbell','clave','snare2']};
+const OLD_SAMPLED=['kick','kick2','snare','snare2','rim','clap','chh','phh','ohh','ltom','mtom','htom','crash','ride','shaker','cowbell'];
+const OLD_MAP=LANE_ROLES_16.map(r=>LANE_ROLES.indexOf(r));   // the old default lanes (no kit known): saved scenes, sequences
+function patFromOld(p,map){const d=Array.from({length:LANES},()=>Array(pLen(p)).fill(0));
+  (p.drums||[]).forEach((row,i)=>{const j=map[i];if(j==null||j<0)return;row.forEach((v,k)=>{if(v&&k<d[j].length&&!d[j][k])d[j][k]=v})});p.drums=d;return p}
+function stdFromOld(s){const roles=OLD_ROLES[s.drums.kit]||OLD_SAMPLED,old=s.drums.lanes||[],map=old.map(L=>LANE_ROLES.indexOf(roles[L.snd]));
+  const kit=KIT[s.drums.kit]?s.drums.kit:(KIT_GONE[s.drums.kit]||'pop');
+  s.drums.lanes=LANE_ROLES.map((r,j)=>{const i=map.indexOf(j),n=newLane(kit,j);return i<0?n:Object.assign(clone(old[i]),{snd:n.snd})});
+  s.scenes.forEach(sc=>{Object.values(sc.patterns).forEach(p=>patFromOld(p,map));sc.std=1});s.std=1}
+function migrate(s){if(!s.std)stdFromOld(s);s.scenes.forEach(sc=>sc.std=1);if(!(s.bass.preset<BASS_PRESETS.length))s.bass.preset=0;
   if(BASS_PRESETS[s.bass.preset].type==='moog')s.bass.synth=Object.assign({},MOOG_DEF,s.bass.synth);if(!KIT[s.drums.kit])s.drums.kit=KIT_GONE[s.drums.kit]||'pop';
   if(s.bass.synth.tone==null&&BASS_PRESETS[s.bass.preset].type==='gtr')s.bass.synth=clone(BASS_PRESETS[s.bass.preset].p);s.drums.lanes.forEach(L=>{if(!L.comp)L.comp=laneComp();if(L.comp.on==null){L.comp.on=L.comp.ra>1.01;if(!L.comp.on)L.comp.ra=4}});
   for(const t of [s.drums,s.bass]){if(t.comp.on==null)t.comp.on=true;if(t.eq.length<5)t.eq.push(defEQ()[HC])}
-  while(s.drums.lanes.length<LANES)s.drums.lanes.push(newLane(s.drums.kit,s.drums.lanes.length));   // a song of 8 lanes: 9-16 as a new song's
+  s.drums.lanes.length=Math.min(s.drums.lanes.length,LANES);while(s.drums.lanes.length<LANES)s.drums.lanes.push(newLane(s.drums.kit,s.drums.lanes.length));
   s.scenes.forEach(sc=>Object.values(sc.patterns).forEach(fitPat));
   if(!s.fx[0].ir){s.fx[0].ir='hall';s.fx[0].pd=.015}if(!s.fx[1].tone)s.fx[1].tone=4500;return s}
 const compRatio=c=>c.on?c.ra:1,compMakeup=c=>c.on?10**((-c.th*(1-1/c.ra)*.4)/20):1;
 function defaultSong(){
   const kit='pop';
   const bp=BASS_PRESETS[0];
-  return migrate({name:'DEMO GROOVE',bpm:112,swing:0,master:.85,
+  return migrate({std:1,name:'DEMO GROOVE',bpm:112,swing:0,master:.85,
     drums:{kit,level:.9,pan:0,eq:defEQ(),comp:{th:-14,ra:3,at:.005,re:.12},lfo:{rate:2,depth:0,shape:'sine',dest:'CUTOFF'},
       lanes:LANE_ROLES.map((_,i)=>newLane(kit,i))},
     bass:{preset:0,synth:clone(bp.p),env:clone(bp.env),gate:.6,level:.8,pan:0,eq:defEQ(),comp:{th:-16,ra:4,at:.01,re:.15},lfo:{rate:3,depth:0,shape:'sine',dest:'CUTOFF'},send:[.06,.08,.15,0]},
@@ -626,7 +633,10 @@ function buildAudio(){
   A.ana=ctx.createAnalyser();A.ana.fftSize=1024;A.pre=ctx.createGain();A.pre.gain.value=.6;A.master.connect(A.pre);A.pre.connect(A.limit);A.limit.connect(A.ana);A.ana.connect(ctx.destination);
   A.fxIn=[0,1,2,3].map(()=>ctx.createGain());A.fxRet=[0,1,2,3].map(()=>{const g=ctx.createGain();g.connect(A.master);return g});
   // reverb
-  A.conv=ctx.createConvolver();A.rdamp=ctx.createBiquadFilter();A.rdamp.type='lowpass';A.rpre=ctx.createDelay(.2);A.fxIn[0].connect(A.rpre);A.rpre.connect(A.conv);A.conv.connect(A.rdamp);A.rdamp.connect(A.fxRet[0]);
+  A.conv=ctx.createConvolver();A.rdamp=ctx.createBiquadFilter();A.rdamp.type='lowpass';A.rpre=ctx.createDelay(.2);A.fxIn[0].connect(A.rpre);A.rpre.connect(A.conv);A.conv.connect(A.rdamp);
+  // mono return (as the FM-1): summed, the same on both sides, as loud on each as the stereo return was
+  A.rmono=ctx.createGain();A.rmono.channelCount=1;A.rmono.channelCountMode='explicit';A.rmono.channelInterpretation='speakers';A.rmono.gain.value=Math.SQRT2;
+  A.rdamp.connect(A.rmono);A.rmono.connect(A.fxRet[0]);
   // delay
   A.dly=ctx.createDelay(3);A.dtone=ctx.createBiquadFilter();A.dtone.type='lowpass';A.dtone.frequency.value=4500;A.dfb=ctx.createGain();
   A.fxIn[1].connect(A.dly);A.dly.connect(A.dtone);A.dtone.connect(A.dfb);A.dfb.connect(A.dly);A.dtone.connect(A.fxRet[1]);
@@ -687,7 +697,7 @@ function applyTrack(t,s,isBass){
 }
 function applyAudio(){if(!ctx)return;
   applyTrack(A.drums,S.drums,false);applyTrack(A.bass,S.bass,true);
-  S.drums.lanes.forEach((Ln,i)=>{const c=Ln.comp,n=A.lanes[i];n.comp.threshold.value=c.th;n.comp.ratio.value=compRatio(c);n.comp.attack.value=c.at;n.comp.release.value=c.re;n.comp.knee.value=4;
+  S.drums.lanes.forEach((Ln,i)=>{const c=LANE_COMP(i)?Ln.comp:Object.assign({},Ln.comp,{on:false}),n=A.lanes[i];n.comp.threshold.value=c.th;n.comp.ratio.value=compRatio(c);n.comp.attack.value=c.at;n.comp.release.value=c.re;n.comp.knee.value=4;
     n.makeup.gain.value=compMakeup(c)});
   A.drumFx.forEach(g=>tgt(g.gain,P.muteD?0:1,.01));
   S.bass.send.forEach((v,i)=>tgt(A.bass.sends[i].gain,v));
@@ -726,9 +736,9 @@ function playDrum(l,t,vel,fxThrow,gate=0){
   g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(lvl,t+a);
   let end=t+b.duration/rate+.05;
   if(!kit.engine&&e.d<.995){const tc=Math.max(.003,e.d**2*b.duration/rate*.3);g.gain.setTargetAtTime(0,t+a,tc);end=Math.min(end,t+a+tc*8)}
-  let node=s;if(e.t<.99){const f=ctx.createBiquadFilter();f.type='lowpass';f.frequency.value=150*2**(e.t*7);node.connect(f);node=f}
+  let node=s;if(e.t<.99){const f=ctx.createBiquadFilter();f.type='peaking';f.Q.value=1.414;f.gain.value=4;f.frequency.value=50*2**(e.t*7.644);node.connect(f);node=f}
   node.connect(g);const pn=ctx.createStereoPanner();pn.pan.value=L.pan;g.connect(pn);pn.connect(A.lanes[l].comp);
-  for(let i=0;i<4;i++){const v=fxThrow===i?1:L.send[i];if(v>0){const sg=ctx.createGain();sg.gain.value=v;pn.connect(sg);sg.connect(A.drumFx[i])}}
+  for(let i=0;i<4;i++){const v=i===2?0:fxThrow===i?1:LANE_NOSEND(i,l)?0:L.send[i];/* (the chorus: the bass's only) */if(v>0){const sg=ctx.createGain();sg.gain.value=v;pn.connect(sg);sg.connect(A.drumFx[i])}}
   if(role==='chh'||role==='phh'){if(A.ohh){hold(A.ohh.gain,t);A.ohh.gain.setTargetAtTime(0,t,.008)}}
   if(role==='ohh')A.ohh=g;
   if(gate>0&&t+gate<end){hold(g.gain,t+gate);g.gain.setTargetAtTime(0,t+gate,.012);end=t+gate+.1}
@@ -894,7 +904,7 @@ function sxSoundBody(){
   // …then reverb, delay and dist presets; edited or custom FX → 127 = keep.
   const fxi=i=>{const f=S.fx[i],j=f&&f.on&&!f.mod?FX_PRESETS[i].findIndex(p=>p.n===f.pn):-1;return j<0?127:j};
   // …then reverb/delay sends 0..15: drums (loudest lane send) and bass.
-  const dsend=i=>Math.round(15*Math.max(0,...S.drums.lanes.map(L=>L.send[i]||0))),bsend=i=>Math.round(15*(S.bass.send[i]||0));
+  const dsend=i=>Math.round(15*Math.max(0,...S.drums.lanes.map((L,l)=>LANE_NOSEND(i,l)?0:L.send[i]||0))),bsend=i=>Math.round(15*(S.bass.send[i]||0));
   // …then the chorus: the FM-1 has one on its master bus. Preset 0 = OFF, 1.. = CHORUS presets + 1;
   // mix 0..100 = the chorus return × the loudest chorus send.
   const cf=S.fx[2],cj=cf&&cf.on?(cf.mod?-1:FX_PRESETS[2].findIndex(p=>p.n===cf.pn)):-2;
@@ -907,7 +917,7 @@ async function sxSendSlots(sc,slots,quiet){if(!M.out&&!BLE.ch){msg('Choose a MID
   if(n&&!quiet)msg('Sent '+n+' pattern'+(n>1?'s':'')+' ('+bytes+' bytes) → SC'+(sc+1)+' '+slots.map(x=>LONG[x]).join(', ')+' · waiting for FM-1 ACK…');return n}
 /* ---- GK firmware: song slots (8 whole songs kept in the FM-1's Flash) ----
    06 name · 07 save working song to slot · 08 load slot · 09 list · 0A sound request (see SYSEX.md). */
-const GKS={names:Array(8).fill(undefined),cur:'',curSlot:127,sel:0,busy:false,wait:null,quiet:0,lanes:LANES_OLD,probed:false};
+const GKS={names:Array(8).fill(undefined),cur:'',curSlot:127,sel:0,busy:false,wait:null,quiet:0,lanes:LANES,probed:true};
 /* Does the FM-1 know 16 lanes? Asked once (0C 16): older firmware answers with 8 lanes, or not at all. Until then 8. */
 async function gksProbe(){if(GKS.probed||GKS.wait)return;GKS.probed=true;const done=gksWait('probe',1500);
   await sxSendRaw(sxWrap([SX.FULLREQ,16]));await done.catch(()=>{})}
@@ -947,7 +957,7 @@ function gksApplySound(b){
   {const k=kitByWire(b[1]);if(k&&k.id!==S.drums.kit)setKit(k.id);}
   [[2,0],[3,1],[4,3]].forEach(([k,i])=>{if(b[k]<FX_PRESETS[i].length)applyFxPreset(i,b[k])});
   const sd=[b[5],b[6]],sb=[b[7],b[8]];
-  for(const i of [0,1]){if(sd[i]<=15)S.drums.lanes.forEach(L=>{if((L.send[i]||0)>0||sd[i]===0)L.send[i]=sd[i]/15});if(sb[i]<=15)S.bass.send[i]=sb[i]/15}
+  for(const i of [0,1]){if(sd[i]<=15)S.drums.lanes.forEach((L,l)=>{if(LANE_NOSEND(i,l))return;if((L.send[i]||0)>0||sd[i]===0)L.send[i]=sd[i]/15});if(sb[i]<=15)S.bass.send[i]=sb[i]/15}
   if(b[9]===0)S.fx[2].on=false;else if(b[9]<=FX_PRESETS[2].length){applyFxPreset(2,b[9]-1);if(b[10]<=100){S.bass.send[2]=Math.min(1,b[10]/100/Math.max(.01,S.fx[2].p[2]))}}
   changed()}
 /* ---- GK firmware: full settings (0B send, 0C request, 0D reply parts) ----
@@ -988,7 +998,7 @@ function gkFields(lanes=LANES){const F=[],num=(o,k,sc,lo,hi,d=0)=>F.push({g:()=>
 const gkf21=n=>{n=Math.max(-1048575,Math.min(1048575,Math.round(n)))&0x1fffff;return [n>>14,(n>>7)&127,n&127]};
 function sxFullBody(lanes=GKS.lanes){const F=gkFields(lanes),k=KIT[S.drums.kit].wire,bi=S.bass.preset,out=[SX.FULL,k<0?0:k,S.bass.uName||bi==null||bi>=BASS_PRESETS.length?127:bi,F.length>>7,F.length&127];
   for(const f of F)out.push(...gkf21(f.g()*f.sc));return out}
-/* A full-settings message: one 0B, or (16 lanes: over the FM-1's 1024 bytes) 0E part total <100 bytes of the 0B body>. */
+/* A full-settings message: one 0B (8 lanes), or (over the FM-1's 1024 bytes, older 16-lane bodies) 0E part total <100 bytes of the 0B body>. */
 function sxFullMessages(lanes=GKS.lanes){const body=sxFullBody(lanes);if(body.length<=1000)return [sxWrap(body)];
   const d=body.slice(1),n=Math.ceil(d.length/100),out=[];for(let i=0;i<n;i++)out.push(sxWrap([SX.FULLIN,i,n,...d.slice(i*100,(i+1)*100)]));return out}
 /* A full-settings body (after the command byte, as 0B or the joined 0D parts) → S. 16 lanes, or 8 (older firmware). */
@@ -1006,14 +1016,14 @@ function gkApplyFull(b){if(b.length<4)return false;const n=b[2]<<7|b[3];if(b.len
   if(ctx)synthOff(ctx.currentTime);changed();return true}
 /* ---- GK firmware: send kits' sounds as the FM-1 sample bank ----
    Bank format, SEA5 encoder (MIT, Dani Biro / M-VAVE) and file protocol from M-VAVE's fm1_open.
-   Version 3 (firmware with 16 lanes): 2 kits of 16 pads; version 2 (older): 4 kits of 8. A kit's pads hold the GK
+   Version 2: the standard kit's 8 pads, one group (16-lane firmware used version 3, 2 kits of 16). A kit's pads hold the GK
    lanes in order, named "<KIT> <SOUND>" so the firmware knows the kit. */
 const SEA_DQT=Int16Array.from([1,-1,3,-3,5,-5,7,-7,9,-9,11,-11,13,-13,15,-15,17,-17,19,-19,21,-21,23,-23,25,-25,27,-27,29,-29,31,-31,4,-4,13,-13,23,-23,33,-33,43,-43,53,-53,63,-63,73,-73,83,-83,93,-93,103,-103,113,-113,123,-123,133,-133,143,-143,155,-155,11,-11,35,-35,63,-63,91,-91,119,-119,147,-147,175,-175,203,-203,231,-231,259,-259,287,-287,315,-315,343,-343,371,-371,399,-399,434,-434,21,-21,70,-70,126,-126,182,-182,238,-238,294,-294,350,-350,406,-406,462,-462,518,-518,574,-574,630,-630,686,-686,742,-742,798,-798,868,-868,36,-36,120,-120,216,-216,312,-312,408,-408,504,-504,600,-600,696,-696,792,-792,888,-888,984,-984,1080,-1080,1176,-1176,1272,-1272,1368,-1368,1488,-1488,56,-56,188,-188,338,-338,488,-488,638,-638,788,-788,938,-938,1088,-1088,1238,-1238,1388,-1388,1538,-1538,1688,-1688,1838,-1838,1988,-1988,2138,-2138,2325,-2325,81,-81,270,-270,486,-486,702,-702,918,-918,1134,-1134,1350,-1350,1566,-1566,1782,-1782,1998,-1998,2214,-2214,2430,-2430,2646,-2646,2862,-2862,3078,-3078,3348,-3348,113,-113,375,-375,675,-675,975,-975,1275,-1275,1575,-1575,1875,-1875,2175,-2175,2475,-2475,2775,-2775,3075,-3075,3375,-3375,3675,-3675,3975,-3975,4275,-4275,4650,-4650,149,-149,498,-498,896,-896,1294,-1294,1692,-1692,2090,-2090,2488,-2488,2886,-2886,3284,-3284,3682,-3682,4080,-4080,4478,-4478,4876,-4876,5274,-5274,5672,-5672,6169,-6169,193,-193,643,-643,1157,-1157,1671,-1671,2185,-2185,2699,-2699,3213,-3213,3727,-3727,4241,-4241,4755,-4755,5269,-5269,5783,-5783,6297,-6297,6811,-6811,7325,-7325,7967,-7967,242,-242,808,-808,1454,-1454,2100,-2100,2746,-2746,3392,-3392,4038,-4038,4684,-4684,5330,-5330,5976,-5976,6622,-6622,7268,-7268,7914,-7914,8560,-8560,9206,-9206,10013,-10013,299,-299,995,-995,1791,-1791,2587,-2587,3383,-3383,4179,-4179,4975,-4975,5771,-5771,6567,-6567,7363,-7363,8159,-8159,8955,-8955,9751,-9751,10547,-10547,11343,-11343,12338,-12338,362,-362,1208,-1208,2174,-2174,3140,-3140,4106,-4106,5072,-5072,6038,-6038,7004,-7004,7970,-7970,8936,-8936,9902,-9902,10868,-10868,11834,-11834,12800,-12800,13766,-13766,14973,-14973,434,-434,1445,-1445,2601,-2601,3757,-3757,4913,-4913,6069,-6069,7225,-7225,8381,-8381,9537,-9537,10693,-10693,11849,-11849,13005,-13005,14161,-14161,15317,-15317,16473,-16473,17918,-17918,512,-512,1705,-1705,3069,-3069,4433,-4433,5797,-5797,7161,-7161,8525,-8525,9889,-9889,11253,-11253,12617,-12617,13981,-13981,15345,-15345,16709,-16709,18073,-18073,19437,-19437,21142,-21142,598,-598,1993,-1993,3587,-3587,5181,-5181,6775,-6775,8369,-8369,9963,-9963,11557,-11557,13151,-13151,14745,-14745,16339,-16339,17933,-17933,19527,-19527,21121,-21121,22715,-22715,24707,-24707]),SEA_RECIP=[65536,13107,4681,2340,1365,873,606,436,329,255,202,164,135,113,96,82];
 const SEA_RATE=32000,SEA_FRAMES=320,SEA_GROUP=20,SEA_CHUNK=228,GKX_LIMIT_DEFAULT=364544;
-// seconds kept per lane: kick snare chh ohh clap ltom htom crash, kick2 snare2 rim phh mtom ride shaker cowbell (tools/kits/gkkit.c)
-const GKX_MAX_SEC=[.9,.9,.45,1.6,.9,1.3,1.1,3.2,.9,.9,.3,.7,1.2,2.4,.45,.6];
-// The kits sent share the FM-1's sample space (208 KB): 2 kits of 16 (older firmware: 4 kits of 8), shortened together to fit.
-const GKX_ALL_SEC=[.5,.4,.15,.5,.35,.45,.4,.8,.35,.3,.1,.2,.35,.6,.15,.2];
+// seconds kept per lane: kick snare chh ohh floor-tom high-tom crash ride (tools/kits/gkkit.c)
+const GKX_MAX_SEC=[.9,.9,.45,1.6,1.3,1.1,3.2,2.4];
+// The kit sent has the FM-1's sample space (208 KB) to itself: each sound as long as it may be, shortened together to fit.
+const GKX_ALL_SEC=GKX_MAX_SEC;
 const GKX={tok:(Math.random()*16384)|0,wait:null,busy:false};
 function seaEncode(pcm){const bits=5,limit=1<<bits,frames=pcm.length,blocks=Math.ceil(frames/SEA_FRAMES),out=new Uint8Array(blocks*SEA_CHUNK);
   const sat=x=>x>32767?32767:x<-32768?-32768:x,quant=new Uint8Array(65);let x=limit-1;quant[0]=x;
@@ -1061,20 +1071,19 @@ async function gkxQuery(cmd,payload=[]){const tok=GKX.tok=(GKX.tok+1)&16383,pkt=
       GKX.wait=m=>{if(m.cmd===(cmd|64)&&m.tok===tok){clearTimeout(t);GKX.wait=null;res(m)}};GKX.send(pkt)});
     if(!r)continue;if(r.data[0]!==0)throw Error(r.data[0]===73?'an old sample bank uses GK space':'FM-1 error '+r.data[0]);return r.data.slice(1)}
   throw Error('the FM-1 did not answer (USB, GK firmware, RECEIVE on?)')}
-// SEND KIT SAMPLES: the sampled kits go to the FM-1 in one bank, so it switches between them with no computer:
-// the current kit and a second one (CFG.kit2) with 16 sounds each; older firmware (no 16 lanes): all 4 kits, 8 each.
+// SEND KIT SAMPLES: the sampled kit (STANDARD, 8 sounds) goes to the FM-1 as its sample bank (version 2, one group of 8).
 // Each lane uses the sound with the same role (kick, snare…) as the current kit's lane, shortened to GKX_ALL_SEC.
 const sampledKits=()=>KITS.filter(k=>!k.engine);
-function gkxKitPair(){const ks=sampledKits(),a=KIT[S.drums.kit].engine?ks[0]:KIT[S.drums.kit];
-  let b=KIT[CFG.kit2];if(!b||b.engine||b===a)b=ks.find(k=>k!==a);return [a,b]}
+function gkxKitPair(){return [sampledKits()[0]]}
 async function gkSendKitSamples(){if(GKX.busy)return;
   if(!M.out){msg(BLE.ch?'Sending samples needs USB MIDI (BLE is too slow)':'Choose the FM-1 as MIDI OUTPUT on the MIDI page first');return}
   if(!ctx){msg('Start the app first (POWER)');return}if(!(await ensureSysex())||!M.out)return;
   GKX.busy=true;GKX.send=b=>M.out.send(b);
   try{const cur=KIT[S.drums.kit];
-    let limit=GKX_LIMIT_DEFAULT,v3=false;
-    try{const cap=await gkxQuery(22);if(cap.length>=8)limit=cap[4]|cap[5]<<8|cap[6]<<16|cap[7]*16777216;v3=cap.length>=10&&!!(cap[9]&1)}catch(e){throw Error('no answer from the FM-1 — is the GK firmware on it and connected by USB?')}
-    const kits=v3?gkxKitPair():sampledKits(),pads=v3?16:8,names=kits.map(k=>k.name).join(', ');
+    let limit=GKX_LIMIT_DEFAULT,std=false;
+    try{const cap=await gkxQuery(22);if(cap.length>=8)limit=cap[4]|cap[5]<<8|cap[6]<<16|cap[7]*16777216;std=cap.length>=10&&!!(cap[9]&4)}catch(e){throw Error('no answer from the FM-1 — is the GK firmware on it and connected by USB?')}
+    if(!std)throw Error('the FM-1 has GK firmware from before the standard kit: update it first');
+    const kits=gkxKitPair(),pads=LANES,names=kits.map(k=>k.name).join(', ');
     let bank=null;
     for(let scale=1;scale>.3;scale*=.85){const entries=[];
       for(const k of kits){msg('Preparing '+k.name+' samples…');
@@ -1083,7 +1092,7 @@ async function gkSendKitSamples(){if(GKX.busy)return;
           entries.push(pcm&&pcm.length?{name:nm,frames:pcm.length,data:seaEncode(pcm)}:{name:'',frames:0,data:new Uint8Array(0)});await new Promise(r=>setTimeout(r,0))}
         if(!entries[entries.length-pads].frames)throw Error(k.name+' has no kick sound')}
       while(entries.length<32)entries.push({name:'',frames:0,data:new Uint8Array(0)});
-      bank=gkxBank(entries,v3?3:2);if(bank.length<=limit)break;bank=null}
+      bank=gkxBank(entries,2);if(bank.length<=limit)break;bank=null}
     if(!bank)throw Error(names+' do not fit in '+Math.floor(limit/1024)+' KB');
     const info=await gkxQuery(11);if(info[0]===1||info[0]===3)throw Error('the FM-1 sample bank is busy, try again');
     const n=bank.length;await gkxQuery(12,[n&255,(n>>>8)&255,(n>>>16)&255,n>>>24]);
@@ -1094,13 +1103,13 @@ async function gkSendKitSamples(){if(GKX.busy)return;
     msg('✓ '+names+' samples are on the FM-1 ('+Math.ceil(n/1024)+' KB, '+pads+' sounds a kit) — choosing one of them on the FM-1 plays its samples')}
   catch(e){msg('Kit samples not sent: '+e.message)}finally{GKX.busy=false;GKX.wait=null}}
 /* =====================================================================
-   KIT BUILDER: your own kit of 16 sounds → GK/DRUMS/<FILE>.GKK on the FM-1's microSD
-   (the same file as firmware/fm1_open/tools/kits/gkkit.c makes: a version 3 bank, "GKK1" + the kit's name at 928).
+   KIT BUILDER: your own kit of 8 sounds (the standard kit's lanes) → GK/DRUMS/<FILE>.GKK on the FM-1's microSD
+   (the same file as firmware/fm1_open/tools/kits/gkkit.c makes: a version 2 bank, "GKK1" + the kit's name at 928).
    Any file the browser decodes (WAV, MP3, FLAC, OGG, M4A; AIFF read here too), 32 kHz mono, SEA-coded.
    ===================================================================== */
 const KB_LIMIT=212992 /* GROOVE_GK_SAMPLE_LIMIT */,KB_HDR=1024,KB_SRC_SEC=12;
-const KB_LANE=['KICK','SNARE','HAT CL','HAT OP','CLAP','TOM LO','TOM HI','CRASH','KICK 2','SNARE 2','STICK','HAT PD','TOM MID','RIDE','SHAKER','COWBELL'];
-const KB={open:false,name:'MY KIT',file:'MYKIT',fileAuto:true,pads:Array(16).fill(null),sel:0,busy:false,ready:false,status:'',src:null};
+const KB_LANE=['KICK','SNARE','HAT CL','HAT OP','TOM FLOOR','TOM HI','CRASH','RIDE'],KB_N=KB_LANE.length,KB_OLD16=[0,1,2,3,5,6,7,13];   // (a kit of 16 before: its pads of these roles)
+const KB={open:false,name:'MY KIT',file:'MYKIT',fileAuto:true,pads:Array(KB_N).fill(null),sel:0,busy:false,ready:false,status:'',src:null};
 const kbRate=p=>2**(p.tune/12);
 const kbLen=p=>p?Math.max(1,Math.floor((p.end-p.start)/kbRate(p))):0;
 const kbChunks=n=>Math.ceil(n/SEA_FRAMES)*SEA_CHUNK;
@@ -1158,30 +1167,25 @@ function kbSetPad(i,x,name,src){const p={name:kbText(name,15),src:String(src).sl
 // A file's pad from its name (kick, snare, hat, open hat, tom lo/mid/hi, crash, ride…); else the first free one.
 function kbGuessLane(name,taken){const n=' '+name.toLowerCase().replace(/\.[a-z0-9]+$/,'').replace(/[_\-.()]+/g,' ')+' ',free=l=>!taken.has(l),
   pick=(...ls)=>{for(const l of ls)if(free(l))return l;return -1};let r=-1;
-  if(/hat|hh|\boh\b|ohh/.test(n)&&/open|\boh\b|ohh/.test(n))r=pick(3,11,2);
-  else if(/pedal|foot|phh/.test(n))r=pick(11,2);
-  else if(/hat|hh|\bch\b|chh/.test(n))r=pick(2,11,3);
-  else if(/kick|\bbd\b|bass ?drum|\bkik|\bkck/.test(n))r=pick(0,8);
-  else if(/rim|stick|side/.test(n))r=pick(10);
-  else if(/clap|\bcp\b|snap/.test(n))r=pick(4);
-  else if(/snare|\bsd\b|\bsn\b|\bsnr/.test(n))r=pick(1,9);
-  else if(/tom/.test(n))r=/lo|floor|low/.test(n)?pick(5,12,6):/hi|high/.test(n)?pick(6,12,5):pick(12,5,6);
-  else if(/crash|splash|china|cym/.test(n))r=pick(7,13);
-  else if(/ride/.test(n))r=pick(13,7);
-  else if(/shak|tamb|maraca|cabasa/.test(n))r=pick(14,15);
-  else if(/cow|bell|block|clave|perc|tri|conga|bongo/.test(n))r=pick(15,14);
-  if(r<0)r=[...Array(16).keys()].find(l=>free(l)&&!KB.pads[l])??[...Array(16).keys()].find(free)??-1;
+  if(/hat|hh|\boh\b|ohh/.test(n)&&/open|\boh\b|ohh/.test(n))r=pick(3,2);
+  else if(/hat|hh|\bch\b|chh|pedal|phh/.test(n))r=pick(2,3);
+  else if(/kick|\bbd\b|bass ?drum|\bkik|\bkck/.test(n))r=pick(0);
+  else if(/snare|\bsd\b|\bsn\b|\bsnr|clap|\bcp\b|rim|stick/.test(n))r=pick(1);
+  else if(/tom/.test(n))r=/lo|floor|low/.test(n)?pick(4,5):/hi|high/.test(n)?pick(5,4):pick(4,5);
+  else if(/crash|splash|china|cym/.test(n))r=pick(6,7);
+  else if(/ride/.test(n))r=pick(7,6);
+  if(r<0)r=[...Array(KB_N).keys()].find(l=>free(l)&&!KB.pads[l])??[...Array(KB_N).keys()].find(free)??-1;
   return r}
 async function kbLoadFiles(files,at=-1){files=files.filter(Boolean);if(!files.length||KB.busy)return;
   const gkk=files.find(f=>/\.gkk$/i.test(f.name));if(gkk){await kbOpenFile(gkk);return}
   KB.busy=true;let n=0;const bad=[],taken=new Set();
   try{for(const f of files){const i=files.length===1&&at>=0?at:kbGuessLane(f.name,taken);if(i<0)break;
       kbStatus('Reading '+f.name+'…');try{kbSetPad(i,await kbDecode(f),f.name,f.name);taken.add(i);n++;if(files.length===1)KB.sel=i}catch(e){bad.push(f.name)}}
-    kbStatus(`Loaded ${n} sound${n===1?'':'s'}`+(bad.length?` · could not read: ${bad.join(', ')}`:'')+(files.length>16?' · a kit has 16 pads':''))}
+    kbStatus(`Loaded ${n} sound${n===1?'':'s'}`+(bad.length?` · could not read: ${bad.join(', ')}`:'')+(files.length>KB_N?' · a kit has '+KB_N+' pads':''))}
   finally{KB.busy=false;kbSave();kbRender()}}
 async function kbFromKit(){if(KB.busy)return;if(!ctx){kbStatus('Start the app first (POWER)');return}
   const k=KIT[S.drums.kit];KB.busy=true;
-  try{for(let l=0;l<16;l++){const L=S.drums.lanes[l];kbStatus('Copying '+k.name+'… '+(l+1)+'/16');
+  try{for(let l=0;l<KB_N;l++){const L=S.drums.lanes[l];kbStatus('Copying '+k.name+'… '+(l+1)+'/'+KB_N);
       const pcm=await gkxLanePcm(l,k.id,L.snd,4);
       if(pcm&&pcm.length)kbSetPad(l,Float32Array.from(pcm,v=>v/32768),(k.sounds[L.snd]||[''])[0],k.name);else KB.pads[l]=null;
       await new Promise(r=>setTimeout(r,0))}
@@ -1191,7 +1195,7 @@ async function kbFromKit(){if(KB.busy)return;if(!ctx){kbStatus('Start the app fi
 async function kbOpenFile(f){try{const d=new Uint8Array(await f.arrayBuffer()),v=new DataView(d.buffer);
     if(d.length<KB_HDR||v.getUint32(0,true)!==0x53314d46)throw Error('not a GK kit file');const ver=v.getUint32(4,true);if(ver<2||ver>3)throw Error('a sample bank of version '+ver);
     const str=(a,b)=>{let t='';for(let i=a;i<b&&d[i];i++)t+=String.fromCharCode(d[i]);return t};
-    for(let i=0;i<16;i++){KB.pads[i]=null;if(i>=(ver===3?16:8))continue;const at=32+28*i,off=v.getUint32(at,true),fr=v.getUint32(at+4,true),by=v.getUint32(at+8,true);
+    for(let i=0;i<KB_N;i++){KB.pads[i]=null;const at=32+28*(ver===3?KB_OLD16[i]:i),off=v.getUint32(at,true),fr=v.getUint32(at+4,true),by=v.getUint32(at+8,true);
       if(!fr||by!==kbChunks(fr)||off+by>d.length)continue;
       const x=Float32Array.from(seaDecode(d.subarray(off,off+by),fr),s=>s/32768);KB.pads[i]={name:str(at+12,at+27),src:f.name,x,start:0,end:fr,gain:0,tune:0}}
     KB.name=(str(928,932)==='GKK1'&&str(932,947))||kbText(f.name,15);KB.file=kbFileOf(f.name.replace(/\.[a-z0-9]+$/i,''))||kbFileOf(KB.name)||'MYKIT';KB.fileAuto=false;
@@ -1202,10 +1206,10 @@ async function kbBuild(){if(KB.busy)return null;const name=kbText(KB.name,15);
   if(!/^[A-Z0-9_-]{1,8}$/.test(KB.file)){kbStatus('The file name: 1 to 8 letters, digits, _ or -');return null}
   if(!KB.pads.some(Boolean)){kbStatus('Load some sounds first');return null}
   KB.busy=true;try{const fit=kbFit(),entries=[];
-    for(let i=0;i<16;i++){const p=KB.pads[i];kbStatus('Coding sound '+(i+1)+' of 16…');await new Promise(r=>setTimeout(r,0));
+    for(let i=0;i<KB_N;i++){const p=KB.pads[i];kbStatus('Coding sound '+(i+1)+' of '+KB_N+'…');await new Promise(r=>setTimeout(r,0));
       if(!p){entries.push({name:'',frames:0,data:new Uint8Array(0)});continue}
       const pcm=kbI16(kbPcm(p,fit.cap));entries.push({name:p.name||KB_LANE[i],frames:pcm.length,data:seaEncode(pcm)})}
-    const bank=gkxBank(entries,3,name);if(bank.length>KB_LIMIT)throw Error('over '+KB_LIMIT/1024+' KB');return bank}
+    while(entries.length<32)entries.push({name:'',frames:0,data:new Uint8Array(0)});const bank=gkxBank(entries,2,name);if(bank.length>KB_LIMIT)throw Error('over '+KB_LIMIT/1024+' KB');return bank}
   catch(e){kbStatus('Not built: '+e.message);return null}finally{KB.busy=false}}
 const kbDone=(where,bank)=>kbStatus(`✓ ${where} (${Math.ceil(bank.length/1024)} KB${kbFit().cut?', the longest sounds cut to fit':''}) — on the FM-1 it is listed after the built-in kits`);
 async function kbDownload(){const bank=await kbBuild();if(!bank)return;const a=document.createElement('a');
@@ -1230,7 +1234,7 @@ async function kbPlay(i,coded){const p=KB.pads[i];if(!p)return;if(!ctx){kbStatus
 function kbSave(){clearTimeout(kbSave.t);kbSave.t=setTimeout(()=>IDB.put('kitbuilder',{name:KB.name,file:KB.file,fileAuto:KB.fileAuto,pads:KB.pads}),400)}
 async function kbRestore(){if(KB.ready)return;KB.ready=true;if(!IDB.db)await IDB.open();if(!IDB.db)return;
   const v=await new Promise(res=>{try{const r=IDB.db.transaction('samples').objectStore('samples').get('kitbuilder');r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}});
-  if(v&&Array.isArray(v.pads)){KB.name=v.name||KB.name;KB.file=v.file||KB.file;KB.fileAuto=!!v.fileAuto;KB.pads=Array.from({length:16},(_,i)=>v.pads[i]||null)}}
+  if(v&&Array.isArray(v.pads)){KB.name=v.name||KB.name;KB.file=v.file||KB.file;KB.fileAuto=!!v.fileAuto;KB.pads=Array.from({length:KB_N},(_,i)=>v.pads[v.pads.length>KB_N?KB_OLD16[i]:i]||null)}}
 function kbOpen(){KB.open=true;kbRender();kbRestore().then(kbRender)}
 function kbClose(){KB.open=false;kbStop();const el=$('#kb');if(el)el.remove();render()}
 function kbPick(accept,multi,cb){const i=document.createElement('input');i.type='file';i.multiple=multi;i.accept=accept;i.onchange=()=>cb([...i.files]);i.click()}
@@ -1251,7 +1255,7 @@ function kbRender(){if(!KB.open)return;let el=$('#kb');if(!el){el=document.creat
     <div class="row"><button class="chip on" data-kb="play">▶ PLAY</button><button class="chip" data-kb="playfm" title="coded as the FM-1 stores it">▶ AS ON FM-1</button><button class="chip" data-kb="norm">NORMALIZE</button><button class="chip" data-kb="trim">AUTO TRIM</button><button class="chip" data-kb="loadpad">REPLACE…</button><button class="chip" data-kb="clear">CLEAR PAD</button></div>`
     :`<div class="title" style="margin-top:0">PAD ${i+1} · ${KB_LANE[i]}</div><small>Empty: load a file or drop one on the pad.</small><div class="row"><button class="chip on" data-kb="loadpad">LOAD FILE…</button></div>`}</div>
   <div class="row kbsave"><button class="chip on" data-kb="card">SAVE TO SD CARD…</button><button class="chip" data-kb="dl">DOWNLOAD .GKK</button><span class="kbstat" id="kbStat">${esc(KB.status)}</span></div>
-  <small class="kbhint">Pads 1–16 are the FM-1's drum lanes. Drop audio files on a pad, or on the window to place them by name (kick, snare, hat, open hat, clap, tom lo/mid/hi, crash, ride…). SAVE TO SD CARD asks for the card (or its GK or DRUMS folder) and writes GK/DRUMS/${esc(KB.file||'NAME')}.GKK. The 16 sounds share ${KB_LIMIT/1024} KB, about 9 seconds: when they don't fit, the longest are cut to one length, with a fade.</small></div>`;
+  <small class="kbhint">Pads 1–8 are the FM-1's drum lanes (the standard kit). Drop audio files on a pad, or on the window to place them by name (kick, snare, hat, open hat, tom floor/high, crash, ride…). SAVE TO SD CARD asks for the card (or its GK or DRUMS folder) and writes GK/DRUMS/${esc(KB.file||'NAME')}.GKK. The 8 sounds share ${KB_LIMIT/1024} KB, about 9 seconds: when they don't fit, the longest are cut to one length, with a fade.</small></div>`;
   kbDraw()}
 const kbCol=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 function kbWave(c,p,from,to,ed){const dpr=window.devicePixelRatio||1,w=Math.max(1,Math.round(c.clientWidth*dpr)),h=Math.max(1,Math.round(c.clientHeight*dpr));
@@ -1282,7 +1286,7 @@ function kbHook(el){
     case 'open':kbPick('.gkk,.GKK',false,f=>f[0]&&kbOpenFile(f[0]));break;
     case 'kit':kbFromKit();break;
     case 'normall':KB.pads.forEach(q=>q&&kbNormalize(q));kbSave();kbRender();kbStatus('Every sound peaks at −1 dB');break;
-    case 'clearall':if(KB.pads.some(Boolean)&&confirm('Remove all 16 sounds from the kit builder?')){KB.pads=Array(16).fill(null);kbSave();kbRender()}break;
+    case 'clearall':if(KB.pads.some(Boolean)&&confirm('Remove all 8 sounds from the kit builder?')){KB.pads=Array(KB_N).fill(null);kbSave();kbRender()}break;
     case 'play':kbPlay(KB.sel);break;
     case 'playfm':kbPlay(KB.sel,true);break;
     case 'norm':if(p){kbNormalize(p);kbSave();kbRender()}break;
@@ -1372,7 +1376,7 @@ function knobsFor(){const d=E.track==='drums';
   switch(E.page){
     case 'pads':return [K('DRUM LVL',()=>S.drums.level,v=>S.drums.level=v,0,1),K('BASS LVL',()=>S.bass.level,v=>S.bass.level=v,0,1),
       K('SWING',()=>S.swing,v=>S.swing=v,0,.75),K('MASTER',()=>S.master,v=>S.master=v,0,1)];
-    case 'seq':if(selValid())return editKnobs();return d?[0,1,2,3].map(i=>sendK(i,L))
+    case 'seq':if(selValid())return editKnobs();return d?[0,1,2,3].map(i=>LANE_NOSEND(i,E.lane)?null:sendK(i,L))
       :[K('GATE',()=>S.bass.gate,v=>S.bass.gate=v,.05,1),K('VIEW OCT',()=>E.bassLow,v=>E.bassLow=v,12,60,v=>nn(v),{step:12}),sendK(0,()=>S.bass),K('SWING',()=>S.swing,v=>S.swing=v,0,.75)];
     case 'sound':if(d)return [K('SOUND',()=>L().snd,v=>{L().snd=v;audition()},0,KIT[S.drums.kit].sounds.length-1,v=>KIT[S.drums.kit].sounds[v][0],{list:1}),
         K('LANE LVL',()=>L().level,v=>L().level=v,0,1),K('LANE PAN',()=>L().pan,v=>L().pan=v,-1,1,panF),K('KIT LVL',()=>S.drums.level,v=>S.drums.level=v,0,1)];
@@ -1386,7 +1390,7 @@ function knobsFor(){const d=E.track==='drums';
       return E.kpage?[K('SUB OSC',()=>sy.sub,v=>sy.sub=v,0,1),K('DRIVE',()=>sy.drive,v=>sy.drive=v,0,1),K('FLT DECAY',()=>sy.fdec,v=>sy.fdec=v,.02,1.5,sec,{log:1}),K('LEVEL',()=>S.bass.level,v=>S.bass.level=v,0,1)]
         :[K('CUTOFF',()=>sy.cut,v=>sy.cut=v,40,8000,hz,{log:1}),K('RESONANCE',()=>sy.res,v=>sy.res=v,0,1),K('ENV AMT',()=>sy.env,v=>sy.env=v,0,8000,hz),K('GLIDE',()=>sy.glide,v=>sy.glide=v,0,.3,sec)];}
     case 'env':if(d){const e=()=>L().env;return [K('ATTACK',()=>e().a,v=>e().a=v,0,1,v=>Math.round(v*100)+'ms'),K('DECAY',()=>e().d,v=>e().d=v,.02,1,v=>v>=.995?'NATURAL':pct(v)),
-        K('PITCH',()=>e().p,v=>e().p=v,-12,12,v=>(v>0?'+':'')+v+'st',{step:1}),K('TONE',()=>e().t,v=>e().t=v,0,1,v=>v>=.99?'OPEN':hz(150*2**(v*7)))]}
+        K('PITCH',()=>e().p,v=>e().p=v,-12,12,v=>(v>0?'+':'')+v+'st',{step:1}),K('TONE',()=>e().t,v=>e().t=v,0,1,v=>v>=.99?'OFF':hz(50*2**(v*7.644)))]}
       {const e=S.bass.env;return [K('ATTACK',()=>e.a,v=>e.a=v,.001,2,sec,{log:1}),K('DECAY',()=>e.d,v=>e.d=v,.01,3,sec,{log:1}),K('SUSTAIN',()=>e.s,v=>e.s=v,0,1),K('RELEASE',()=>e.r,v=>e.r=v,.005,3,sec,{log:1})]}
     case 'lfo':{const l=()=>trk().lfo,dests=d?['CUTOFF','VOLUME','PAN']:['CUTOFF','PITCH','VOLUME','PAN'];
       return [K('RATE',()=>l().rate,v=>l().rate=v,.05,20,v=>v.toFixed(2)+'Hz',{log:1}),K('DEPTH',()=>l().depth,v=>l().depth=v,0,1),
@@ -1417,7 +1421,7 @@ function knobsFor(){const d=E.track==='drums';
       K('CLOCK OUT',()=>CFG.clock?1:0,v=>{CFG.clock=!!v;saveCfg()},0,1,v=>v?'ON':'OFF',{list:1}),null];
     default:return [null,null,null,null];
   }}
-const compLane=()=>E.track==='drums'&&E.compT>=0;
+const compLane=()=>E.track==='drums'&&E.compT>=0&&LANE_COMP(E.compT);
 const compObj=()=>compLane()?S.drums.lanes[E.compT].comp:trk().comp;
 const compNode=()=>compLane()?A.lanes[E.compT].comp:(E.track==='drums'?A.drums:A.bass).comp;
 function hz(v){return v>=1000?(v/1000).toFixed(v>=10000?0:1)+'k':Math.round(v)+'Hz'}
@@ -1473,7 +1477,7 @@ function headHTML(){const cur=P.uiRunning?LONG[P.uiSlot]:'STOPPED';
   ${P.muteD?'<span>D MUTE</span>':''}${P.muteB?'<span>B MUTE</span>':''}<span class="pg">${PAGES.find(p=>p[0]===E.page)[1]}</span></div>`}
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const HINTS={pads:'Tap a pad. Intros/fills play for 1 bar, variations switch at the bar, outros end the song. Scene switches at the bar.',
-  seq:'Click = add/select hit (click again = delete) · knobs/arrows edit the selected hit: move ◀▶ ▲▼, length ◀ ▶ · velocity: drag the VEL lane, scroll on a hit, or +/− · Esc = deselect · Shift = accent · Alt/⌥ = FX throw (cycles R/D/C/X) · ALGORITHM pot walks lanes 1-16 → BASS',
+  seq:'Click = add/select hit (click again = delete) · knobs/arrows edit the selected hit: move ◀▶ ▲▼, length ◀ ▶ · velocity: drag the VEL lane, scroll on a hit, or +/− · Esc = deselect · Shift = accent · Alt/⌥ = FX throw (cycles R/D/C/X) · ALGORITHM pot walks lanes 1–8 → BASS',
   seqb:'Click = add/select note (again = delete) · knobs/arrows edit it: move ◀▶, pitch ▲▼, length ◀ ▶ · velocity: VEL lane / scroll / +/− · Shift = accent · Alt/⌥ = slide · Esc = deselect',
   sound:'PRESET pot = drum kit / bass preset. Click a sound to assign it to the selected lane.',
   env:'Drums: each lane (hit) has its own envelope. Bass: amp ADSR.',lfo:'LFO per track, knobs 1-4.',osc:'OSC: editor for the selected bass engine (Moog / Acid / FM / guitar) — tabs pick the knob page. Filter & glide are on the SOUND page.',
@@ -1551,13 +1555,13 @@ function pageHTML(){const d=E.track==='drums';
     const onb=(cc,id)=>`<button class="chip ${cc.on?'on':''}" data-compon="${id}" title="Compressor on/off">${cc.on?'ON':'OFF'}</button>`;
     const strip=(id,label,cc)=>`<div style="display:flex;gap:2px;align-items:center;${E.compT===id?'outline:1px solid var(--lcdInk);border-radius:4px':''}">
       <button class="chip ${cc.on?'has':''}" data-compt="${id}" style="border-right:0">${label}</button>${onb(cc,id)}</div>`;
-    const chips=d?`<div class="patsel">${strip(-1,'DRUM BUS',S.drums.comp)}<span class="sep"></span>${S.drums.lanes.map((Ln,i)=>strip(i,(i+1)+' '+k.sounds[Math.min(Ln.snd,k.sounds.length-1)][0],Ln.comp)).join('')}</div>`:'';
+    const chips=d?`<div class="patsel">${strip(-1,'DRUM BUS',S.drums.comp)}<span class="sep"></span>${S.drums.lanes.map((Ln,i)=>LANE_COMP(i)?strip(i,(i+1)+' '+k.sounds[Math.min(Ln.snd,k.sounds.length-1)][0],Ln.comp):'').join('')}</div>`:'';
     const ttl=!d?'BASS TRACK COMPRESSOR':E.compT<0?'DRUM BUS COMPRESSOR (whole kit)':`LANE ${E.compT+1} · ${k.sounds[Math.min(S.drums.lanes[E.compT].snd,k.sounds.length-1)][0]} COMPRESSOR`;
     return chips+`<div class="row"><span class="title" style="margin:0">${ttl}</span>${onb(c,d?E.compT:'b')}<span style="color:var(--lcdMid)">${c.on?'':'— bypassed, settings kept'}</span></div>
     <div class="kv" style="${c.on?'':'opacity:.45'}"><div><small>THRESH</small>${c.th.toFixed(0)} dB</div><div><small>RATIO</small>${c.ra.toFixed(1)}:1</div><div><small>ATTACK</small>${(c.at*1000).toFixed(1)} ms</div><div><small>RELEASE</small>${sec(c.re)}</div></div>
     <div class="title" style="margin-top:14px">GAIN REDUCTION</div><div class="gr"><i id="grbar"></i></div><div class="title" id="grtxt">0.0 dB</div>`}
   case 'fx':return `<div class="fxcards">${S.fx.map((f,i)=>`<div class="fxcard ${E.fxSlot===i?'sel':''} ${f.on?'':'off'}" data-fxslot="${i}"><h4>${i+1} · ${FXN[i]} <button class="chip ${f.on?'on':''}" data-fxon="${i}">${f.on?'ON':'OFF'}</button></h4>
-    <div style="color:var(--yel)">${f.pn?esc(f.pn)+(f.mod?' *':''):'CUSTOM'}</div><small>${fxDesc(i)}</small><div class="title">DRUM LANE SENDS</div>${S.drums.lanes.map((Ln,l)=>`<div style="display:flex;gap:4px;align-items:center;font-size:10px"><span style="width:14px">${l+1}</span><span style="flex:1;height:5px;background:var(--lcdDim)"><i style="display:block;height:100%;width:${Ln.send[i]*100}%;background:var(--lcdInk)"></i></span></div>`).join('')}
+    <div style="color:var(--yel)">${f.pn?esc(f.pn)+(f.mod?' *':''):'CUSTOM'}</div><small>${fxDesc(i)}</small>${i===2?'<div class="title">DRUMS: NO CHORUS (BASS ONLY)</div>':'<div class="title">DRUM LANE SENDS</div>'+S.drums.lanes.map((Ln,l)=>`<div style="display:flex;gap:4px;align-items:center;font-size:10px"><span style="width:14px">${l+1}</span><span style="flex:1;height:5px;background:var(--lcdDim)"><i style="display:block;height:100%;width:${LANE_NOSEND(i,l)?0:Ln.send[i]*100}%;background:var(--lcdInk)"></i></span></div>`).join('')}
     <div class="title">BASS SEND ${pct(S.bass.send[i])}</div></div>`).join('')}</div>
     <div class="title" style="margin-top:10px">PRESETS · SLOT ${E.fxSlot+1} ${FXN[E.fxSlot]} <span style="color:var(--lcdMid)">(click, or turn the PRESET pot · * = edited)</span></div>
     <div class="slist">${FX_PRESETS[E.fxSlot].map((p,j)=>`<button class="snd ${S.fx[E.fxSlot].pn===p.n?'on':''}" data-fxp="${j}">${p.n}</button>`).join('')}</div>`;
@@ -1574,7 +1578,7 @@ function midiHTML(){let ins='',outs='';if(M.acc){for(const i of M.acc.inputs.val
   <div class="title">MIDI LEARN</div><div class="row"><button class="chip ${E.learnArm?'on':''}" data-act="learn">${E.learnArm?'LEARNING…':'LEARN'}</button><button class="chip" data-act="unlearn">CLEAR</button></div><small>${learned}</small>
   <div class="title">CHANNELS</div><small>Drums CH ${CFG.dch} · Bass CH ${CFG.bch} · Clock out ${CFG.clock?'ON':'OFF'}</small></div>
   <div class="box"><div class="title">PATTERN TRANSFER (SysEx)</div>
-  <div class="row"><button class="chip" data-act="sxslot">SEND SC${E.scene+1} ${LONG[E.slot]}</button><button class="chip" data-act="sxscene">SEND SCENE ${E.scene+1}</button><button class="chip" data-act="sxkit">SEND KIT SAMPLES: ${gkxKitPair().map(k=>k.name).join(' + ')}</button><button class="chip" data-act="kb" title="build a kit of your own sounds for the FM-1's SD card">KIT BUILDER…</button><button class="chip" data-act="sxkit2" title="the second kit sent with this one (firmware with 16 lanes holds 2 kits)">2ND KIT</button>
+  <div class="row"><button class="chip" data-act="sxslot">SEND SC${E.scene+1} ${LONG[E.slot]}</button><button class="chip" data-act="sxscene">SEND SCENE ${E.scene+1}</button><button class="chip" data-act="sxkit">SEND KIT SAMPLES: ${gkxKitPair().map(k=>k.name).join(' + ')}</button><button class="chip" data-act="kb" title="build a kit of your own sounds for the FM-1's SD card">KIT BUILDER…</button>
     <button class="chip ${CFG.rx?'on':''}" data-act="sxrx">RECEIVE ${CFG.rx?'ON':'OFF'}</button></div>
   <small>Sends to the MIDI OUTPUT above${BLE.ch?' and BLE-MIDI':''} as SysEx (F0 7D 44 41 …, see SYSEX.md). SysEx access: ${M.sx?'granted':'asked on first send'}. RECEIVE stores patterns sent by another Groove Keystone / FM-1 and answers with an ACK.
   Note: the stock FM-1 firmware ignores these messages. Flash the Groove Keystone firmware (firmware folder) to use them; it plays 1/16, 1/16T and 1/8T natively at 1–4 bars, and its SEQ page can also mix straight and triplet notes in one pattern.</small></div>
@@ -1585,9 +1589,9 @@ function midiHTML(){let ins='',outs='';if(M.acc){for(const i of M.acc.inputs.val
 /* ---- famous grooves, added once to the sequence library ----
    Drum parts follow the well-known beats. Bass parts are ORIGINAL lines written in each song's style
    (famous basslines are copyrighted melodies, so they are not transcribed).
-   Drum chars: x hit · X accent · g ghost (soft) — lanes: kick snare chh ohh clap ltom htom crash (9-16 as LANE_ROLES).
+   Drum chars: x hit · X accent · g ghost (soft) — lanes in the old order: kick snare chh ohh clap ltom htom crash (stdRows: the standard kit's; a clap joins the snare).
    Bass tokens: note+octave, ^ accent, ~ slide, . rest. */
-function grv(name,res,bars,rows,bass){const n=bars*SPB[res],m={x:1,X:3,g:1|(40<<12)};
+function grv(name,res,bars,rows,bass){rows=stdRows(rows);const n=bars*SPB[res],m={x:1,X:3,g:1|(40<<12)};
   const drums=Array.from({length:LANES},(_,i)=>[...(rows[i]||'').padEnd(n,'.').slice(0,n)].map(c=>m[c]||0));
   const t=(bass||'').trim().split(/\s+/),bs=Array.from({length:n},(_,i)=>{const mm=(t[i]||'.').match(/^([A-G]#?)(-?\d)([\^~]*)$/);
     return mm?{n:NOTE.indexOf(mm[1])+(+mm[2]+1)*12,a:mm[3].includes('^')?1:0,s:mm[3].includes('~')?1:0}:null});
@@ -1691,7 +1695,7 @@ const GM_FAM=['Piano','Chromatic Perc','Organ','Guitar','Bass','Strings','Ensemb
   GM_BASS=['Acoustic Bass','Finger Bass','Pick Bass','Fretless Bass','Slap Bass 1','Slap Bass 2','Synth Bass 1','Synth Bass 2'];
 const gmName=p=>p>=32&&p<40?GM_BASS[p-32]:GM_FAM[p>>3]||'';
 const list0Same=names=>{const v=Object.values(names).filter(Boolean);return v.length>1&&v.every(x=>x===v[0])};
-const GM_LANE={36:0,38:1,42:2,46:3,39:4,41:5,43:5,48:6,50:6,49:7,52:7,55:7,57:7,35:8,40:9,37:10,44:11,45:12,47:12,51:13,53:13,59:13,54:14,69:14,70:14,56:15};
+const GM_LANE={35:0,36:0,37:1,38:1,39:1,40:1,42:2,44:2,46:3,41:4,43:4,45:4,47:5,48:5,50:5,49:6,52:6,55:6,57:6,51:7,53:7,59:7};   // (as the firmware's map_lane)
 function midiPick(mf){const nd=mf.parts.filter(x=>x.ch!==9),dr=mf.parts.filter(x=>x.ch===9).sort((a,b)=>b.notes.length-a.notes.length);
   const named=nd.find(x=>x.prog>=32&&x.prog<40)||nd.find(x=>/bass/i.test(x.name)),low=[...nd].sort((a,b)=>a.avg-b.avg)[0];return {bass:(named||low||{}).key||'',drums:(dr[0]||{}).key||''}}
 async function midiChoose(){const i=document.createElement('input');i.type='file';i.accept='.mid,.midi,audio/midi,audio/x-midi';
@@ -1912,7 +1916,6 @@ function doAct(a){const p=curPat();
   case 'sxscene':sxSendSlots(E.scene,SLOTS.slice());break;
   case 'sxkit':gkSendKitSamples();break;
   case 'kb':kbOpen();break;
-  case 'sxkit2':{const ks=sampledKits(),[a,b]=gkxKitPair(),o=ks.filter(k=>k!==a),i=o.indexOf(b);CFG.kit2=o[(i+1)%o.length].id;saveCfg();render();break}
   case 'gkslist':gksList().then(ok=>ok&&msg('FM-1 song slots refreshed'));break;
   case 'gkssend':gksSend(GKS.sel);break;
   case 'gksget':gksGet(GKS.sel);break;
@@ -1938,13 +1941,13 @@ function doAct(a){const p=curPat();
   case 'import':{const i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=async()=>{try{const s=JSON.parse(await i.files[0].text());if(!s.scenes||!s.drums)throw 0;S=migrate(s);stopPlay();changed();msg('Imported '+s.name)}catch(x){msg('Not a Drums Assistant song file')}};i.click();break}
   }}
 function doSave(kind){const lb=lib();
-  if(kind==='seqs')lb.seqs.push({name:$('#nmSeq').value||'SEQ',data:clone(curPat())});
-  if(kind==='scenes'){const n=$('#nmScene').value||'SCENE';S.scenes[E.scene].name=n;lb.scenes.push({name:n,data:clone(S.scenes[E.scene])})}
+  if(kind==='seqs')lb.seqs.push({name:$('#nmSeq').value||'SEQ',std:1,data:clone(curPat())});
+  if(kind==='scenes'){const n=$('#nmScene').value||'SCENE';S.scenes[E.scene].name=n;lb.scenes.push({name:n,std:1,data:clone(S.scenes[E.scene])})}
   if(kind==='songs'){const n=$('#nmSong').value||'SONG';S.name=n;const ix=lb.songs.findIndex(s=>s.name===n),it={name:n,data:clone(S)};if(ix>=0)lb.songs[ix]=it;else lb.songs.push(it)}
   store.set('da.lib',lb);dirty();msg('Saved '+kind.slice(0,-1).replace('seq','sequence'));render()}
 function doLoad(kind,i){const it=lib()[kind][+i];if(!it)return;
-  if(kind==='seqs')S.scenes[E.scene].patterns[E.slot]=fitPat(clone(it.data));   // (one saved with 8 lanes gets 16)
-  if(kind==='scenes'){S.scenes[E.scene]=clone(it.data);Object.values(S.scenes[E.scene].patterns).forEach(fitPat)}
+  if(kind==='seqs')S.scenes[E.scene].patterns[E.slot]=fitPat(it.std?clone(it.data):patFromOld(clone(it.data),OLD_MAP));   // (saved before the standard kit: by role)
+  if(kind==='scenes'){const sc=clone(it.data);if(!it.std&&!sc.std)Object.values(sc.patterns).forEach(p=>patFromOld(p,OLD_MAP));sc.std=1;S.scenes[E.scene]=sc;Object.values(sc.patterns).forEach(fitPat)}
   if(kind==='songs'){S=migrate(clone(it.data));stopPlay()}
   if(kind==='moog'){loadMoogUser(+i);return}
   msg('Loaded '+it.name);changed()}

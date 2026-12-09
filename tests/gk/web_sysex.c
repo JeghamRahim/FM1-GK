@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 /* Groove Keystone host test (tests/gk/run.sh): gk.c included whole, so its static functions are reachable.
  * The firmware receiving what the GK web app sends (web_sysex.h, made by web.mjs from groove-keystone.html):
- * the 16-lane settings in 0E parts, the 8-lane settings (older app: 0B), a pattern with hits on lanes 9-16. */
+ * the settings (the standard kit's 8 lanes, one 0B) and a pattern. */
 #include GKC
 #include <stdio.h>
 #include <math.h>
@@ -35,43 +35,30 @@ static unsigned differ(const int32_t *want, unsigned n, unsigned lanes, const in
     }
     return bad;
 }
-static int32_t new16[GK_FIELDS_MAX], new8[GK_FIELDS_MAX];
+static int32_t new8[GK_FIELDS_MAX];
 static int32_t keep[GK_FIELDS_MAX];
 int main(void)
 {
     int fails = 0;
     gk_init();
-    stage_current_lanes(1, GK_LANES); memcpy(new16, staged, sizeof new16);       /* (a new song's: the dropped values stay these) */
-    stage_current_lanes(1, GK_LANES_OLD); memcpy(new8, staged, sizeof new8);
-    T(web_fields(GK_LANES) == N16 && web_fields(GK_LANES_OLD) == N8);
-    /* 16 lanes in parts: one ACK, after the last */
-    unsigned parts = sizeof m16_n / sizeof m16_n[0];
-    last_ack = 255;
-    for (unsigned i = 0; i < parts; ++i) { feed(m16[i], m16_n[i]); if (i + 1 < parts) T(last_ack == 255); }
-    T(last_ack == 0);
-    T(differ(v16, N16, GK_LANES, new16) == 0);
-    for (unsigned l = 8; l < 16; ++l) {
-        const struct gke_lane *L = &snd.lane[l];
-        T(L->snd == (unsigned)lanes9[l - 8][0]);
-        T(L->level - lanes9[l - 8][1] < 0.001f && lanes9[l - 8][1] - L->level < 0.001f);
-        T(L->pan - lanes9[l - 8][2] < 0.001f && lanes9[l - 8][2] - L->pan < 0.001f);
-    }
-    /* parts out of order: refused (status 2), nothing changed */
-    memcpy(keep, staged, sizeof keep);
-    last_ack = 255; feed(m16[0], m16_n[0]); feed(m16[2], m16_n[2]); T(last_ack == 2);
-    T(differ(keep, N16, GK_LANES, keep) == 0);
-    /* a part with a bad checksum: dropped, and the rest no longer completes */
-    { static uint8_t m[1100]; memcpy(m, m16[1], m16_n[1]); m[m16_n[1] - 2] ^= 1;
-      last_ack = 255; feed(m16[0], m16_n[0]); feed(m, m16_n[1]); for (unsigned i = 2; i < parts; ++i) feed(m16[i], m16_n[i]);
-      T(last_ack == 2 || last_ack == 255); T(differ(keep, N16, GK_LANES, keep) == 0); }
-    /* the app sending 8 lanes: lanes 1-8 as sent, 9-16 as a new song's */
+    stage_current_lanes(1, GK_LANES); memcpy(new8, staged, sizeof new8);         /* (a new song's: the dropped values stay these) */
+    T(web_fields(GK_LANES) == N8);
+    /* the settings: one 0B */
     last_ack = 255; feed(m8[0], m8_n[0]); T(last_ack == 0);
-    T(differ(v8, N8, GK_LANES_OLD, new8) == 0);
-    { static struct gke_sound d; d = snd; for (unsigned l = GK_LANES_OLD; l < GK_LANES; ++l) gke_lane_defaults(&d, l);
-      T(!memcmp(&d.lane[GK_LANES_OLD], &snd.lane[GK_LANES_OLD], sizeof d.lane[0] * (GK_LANES - GK_LANES_OLD))); }
-    /* asked for (0C 16): 16 lanes back */
-    stage_current_lanes(1, GK_LANES); T(staged_count == N16);
-    /* a pattern with hits on lanes 1, 9, 14 and 16 */
+    T(differ(v8, N8, GK_LANES, new8) == 0);
+    for (unsigned l = 4; l < GK_LANES; ++l) {
+        const struct gke_lane *L = &snd.lane[l];
+        T(L->snd == (unsigned)lanes5[l - 4][0]);
+        T(L->level - lanes5[l - 4][1] < 0.001f && lanes5[l - 4][1] - L->level < 0.001f);
+        T(L->pan - lanes5[l - 4][2] < 0.001f && lanes5[l - 4][2] - L->pan < 0.001f);
+    }
+    /* a bad checksum: dropped, nothing changed */
+    memcpy(keep, staged, sizeof keep);
+    { static uint8_t m[1100]; memcpy(m, m8[0], m8_n[0]); m[m8_n[0] - 2] ^= 1;
+      last_ack = 255; feed(m, m8_n[0]); T(last_ack != 0); T(differ(keep, N8, GK_LANES, keep) == 0); }
+    /* asked for (0C): 8 lanes back */
+    stage_current_lanes(1, GK_LANES); T(staged_count == N8);
+    /* a pattern with hits on lanes 1, 5, 7 and 8 */
     last_ack = 255;
     for (unsigned i = 0; i < sizeof pm_n / sizeof pm_n[0]; ++i) feed(pm[i], pm_n[i]);
     T(last_ack == 0);
@@ -82,6 +69,6 @@ int main(void)
     }
     unsigned cells = 0; for (unsigned c = 0; c < GK_STEPS; ++c) cells += __builtin_popcount(p->drum[c]);
     T(cells == sizeof hits / sizeof hits[0]);
-    printf(fails ? "web SysEx: %d FAILED\n" : "web SysEx: %u parts, %u values, pattern on lanes 9-16: ok\n", fails ? fails : (int)parts, N16);
+    printf(fails ? "web SysEx: %d FAILED\n" : "web SysEx: %u values, pattern on lanes 1-8: ok\n", fails ? fails : (int)N8);
     return fails != 0;
 }

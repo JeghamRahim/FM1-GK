@@ -79,8 +79,8 @@ static void path(char *p, unsigned kits, const char *file)
     strcat(p, file);
     strcat(p, ext[kits]);
 }
-/* A song image's magic: "GKS2" .. "GKS5" (gk.c). */
-static unsigned song_magic(uint32_t m) { return m == 0x32534b47U || m == 0x33534b47U || m == 0x34534b47U || m == 0x35534b47U; }
+/* A song image's magic: "GKS2" .. "GKS6" (gk.c). */
+static unsigned song_magic(uint32_t m) { return m == 0x32534b47U || m == 0x33534b47U || m == 0x34534b47U || m == 0x35534b47U || m == 0x36534b47U; }
 /* GK/DRUMS, GK/BASS or GK/SONGS: each file with its header's magic and a name, in name order. */
 static void scan(unsigned kits)
 {
@@ -110,7 +110,7 @@ static void scan(unsigned kits)
             f_close(f);
         }
         uint32_t magic = h[0] | h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24;
-        if (!ok || (kits == 2 ? !song_magic(magic) : kits == GK_CARD_SEQS ? magic != GK_SEQ_MAGIC && magic != GK_SEQ_MAGIC2 : preset ? magic != (kits == GK_CARD_PRESETS ? GK_PRESET_BASS : GK_PRESET_KIT)
+        if (!ok || (kits == 2 ? !song_magic(magic) : kits == GK_CARD_SEQS ? magic != GK_SEQ_MAGIC && magic != GK_SEQ_MAGIC2 && magic != GK_SEQ_MAGIC3 : preset ? magic != (kits == GK_CARD_PRESETS ? GK_PRESET_BASS : GK_PRESET_KIT)
                                                             : magic != (kits ? 0x53314d46U : BSMP_MAGIC)) || (kits == 1 && memcmp(n, "GKK1", 4)))
             continue;
         const uint8_t *nm = kits == 1 ? n + 4 : preset ? n + 4 : n;

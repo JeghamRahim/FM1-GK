@@ -30,6 +30,8 @@ static uint32_t prof_last;   /* the previous block's time (FM-1: audio timer tic
 static uint32_t prof_cur[GKE_PROF_N], prof_worst[GKE_PROF_N], prof_worst_total, prof_voices;
 static volatile uint8_t prof_clear;
 volatile uint8_t gke_debug_bypass;
+static volatile int16_t bass_scope[GKE_SCOPE_N];   /* the bass after its strip, at 44.1 kHz / 8 (gke_bass_scope) */
+static volatile unsigned bass_scope_pos;
 
 #define FS 44100.0f
 #define AC FM1_AUDIO_CODE
@@ -242,6 +244,19 @@ void gke_bass_load(struct gke_sound *s, unsigned preset)
     s->benv = gke_bass_presets[preset].env;
     s->mfa = 0.004f; s->mfs = 0; s->mkb = 0;   /* the Model D's filter contour and keyboard: as the presets were made */
 }
+unsigned gke_lane_comp(unsigned l) { return l < 2; }
+unsigned gke_lane_reverb(unsigned l) { return l < 2 || l == 4 || l == 5; }
+/* Before the standard kit: an old lane's new lane by its sound's role in the old kit (its web number: 8 the 808, 9 the
+ * 909, the others sampled, 16 sounds each), -1 for a sound the kit lost (dropped). */
+int gke_old_lane(unsigned wire, unsigned snd)
+{
+    static const uint8_t r808[16] = {0, 2, 9, 10, 11, 4, 5, 6, 8, 12, 15, 14, 16, 7, 13, 3};
+    static const uint8_t r909[16] = {0, 2, 9, 10, 11, 4, 5, 6, 8, 12, 13, 7, 14, 15, 16, 3};
+    /* kick kick2 snare snare2 rim clap chh phh ohh ltom mtom htom crash ride shaker cowbell clave */
+    static const int8_t lane_of[17] = {0, -1, 1, -1, -1, -1, 2, -1, 3, 4, -1, 5, 6, 7, -1, -1, -1};
+    if (snd >= 16) return -1;
+    return lane_of[wire == 8 ? r808[snd] : wire == 9 ? r909[snd] : snd];
+}
 /* setKit: each lane keeps its role (findRole, ROLE_FALLBACK). */
 static unsigned find_role(const struct gke_kit *k, unsigned role)
 {
@@ -282,18 +297,20 @@ void gke_reverb_character(struct gke_fx *f)
     unsigned i = f->ir < 4 ? f->ir : 0;
     f->mod = mod[i]; f->diff = diff[i]; f->bass = bass[i];
 }
-/* A lane as a new song has it, with its kit's sound. Lanes 9-16: second kick and snare, stick, pedal hat, mid tom,
- * ride, shaker, cowbell (as the kit has them). */
+/* A lane as a new song has it, with its kit's sound. The standard layout: kick, snare, closed and open hat, floor and
+ * high tom, crash, ride. Only the kick and snare have a compressor, only they and the toms a reverb send
+ * (gke_lane_comp, gke_lane_reverb). */
 void gke_lane_defaults(struct gke_sound *s, unsigned l)
 {
-    static const float pans[GK_LANES] = {0, 0, 0.2f, 0.2f, 0, -0.25f, 0.25f, -0.15f, 0, 0.05f, -0.1f, 0.2f, 0, 0.3f, -0.3f, 0.15f};
+    static const float pans[GK_LANES] = {0, 0, 0.2f, 0.2f, -0.25f, 0.25f, -0.15f, 0.3f};
     if (l >= GK_LANES) return;
     struct gke_lane *L = &s->lane[l];
     memset(L, 0, sizeof *L);
     L->level = 0.85f; L->pan = pans[l];
-    L->send[0] = l == 1 || l == 4 || l == 9 ? 0.18f : 0;
-    L->a = 0; L->d = 1; L->p = 0; L->t = 1;
+    L->send[0] = l == 1 ? 0.18f : l == 4 || l == 5 ? 0.12f : 0;
+    L->a = 0; L->d = 1; L->p = 0; L->t = 1; L->s = 0; L->r = 1; L->lo = 0; L->hi = 1;
     lane_comp(&L->comp);
+    if (!gke_lane_comp(l)) L->comp.on = 0;
     L->snd = gke_kits[s->kit < GKE_KITS ? s->kit : 0].lane[l];
 }
 /* defaultSong() */
@@ -328,12 +345,15 @@ void gke_defaults(struct gke_sound *s)
 /* The settings as saved, sent and edited: gke_fields. GK has no delay now, so its settings are left out
  * (fx[GKE_FX_DELAY], the sends to it); gke_fields_v3 is the older list with them (GKS2/GKS3 song images, GKUP
  * user kits, the web app's full settings). */
+/* An old sender's lanes past the standard kit's 8 (16 before it): enumerated here, then converted (gk.c). */
+static struct gke_lane lanes_spare[GK_LANES_16 - GK_LANES];
 int gke_field_is_dropped(const struct gke_sound *s, const void *p)
 {
     const uint8_t *a = p;
     if (a >= (const uint8_t *)&s->fx[GKE_FX_DELAY] && a < (const uint8_t *)(&s->fx[GKE_FX_DELAY] + 1)) return 1;
     if (p == &s->bsend[GKE_FX_DELAY]) return 1;
     for (unsigned l = 0; l < GK_LANES; ++l) if (p == &s->lane[l].send[GKE_FX_DELAY]) return 1;
+    for (unsigned l = GK_LANES; l < GK_LANES_16; ++l) if (p == &lanes_spare[l - GK_LANES].send[GKE_FX_DELAY]) return 1;
     return 0;
 }
 struct fields_skip { struct gke_sound *s; gke_field_fn fn; void *ctx; unsigned n; };
@@ -350,7 +370,7 @@ unsigned gke_fields(struct gke_sound *s, gke_field_fn fn, void *ctx)
     return k.n;
 }
 static unsigned field_lanes = GK_LANES;
-unsigned gke_fields_lanes(unsigned n) { unsigned o = field_lanes; field_lanes = n && n <= GK_LANES ? n : GK_LANES; return o; }
+unsigned gke_fields_lanes(unsigned n) { unsigned o = field_lanes; field_lanes = n && n <= GK_LANES_16 ? n : GK_LANES; return o; }
 unsigned gke_fields_v3(struct gke_sound *s, gke_field_fn fn, void *ctx)
 {
     unsigned n = 0;
@@ -371,7 +391,7 @@ unsigned gke_fields_v3(struct gke_sound *s, gke_field_fn fn, void *ctx)
     }
     for (unsigned i = 0; i < 4; ++i) FV(s->bsend[i], 10000, 0, 1);
     for (unsigned l = 0; l < field_lanes; ++l) {
-        struct gke_lane *L = &s->lane[l];
+        struct gke_lane *L = l < GK_LANES ? &s->lane[l] : &lanes_spare[l - GK_LANES];
         FB(L->snd, 15); FV(L->level, 10000, 0, 1); FV(L->pan, 10000, -1, 1);
         for (unsigned i = 0; i < 4; ++i) FV(L->send[i], 10000, 0, 1);
         FV(L->a, 10000, 0, 1); FV(L->d, 10000, 0.02f, 1); FV(L->p, 1000, -12, 12); FV(L->t, 10000, 0, 1);
@@ -606,6 +626,7 @@ static struct gke_transport tp;            /* audio owns; control edits under LO
 static float next_in;                      /* samples to the next step */
 static uint8_t bass_slide, bass_tail;
 static volatile uint32_t hit_mask;         /* auditions from the control task */
+static volatile uint32_t rel_mask;         /* and their keys let go */
 static uint8_t hit_vel[GK_LANES];
 static volatile uint16_t note_req;         /* 0x8000: synthOff pending (stop) */
 enum { KQ = 32 };
@@ -621,8 +642,7 @@ GI unsigned arp_active(void) { return glob.arp_on && arp_n; }
 void groove_midi_gk(unsigned lane, unsigned status, unsigned a, unsigned b);
 void groove_midi_clock(unsigned owner, unsigned tempo);
 void groove_midi_transport(unsigned owner, uint8_t status);
-static const uint8_t gm_note[GK_LANES] = {36, 38, 42, 46, 39, 41, 48, 49,   /* lane -> GM drum note */
-                                          35, 40, 37, 44, 45, 51, 54, 56};
+static const uint8_t gm_note[GK_LANES] = {36, 38, 42, 46, 43, 50, 49, 51};   /* lane -> GM drum note (the standard layout) */
 GI unsigned lane_note(unsigned l) { return glob.map ? 36U + l : gm_note[l]; }
 static float dout_left[GK_LANES];          /* samples until a sent drum note's Note Off */
 static uint8_t sent_lane_note[GK_LANES], sent_drum_ch;   /* what that Note On was sent as */
@@ -692,11 +712,14 @@ GI void ramp_to(struct ramp *r, float tgt, float tc) { r->n = 0; r->tgt = tgt; r
  * sampled kits decay (d < 0.995), tone lowpass (t < 0.99), pan, sends. */
 enum { DVOICES = 16 };
 struct dvoice {
-    uint8_t active, lane, role, sampled, tone_on;
-    float lvl, pl, pr, send[4];
+    uint8_t active, lane, role, sampled, tone_on, lo_on, hi_on;
+    float lvl, pl, pr, send[4];   /* send: an FX throw's extra (1 less the lane's send), as the lane's are taken per lane */
     uint32_t n, att_n, dec_at, end_n;
     float env, env_mul, fade, fade_mul;
-    struct bq tone;
+    float sus, rel_mul;          /* the lane's SUSTAIN level, the fade its RELEASE sets (1: none) */
+    uint32_t gate_n;             /* the release starts at this sample (GATE_HELD: when the key is let go) */
+    uint8_t released;
+    struct bq tone, lo, hi;   /* the TONE's bell, low and high shelf */
     /* The sample: decoded a group (20 frames) at a time, as floats; fa is group grp, fb the next. The
      * playhead is fa[ip] + frac (stepped per output frame: no division per sample). */
     float frac, step; int32_t grp; uint32_t ip; float fa[FM1_SEA_GROUP], fb[FM1_SEA_GROUP];
@@ -707,7 +730,9 @@ struct dvoice {
 };
 static struct dvoice dv[DVOICES];
 static uint32_t dv_age;
-static float lane_buf[GK_LANES][2][FM1_BLOCK_FRAMES];
+/* The drum voices play mono into their lane; each lane is panned, compressed (kick, snare) and sent once per block
+ * (the lane's pan from its last hit). */
+static float lane_buf[GK_LANES][FM1_BLOCK_FRAMES], lane_pl[GK_LANES], lane_pr[GK_LANES];
 static float send_buf[GKE_FX][2][FM1_BLOCK_FRAMES];
 static float drum_buf[2][FM1_BLOCK_FRAMES], bass_buf[FM1_BLOCK_FRAMES];
 static float dfx = 1;                      /* drum sends, off while the drums are muted */
@@ -728,7 +753,10 @@ static AC int sea_group_f(struct dvoice *v, int32_t g, float *out)
 }
 static uint32_t hit_bits;   /* lanes (bits 0-15) and bass (bit 16) played; gke_hits_take clears */
 static uint32_t lane_used;  /* lanes written this block (lane_buf), and the last */
-static AC void drum_trigger(unsigned l, float vel, int throw_fx)
+enum { GATE_HELD = 0xffffffffU };
+/* RELEASE 0-1 -> the fade per sample: 5 ms to 2.5 s to -60 dB; 1 = none (the sound plays on). */
+GI float rel_mul_of(float r) { return r >= 0.995f ? 1.0f : decay_mul(0.005f * exp2f_(r * 9.0f) / 6.9f); }
+static AC void drum_trigger(unsigned l, float vel, int throw_fx, uint32_t gate)
 {
     hit_bits |= 1UL << l;
     const struct gke_kit *kit = &gke_kits[live.kit < GKE_KITS ? live.kit : 0];
@@ -752,11 +780,17 @@ static AC void drum_trigger(unsigned l, float vel, int throw_fx)
     v->active = 1; v->lane = (uint8_t)l; v->role = (uint8_t)role; v->sampled = (uint8_t)sampled; v->age = ++dv_age;
     v->lvl = L->level * vel * kit->out;
     pan_mono(L->pan, &v->pl, &v->pr);
-    for (unsigned i = 0; i < 4; ++i) v->send[i] = throw_fx == (int)i ? 1.0f : L->send[i];
+    lane_pl[l] = v->pl; lane_pr[l] = v->pr;
+    for (unsigned i = 0; i < 4; ++i) v->send[i] = i != GKE_FX_CHORUS && throw_fx == (int)i ? maxf(0.0f, 1.0f - L->send[i]) : 0.0f;   /* (the chorus: the bass's only) */
     v->n = 0; v->att_n = (uint32_t)(maxf(0.0005f, L->a * 0.1f) * FS);
     v->fade = 1; v->fade_mul = 1; v->env = 1; v->env_mul = 1; v->dec_at = 0xffffffffU;
+    v->sus = L->s < 0 ? 0.0f : L->s > 1 ? 1.0f : L->s; v->rel_mul = rel_mul_of(L->r); v->gate_n = gate; v->released = 0;
     v->tone_on = L->t < 0.99f;
-    if (v->tone_on) { bq_set(&v->tone, BQ_LP, 150.0f * exp2f_(L->t * 7.0f), 1, 0, FS); bq_clear(&v->tone); }
+    if (v->tone_on) { bq_set(&v->tone, BQ_PEAK, 50.0f * exp2f_(L->t * 7.644f), 1.414f, 4.0f, FS);   /* TONE: a +4 dB bell, 1 octave wide, 50 Hz .. 10 kHz */ bq_clear(&v->tone); }
+    v->lo_on = L->lo > 0.01f;
+    if (v->lo_on) { bq_set(&v->lo, BQ_LSHELF, 30.0f * exp2f_(L->lo * 5.06f), 0, -4.0f, FS); bq_clear(&v->lo); }   /* -4 dB, 30 Hz .. 1 kHz */
+    v->hi_on = L->hi < 0.99f;
+    if (v->hi_on) { bq_set(&v->hi, BQ_HSHELF, 1000.0f * exp2f_(L->hi * 4.0f), 0, -4.0f, FS); bq_clear(&v->hi); }   /* -4 dB, 1 .. 16 kHz */
     if (sampled) {
         float rate = exp2f_(L->p / 12.0f);
         v->data = kit_data[l]; v->frames = kit_frames[l];
@@ -770,7 +804,7 @@ static AC void drum_trigger(unsigned l, float vel, int throw_fx)
             float tc = maxf(0.003f, L->d * L->d * dur * 0.3f);
             v->dec_at = v->att_n; v->env_mul = decay_mul(tc);
             uint32_t e = v->att_n + (uint32_t)(tc * 8 * FS);
-            if (e < v->end_n) v->end_n = e;
+            if (v->sus <= 0.0001f && e < v->end_n) v->end_n = e;   /* (decayed to nothing: done) */
         }
     } else {
         unsigned engine = kit->engine ? kit->engine : 2U;
@@ -783,6 +817,12 @@ static AC void drum_trigger(unsigned l, float vel, int throw_fx)
         }
     }
 }
+/* A held hit let go: its lane's voices still held start their RELEASE (at their next block). */
+static AC void drum_release(unsigned l)
+{
+    for (unsigned i = 0; i < DVOICES; ++i)
+        if (dv[i].active && dv[i].lane == l && dv[i].gate_n == GATE_HELD) dv[i].gate_n = dv[i].n;
+}
 /* The voices' state is read into locals once per call and written back at the end: on the FM-1 each
  * access to RAM costs about 10 cycles, and with the voice in RAM (and L, R and the sends possibly
  * aliasing it) the loop read and wrote some 20 of its fields per sample (9 % of the audio time a voice). */
@@ -794,11 +834,24 @@ static AC void drums_render(unsigned at, unsigned n)
         struct dvoice *v = &dv[i];
         if (!v->active) continue;
         if (v->sampled && !samples_ready) { v->active = 0; continue; }
-        float *L = lane_buf[v->lane][0] + at, *R = lane_buf[v->lane][1] + at;
+        float *M = lane_buf[v->lane] + at;
         lane_used |= 1UL << v->lane;
         const unsigned sampled = v->sampled, fetch = !(bp & GKE_BYPASS_FETCH);
         const unsigned tone = v->tone_on && !(bp & GKE_BYPASS_TONE);
+        /* The TONE's shelves in locals, their fields read one by one (volatile: no paired loads, which crash on the 4-byte
+         * aligned ones) and the state written back after the block. */
+        const unsigned slo = v->lo_on && !(bp & GKE_BYPASS_TONE), shi = v->hi_on && !(bp & GKE_BYPASS_TONE);
+        volatile struct bq *const vlo = &v->lo, *const vhi = &v->hi;
+        const float lb0 = vlo->b0, lb1 = vlo->b1, lb2 = vlo->b2, la1 = vlo->a1, la2 = vlo->a2;
+        const float hb0 = vhi->b0, hb1 = vhi->b1, hb2 = vhi->b2, ha1 = vhi->a1, ha2 = vhi->a2;
+        float lz1 = vlo->z1, lz2 = vlo->z2, hz1 = vhi->z1, hz2 = vhi->z2;
+        if (!v->released && v->n >= v->gate_n) {   /* the gate ended: the RELEASE fade (unless a faster one runs) */
+            v->released = 1;
+            float rm = v->rel_mul, fm = v->fade_mul;
+            if (rm < fm) v->fade_mul = rm;
+        }
         const float lvl = v->lvl, pl = v->pl, pr = v->pr, env_mul = v->env_mul, fade_mul = v->fade_mul, step = v->step;
+        const float sus = v->sus, dec = 1.0f - sus;
         const float rg = v->rg, kk = v->k, inv = v->inv, kn = v->kn;
         const uint32_t att_n = v->att_n, dec_at = v->dec_at, end_n = v->end_n, frames = v->frames;
         const float att_inv = att_n ? 1.0f / (float)att_n : 0.0f;
@@ -832,16 +885,18 @@ static AC void drums_render(unsigned at, unsigned n)
             } else x = rg * tanhf_(kk * dsynth_tick(&v->s) * inv) * kn;
             float g = lvl;
             if (nn < att_n) g *= (float)nn * att_inv;
-            if (nn >= dec_at) { g *= env; env *= env_mul; }
+            if (nn >= dec_at) { g *= sus + dec * env; env *= env_mul; }   /* DECAY down to the SUSTAIN level */
             g *= fade; fade *= fade_mul;
             ++nn;
             if (tone) x = bq_run(&tb, x);
+            if (slo) { float y = lb0 * x + lz1; lz1 = lb1 * x - la1 * y + lz2; lz2 = lb2 * x - la2 * y; x = y; }
+            if (shi) { float y = hb0 * x + hz1; hz1 = hb1 * x - ha1 * y + hz2; hz2 = hb2 * x - ha2 * y; x = y; }
             x *= g;
-            float l = x * pl, r = x * pr;
-            L[k] += l; R[k] += r;
-            for (unsigned s = 0; s < ns; ++s) { sl[s][k] += l * sg[s]; sr[s][k] += r * sg[s]; }
+            M[k] += x;
+            for (unsigned s = 0; s < ns; ++s) { float y = x * sg[s]; sl[s][k] += y * pl; sr[s][k] += y * pr; }   /* (an FX throw only) */
         }
         v->n = nn; v->env = env; v->fade = fade; v->frac = frac; v->ip = ip; v->tone = tb;
+        vlo->z1 = lz1; vlo->z2 = lz2; vhi->z1 = hz1; vhi->z2 = hz2;
         if (!active) v->active = 0;
     }
 }
@@ -1233,9 +1288,26 @@ GI float lfo_wave(unsigned shape, float ph)
     }
 }
 /* Process one block in place. Mono (bass): R is NULL and the result is panned into out. */
+/* One EQ band over a block, in place. Its coefficients and state are read once into locals (through volatile, so
+ * they are read one word at a time: no paired loads on a struct only 4-byte aligned) and the state written back. */
+static float strip_wave[FM1_BLOCK_FRAMES];   /* the LFO wave of the strip being run */
+GI void eq_block(struct bq *f, float *x)
+{
+    volatile struct bq *v = f;
+    float b0 = v->b0, b1 = v->b1, b2 = v->b2, a1 = v->a1, a2 = v->a2, z1 = v->z1, z2 = v->z2;
+    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+        float in = x[k], y = b0 * in + z1;
+        z1 = b1 * in - a1 * y + z2;
+        z2 = b2 * in - a2 * y;
+        x[k] = y;
+    }
+    v->z1 = z1; v->z2 = z2;
+}
 static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, float *R, float *outL, float *outR,
                          unsigned muted, unsigned drums, float *lfo_out)
 {
+    /* Stage by stage over the block (each stage's state and coefficients stay in registers): the LFO, the bass's
+     * FILTER, each EQ band, the compressor, the cutoff LFO, then level and pan. The same sums per sample as one pass. */
     const struct gke_lfo *l = &t->lfo;
     float lvl_k = tc_coef(0.02f), mute_k = tc_coef(0.01f), mute_t = muted ? 0.0f : 1.0f;
     float dep = drums ? 0.0f : l->depth;   /* the LFO moves the bass only: the drums stay still */
@@ -1248,49 +1320,77 @@ static AC void strip_run(struct strip *s, const struct gke_track *t, float *L, f
      * always; the bass by default) the wave is needed for the first sample only (the bass's pitch and filter take
      * it from there), and a still pan's gains are the same each sample: worked out once (the same numbers). */
     unsigned wave_k = vol != 0 || pan_d != 0 || cut, pan_k = pan_d != 0;
-    float pl0 = 0, pr0 = 0;
-    if (!pan_k) {
-        if (R) { float pan = clampf(t->pan, -1, 1), x = (pan <= 0 ? pan + 1.0f : pan) * 1.57079633f; pl0 = cosf_(x); pr0 = sinf_(x); }
-        else pan_mono(t->pan, &pl0, &pr0);
+    float *wv = strip_wave;
+    {
+        float ph = s->lfo_ph, rate = l->rate / FS;
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+            ph += rate; if (ph >= 1) ph -= 1;
+            if (wave_k || k == 0) wv[k] = lfo_wave(l->shape, ph);
+        }
+        s->lfo_ph = ph;
+        *lfo_out = wv[0];
     }
-    for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
-        s->lfo_ph += l->rate / FS; if (s->lfo_ph >= 1) s->lfo_ph -= 1;
-        float w = 0;
-        if (wave_k || k == 0) w = lfo_wave(l->shape, s->lfo_ph);
-        if (k == 0) *lfo_out = w;
-        if (ftype) {   /* the bass's FILTER, before the track's EQ */
+    if (ftype) {   /* the bass's FILTER, before the track's EQ */
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
             if ((k & 15U) == 0) {
                 float fc = clampf(live.fcut * exp2f_(bass_cmod), 20.0f, FS * 0.42f);
                 s->lg = 1.0f - expf_(-6.2831853f * fc / FS);
             }
             L[k] = ladder(s, L[k], ftype, fk, fdrv, fout);
         }
-        float x = L[k], y = R ? R[k] : 0;
-        for (unsigned b = 0; b < 6; ++b)
-            if (s->on[b]) { x = bq_run(&s->eq[0][b], x); if (R) y = bq_run(&s->eq[1][b], y); }
-        if (s->c.on) {
-            float g = comp_gain(&s->c, maxf(absf(x), absf(y))), a = comp_fet_a(&s->c);
-            x = comp_fet(a, x * g); y = comp_fet(a, y * g);
+    }
+    for (unsigned b = 0; b < 6; ++b) {
+        if (!s->on[b]) continue;
+        eq_block(&s->eq[0][b], L);
+        if (R) eq_block(&s->eq[1][b], R);
+    }
+    if (s->c.on) {
+        struct comp *c = &s->c;
+        if (R) for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+            float g = comp_gain(c, maxf(absf(L[k]), absf(R[k]))), a = comp_fet_a(c);
+            L[k] = comp_fet(a, L[k] * g); R[k] = comp_fet(a, R[k] * g);
+        } else for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+            float g = comp_gain(c, absf(L[k])), a = comp_fet_a(c);
+            L[k] = comp_fet(a, L[k] * g);
         }
-        if (cut) {
+    }
+    if (cut) {
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
             if ((k & 15U) == 0) {
-                float fc = 20000.0f * exp2f_(l->depth * 4.0f * w);
+                float fc = 20000.0f * exp2f_(l->depth * 4.0f * wv[k]);
                 bq_set(&s->filt[0], BQ_LP, fc, 1, 0, FS); s->filt[1] = (struct bq){s->filt[0].b0, s->filt[0].b1, s->filt[0].b2, s->filt[0].a1, s->filt[0].a2, s->filt[1].z1, s->filt[1].z2};
             }
-            x = bq_run(&s->filt[0], x); if (R) y = bq_run(&s->filt[1], y);
+            L[k] = bq_run(&s->filt[0], L[k]); if (R) R[k] = bq_run(&s->filt[1], R[k]);
         }
-        float g = wave_k ? 1.0f - vol + w * vol : 1.0f;
-        s->lvl += (t->level - s->lvl) * lvl_k; s->mute += (mute_t - s->mute) * mute_k;
-        g *= s->lvl * s->mute;
-        if (pan_k) {
-            float pan = t->pan + w * pan_d;
-            if (R) { x *= g; y *= g; pan_stereo(pan, &x, &y); outL[k] += x; outR[k] += y; }
-            else { float pl, pr; pan_mono(pan, &pl, &pr); x *= g; outL[k] += x * pl; outR[k] += x * pr; }
-        } else if (R) {   /* pan_stereo with its gains (pl0 = cos, pr0 = sin) */
-            float l = x * g, r = y * g;
-            if (t->pan <= 0) { outL[k] += l + r * pl0; outR[k] += r * pr0; } else { outL[k] += l * pl0; outR[k] += r + l * pr0; }
-        } else { x *= g; outL[k] += x * pl0; outR[k] += x * pr0; }
     }
+    /* level and pan */
+    float lv = s->lvl, mu = s->mute;
+    const float tl = t->level;
+    if (pan_k) {
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+            float w = wv[k], g = wave_k ? 1.0f - vol + w * vol : 1.0f;
+            lv += (tl - lv) * lvl_k; mu += (mute_t - mu) * mute_k;
+            g *= lv * mu;
+            float pan = t->pan + w * pan_d, x = L[k] * g;
+            if (R) { float y = R[k] * g; pan_stereo(pan, &x, &y); outL[k] += x; outR[k] += y; }
+            else { float pl, pr; pan_mono(pan, &pl, &pr); outL[k] += x * pl; outR[k] += x * pr; }
+        }
+    } else {
+        float pl0, pr0;
+        if (R) { float pan = clampf(t->pan, -1, 1), x = (pan <= 0 ? pan + 1.0f : pan) * 1.57079633f; pl0 = cosf_(x); pr0 = sinf_(x); }
+        else pan_mono(t->pan, &pl0, &pr0);
+        const unsigned left = t->pan <= 0;
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+            float g = wave_k ? 1.0f - vol + wv[k] * vol : 1.0f;
+            lv += (tl - lv) * lvl_k; mu += (mute_t - mu) * mute_k;
+            g *= lv * mu;
+            if (R) {   /* pan_stereo with its gains (pl0 = cos, pr0 = sin) */
+                float a = L[k] * g, b = R[k] * g;
+                if (left) { outL[k] += a + b * pl0; outR[k] += b * pr0; } else { outL[k] += a * pl0; outR[k] += b + a * pr0; }
+            } else { float x = L[k] * g; outL[k] += x * pl0; outR[k] += x * pr0; }
+        }
+    }
+    s->lvl = lv; s->mute = mu;
     s->gr = -s->c.g;
 }
 
@@ -1476,13 +1576,15 @@ static AC void fx_render(float *outL, float *outR)
                 if (++fx.rv_pos[i] >= rv_len[i]) fx.rv_pos[i] = 0;
                 base += rv_len[i];
             }
-            float wl = 0.5f * (o[0] + o[2]) * fx.wet + er * (1.0f / 8192.0f) * fx.er_amp, wr = 0.5f * (o[1] + o[3]) * fx.wet + er * (1.0f / 8192.0f) * fx.er_amp;
+            /* Mono return, the same on both sides: the 4 lines summed (x 1/(2 sqrt 2): each side as loud as the
+             * stereo return's was), one damping filter. */
+            float w = 0.35355339f * (o[0] + o[1] + o[2] + o[3]) * fx.wet + er * (1.0f / 8192.0f) * fx.er_amp;
             if (rv->ir == GKE_IR_GATE) {   /* flat burst, hard cut after 0.24 s */
                 if (absf(in) > 0.01f) fx.gate_t = 0.24f * FS;
                 if (fx.gate_t > 0) { fx.gate_t -= 1; fx.gate = 1; } else fx.gate *= 0.9985f;
-                wl *= fx.gate; wr *= fx.gate;
+                w *= fx.gate;
             }
-            l += bq_run(&fx.damp[0], wl) * fx.ret[0]; r += bq_run(&fx.damp[1], wr) * fx.ret[0];
+            w = bq_run(&fx.damp[0], w) * fx.ret[0]; l += w; r += w;
         }
         /* (no delay: GK dropped it; fx[GKE_FX_DELAY] and its sends stay in the sound, unused) */
         /* chorus: two taps around 18 ms, swept in opposite directions, panned hard */
@@ -1568,7 +1670,8 @@ static AC void schedule_step(unsigned sc, unsigned sl, unsigned t)
         if (c < 0 || !(p->drum[c] & ~skip)) continue;
         unsigned v = p->dvel[c] ? p->dvel[c] : 100U;
         float vel = vel_of(v);
-        for (unsigned l = 0; l < GK_LANES; ++l) if (((p->drum[c] & ~skip) >> l) & 1U) { drum_trigger(l, vel, -1); out_drum(l, v); }
+        const uint32_t gate = (uint32_t)(sd * (float)(GK_TICKS_BAR / 16));   /* a sequenced hit is held one step */
+        for (unsigned l = 0; l < GK_LANES; ++l) if (((p->drum[c] & ~skip) >> l) & 1U) { drum_trigger(l, vel, -1, gate); out_drum(l, v); }
     }
     unsigned synth = live.synth.type != GKE_GTR;
     if (tp.mute_b) { if (bass_slide && synth) bass_off(); bass_slide = 0; bass_tail = 0; return; }
@@ -1658,24 +1761,16 @@ static uint8_t bass_held[8], bass_nheld, bass_vel = 100;
 GI int map_lane(unsigned note)
 {
     if (glob.map) return note >= 36 && note < 36 + GK_LANES ? (int)note - 36 : -1;
-    switch (note) {
-    case 36: return 0;
-    case 38: return 1;
-    case 42: return 2;
-    case 46: return 3;
-    case 39: return 4;
-    case 41: case 43: return 5;
-    case 48: case 50: return 6;
-    case 49: case 52: case 55: case 57: return 7;
-    case 35: return 8;
-    case 40: return 9;
-    case 37: return 10;
-    case 44: return 11;
-    case 45: case 47: return 12;
-    case 51: case 53: case 59: return 13;
-    case 54: case 69: case 70: return 14;
-    case 56: return 15;
-    default: return -1;
+    switch (note) {   /* GM drum notes -> the standard kit (close sounds to the nearest lane) */
+    case 35: case 36: return 0;                        /* kick */
+    case 37: case 38: case 39: case 40: return 1;      /* snare (side stick, clap, electric snare) */
+    case 42: case 44: return 2;                        /* closed hat (pedal) */
+    case 46: return 3;                                 /* open hat */
+    case 41: case 43: case 45: return 4;               /* floor tom (low tom) */
+    case 47: case 48: case 50: return 5;               /* high tom (mid toms) */
+    case 49: case 52: case 55: case 57: return 6;      /* crash (china, splash, crash 2) */
+    case 51: case 53: case 59: return 7;               /* ride (bell, ride 2) */
+    default: return -1;                                /* (shaker, cowbell, the rest: no lane) */
     }
 }
 /* Transport (audio side; gke_start / gke_stop take the lock and do the same). */
@@ -1830,7 +1925,8 @@ static AC void midi_event(uint32_t e)
     if (type != 0x90 && type != 0x80) return;
     unsigned v = glob.fixed ? 100U : b;
     from_midi = 1;
-    if (ch == glob.in_drum && type == 0x90) { int l = map_lane(a); if (l >= 0) drum_trigger((unsigned)l, vel_of(v), -1); }
+    if (ch == glob.in_drum && type == 0x90) { int l = map_lane(a); if (l >= 0) drum_trigger((unsigned)l, vel_of(v), -1, GATE_HELD); }
+    if (ch == glob.in_drum && type == 0x80) { int l = map_lane(a); if (l >= 0) drum_release((unsigned)l); }
     if (ch == glob.in_bass) bass_input(a, v, type == 0x90);
     from_midi = 0;
 }
@@ -1900,13 +1996,17 @@ AC void gke_render(int32_t *out)
     }
     /* Only the lanes written last block hold samples: the others are zero already. */
     for (unsigned l = 0; l < GK_LANES; ++l)
-        if ((lane_used >> l) & 1U) for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) lane_buf[l][0][k] = lane_buf[l][1][k] = 0;
+        if ((lane_used >> l) & 1U) for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) lane_buf[l][k] = 0;
     lane_used = 0;
     midi_block();
     /* Auditions from the control task (and out as MIDI notes). */
     if (hit_mask) {
         unsigned m = hit_mask; hit_mask = 0;
-        for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) { drum_trigger(l, vel_of(hit_vel[l]), -1); out_drum(l, hit_vel[l]); }
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) { drum_trigger(l, vel_of(hit_vel[l]), -1, GATE_HELD); out_drum(l, hit_vel[l]); }
+    }
+    if (rel_mask) {   /* keys let go (after their hits above) */
+        unsigned m = rel_mask; rel_mask = 0;
+        for (unsigned l = 0; l < GK_LANES; ++l) if ((m >> l) & 1U) drum_release(l);
     }
     if (arp_reset) { arp_reset = 0; arp_stop(); bass_nheld = 0; }
     if (note_req & 0x8000U) { note_req = 0; if (!arp_active()) bass_off(); }
@@ -1956,15 +2056,28 @@ AC void gke_render(int32_t *out)
         pos += n;
     }
     prof_cur[GKE_PROF_SETUP] += PROF_SINCE(pt); pt = PROF_NOW();
-    /* Lane compressors into the drum track. */
+    /* The lanes into the drum track: each panned, through its compressor (kick, snare), and its sends (before the
+     * compressor, as the voices' were). */
     for (unsigned l = 0; l < GK_LANES; ++l) {
         struct comp *c = &lane_c[l];
-        float *L = lane_buf[l][0], *R = lane_buf[l][1];
-        if (!((lane_used >> l) & 1U) && !c->on) continue;   /* silent and nothing to release */
-        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
-            if (!c->on || (gke_debug_bypass & GKE_BYPASS_COMP)) { drum_buf[0][k] += L[k]; drum_buf[1][k] += R[k]; continue; }
-            float g = comp_gain(c, maxf(absf(L[k]), absf(R[k]))), a = comp_fet_a(c);
-            drum_buf[0][k] += comp_fet(a, L[k] * g); drum_buf[1][k] += comp_fet(a, R[k] * g);
+        const float *M = lane_buf[l];
+        const unsigned used = (lane_used >> l) & 1U;
+        if (!used && !c->on) continue;   /* silent and nothing to release */
+        const float pl = lane_pl[l], pr = lane_pr[l];
+        if (c->on && !(gke_debug_bypass & GKE_BYPASS_COMP)) {
+            const float pm = maxf(pl, pr);
+            for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
+                float x = M[k], g = comp_gain(c, absf(x) * pm), a = comp_fet_a(c);
+                drum_buf[0][k] += comp_fet(a, x * pl * g); drum_buf[1][k] += comp_fet(a, x * pr * g);
+            }
+        } else if (used) for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) { float x = M[k]; drum_buf[0][k] += x * pl; drum_buf[1][k] += x * pr; }
+        if (!used || (gke_debug_bypass & GKE_BYPASS_SENDS)) continue;
+        for (unsigned f = 0; f < GKE_FX; ++f) {
+            float sg = f == GKE_FX_CHORUS ? 0.0f : live.lane[l].send[f] * dfx;   /* (the chorus: the bass's only) */
+            if (!(sg > 0)) continue;
+            const float gl = pl * sg, gr = pr * sg;
+            float *SL = send_buf[f][0], *SR = send_buf[f][1];
+            for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) { float x = M[k]; SL[k] += x * gl; SR[k] += x * gr; }
         }
     }
     prof_cur[GKE_PROF_COMP] += PROF_SINCE(pt); pt = PROF_NOW();
@@ -1976,6 +2089,14 @@ AC void gke_render(int32_t *out)
     static float bL[FM1_BLOCK_FRAMES], bR[FM1_BLOCK_FRAMES];
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) bL[k] = bR[k] = 0;
     if (!(gke_debug_bypass & GKE_BYPASS_STRIPS)) strip_run(&st_bass, &live.bass, bass_buf, NULL, bL, bR, tp.mute_b, 0, &lfo_val[1]);
+    {   /* the bass keyboard page's scope: every 8th sample after the strip, one int16 store at a time */
+        unsigned p = bass_scope_pos;
+        for (unsigned k = 0; k < FM1_BLOCK_FRAMES; k += 8U) {
+            float v = clampf((bL[k] + bR[k]) * 16384.0f, -32767.0f, 32767.0f);
+            bass_scope[p & (GKE_SCOPE_N - 1U)] = (int16_t)v; ++p;
+        }
+        bass_scope_pos = p;
+    }
     meter_run(1, bL, bR, m);
     for (unsigned k = 0; k < FM1_BLOCK_FRAMES; ++k) {
         mixL[k] += bL[k]; mixR[k] += bR[k];
@@ -2046,7 +2167,12 @@ void gke_publish(const struct gke_sound *s)
 #endif
     LOCK();
     live = *s;
-    for (unsigned l = 0; l < GK_LANES; ++l) lane_peak[l] = peak[l];
+    for (unsigned l = 0; l < GK_LANES; ++l) {
+        lane_peak[l] = peak[l];
+        if (!gke_lane_comp(l)) live.lane[l].comp.on = 0;                 /* only the kick and snare have one */
+        if (!gke_lane_reverb(l)) live.lane[l].send[GKE_FX_REVERB] = 0;   /* the hats and cymbals stay dry */
+        live.lane[l].send[GKE_FX_CHORUS] = 0;                            /* only the bass has the chorus */
+    }
     live_dirty = 1;
     UNLOCK();
 }
@@ -2144,6 +2270,11 @@ void gke_drum_hit(unsigned lane, unsigned velocity)
     if (lane >= GK_LANES) return;
     LOCK(); hit_vel[lane] = (uint8_t)(velocity > 127 ? 127 : velocity); hit_mask |= 1UL << lane; UNLOCK();
 }
+void gke_drum_release(unsigned lane)
+{
+    if (lane >= GK_LANES) return;
+    LOCK(); rel_mask |= 1UL << lane; UNLOCK();
+}
 void gke_bass_note(unsigned note, unsigned velocity)
 {
     unsigned w = kq_w;
@@ -2154,6 +2285,11 @@ void gke_bass_note(unsigned note, unsigned velocity)
 }
 unsigned gke_arp_count(void) { return glob.arp_on ? arp_n : 0U; }
 unsigned gke_bass_now(void) { return bass_now; }
+void gke_bass_scope(int16_t *out)
+{
+    unsigned p = bass_scope_pos;
+    for (unsigned i = 0; i < GKE_SCOPE_N; ++i) out[i] = bass_scope[(p + i) & (GKE_SCOPE_N - 1U)];
+}
 unsigned gke_hits_take(void)
 {
     LOCK();

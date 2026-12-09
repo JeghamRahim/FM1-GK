@@ -18,7 +18,8 @@
 #include <stdint.h>
 
 enum {
-    GK_SCENES = 2, GK_SLOTS = 12, GK_LANES = 16, GK_LANES_OLD = 8 /* songs, presets and the web app before 16 lanes */,
+    GK_SCENES = 2, GK_SLOTS = 12, GK_LANES = 8 /* the standard kit: kick snare closed-hat open-hat floor-tom high-tom crash ride */,
+    GK_LANES_OLD = 8 /* songs, presets and the web app before 16 lanes (the old order: lane 5 a clap) */, GK_LANES_16 = 16 /* GKS5 songs, card presets */,
     GK_TICKS_BAR = 48, GK_CELLS_BAR = 32, GK_STEPS = 4 * GK_CELLS_BAR,  /* cells: every 1/16 and 1/16T position */
     GK_BASS_TRACK = 0, GK_DRUM_TRACK = 7,
     GK_NONE = 255
@@ -173,7 +174,7 @@ void gk_eq_bands(float f[5], float g[5]);
 void gk_fx_dials(unsigned fx, float pos[4]);   /* DELAY / CHORUS / DRIVE (and EQ) knobs 0..1, -1 unused */
 void gk_eq_dials(unsigned fx, float pos[4]);   /* EQ page knobs 0..1, -1 unused */
 /* ENV page (target 0-7 a drum lane, 8 the bass) and LFO page (0 drums, 1 bass). */
-enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2 };
+enum { GK_MOD_ENV = 1, GK_MOD_LFO = 2, GK_MOD_ENV2 = 3 /* a drum lane's second ENV page: PITCH, LOW, BELL, HIGH */ };
 unsigned gk_mod_targets(unsigned page);
 unsigned gk_bass_moog(void);   /* the bass is the MOOG engine (a Model D style voice) */
 const char *gk_mod_target_name(unsigned page, unsigned target);
@@ -243,6 +244,10 @@ struct gk_track_row { const char *name; int level, pan, send; unsigned sound_edi
 void gk_track_row(unsigned row, struct gk_track_row *r);
 void gk_track_edit(unsigned row, unsigned what, int delta);
 unsigned gk_hits_take(void);   /* bit 0 drums, bit 1 bass played since the last call */
+/* MIXER page (HOME 4th press): row 0-7 a drum lane. what: 0 level (0..100), 1 pan (-100..100),
+ * 2 reverb send (0..100; -1 a lane with no reverb send). */
+int gk_mix_value(unsigned row, unsigned what);
+void gk_mix_edit(unsigned row, unsigned what, int delta);
 /* Song slots: 8 whole songs (patterns, sounds, FX, master bus, name) in Flash.
  * The working song is saved on its own; these are copies, as in the web
  * app's song library. */

@@ -27,7 +27,7 @@ Multi-byte numbers are big-endian, 7 bits per byte (`hi<<7 | lo`).
 | slot | 0 INTRO 1 · 1 INTRO 2 · 2 VAR 1 · 3 VAR 2 · 4 VAR 3 · 5 VAR 4 · 6 FILL 1 · 7 FILL 2 · 8 FILL 3 · 9 FILL 4 · 10 OUTRO 1 · 11 OUTRO 2 |
 | grid | 0 = 1/16 (16 steps/bar) · 1 = 1/16T (24 steps/bar) · 2 = 1/8T (12 steps/bar) |
 | bars | 1–4 → pattern length = bars × steps/bar (max 96 steps) |
-| drum lane | 0 kick · 1 snare · 2 closed hat · 3 open hat · 4 clap · 5 low tom · 6 high tom · 7 crash · 8 kick 2 · 9 snare 2 · 10 rim · 11 pedal hat · 12 mid tom · 13 ride · 14 shaker · 15 cowbell (the kit's sound for that lane; 8–15 need GK firmware with 16 lanes) |
+| drum lane | the standard kit's 8 lanes: 0 kick (GM 36) · 1 snare (38) · 2 closed hat (42) · 3 open hat (46) · 4 floor tom (43) · 5 high tom (50) · 6 crash (49) · 7 ride (51). GK firmware from before the standard kit had 16 lanes (kick snare chh ohh clap ltom htom crash kick2 snare2 rim phh mtom ride shaker cowbell); its songs are converted by role, the other sounds dropped |
 
 ## cmd 0x01 — PATTERN DUMP (app → device, or device → app)
 
@@ -105,7 +105,7 @@ The GK firmware **always** answers a PATTERN REQUEST with PART messages (at most
 `05 bass kit [reverb delay drive] [drumRev drumDly bassRev bassDly] [chorus chorusMix]`
 
 - `bass`: index in the web app's BASS_PRESETS list (0–39), or 127 to keep the FM-1's sound (the app sends 127 for a user ★ bass).
-- `kit`: the kit's fixed number (`wire` in the web app's KITS list): 0 POP · 2 EDM · 5 FUNK · 6 LO-FI · 8 808 ENGINE · 9 909 ENGINE, or 127 to keep. Numbers 1 (ROCK), 3 (DISCO), 4 (TECHNO) and 7 (USER KIT) belong to removed kits; the GK firmware plays them as POP, FUNK, EDM and POP, and reports the kit it plays.
+- `kit`: the kit's fixed number (`wire` in the web app's KITS list): 0 STANDARD · 8 808 ENGINE · 9 909 ENGINE, or 127 to keep. The numbers of removed kits (1 ROCK, 2 EDM, 3 DISCO, 4 TECHNO, 5 FUNK, 6 LO-FI, 7 USER KIT) play as STANDARD; the firmware reports the kit it plays.
 - `reverb`, `delay`, `drive` (optional): indices in the web app's REVERB, DELAY and DIST preset lists, or 127 to keep (the app sends 127 for an FX that is off or was edited). The FM-1 has no chorus.
 - `drumRev drumDly bassRev bassDly` (optional): reverb and delay sends, 0–15. For the drums the app sends its loudest lane send.
 - `chorus` (optional): 0 = chorus off, 1… = the web app's CHORUS preset + 1, 127 = keep (edited chorus).
@@ -141,13 +141,13 @@ Every sound setting of the song, so the FM-1 sounds like the web app, not only l
 - The firmware applies the values, saves them with the song and answers `03 127 123 status` (0 set, 2 bad length or kit).
 - The app sends it right after cmd 05, before the patterns.
 
-## cmd 0x0E — FULL SETTINGS PART (app → GK firmware, 16 lanes)
+## cmd 0x0E — FULL SETTINGS PART (older app → GK firmware, 16 old lanes)
 
-`0E part total data…`: a cmd-0B body (without the command byte) cut in parts of at most 100 data bytes, `part` from 0. The firmware joins them and applies them as cmd 0B once part `total − 1` arrives; one ACK `03 127 123 status` at the end, status 2 if a part comes out of order. The app uses it when the 16-lane body (394 values, about 1190 bytes) is over the FM-1's 1024-byte SysEx limit. The value count says the lane count: 266 values = 8 lanes (lanes 9–16 reset to the kit's defaults), 394 = 16 lanes.
+`0E part total data…`: a cmd-0B body (without the command byte) cut in parts of at most 100 data bytes, `part` from 0. The firmware joins them and applies them as cmd 0B once part `total − 1` arrives; one ACK `03 127 123 status` at the end, status 2 if a part comes out of order. Apps from before the standard kit used it for 16 lanes (394 values); the firmware converts those by role. Today's settings (266 values, 8 lanes) fit one 0B message.
 
 ## cmd 0x0C / 0x0D — FULL SETTINGS REQUEST / PART
 
-`0C` asks the GK firmware for its settings (8 lanes); `0C 16` asks for all 16 lanes (older firmware answers with 8). It answers with parts `0D part total data…` (at most 100 data bytes each, `part` from 0). Joined in order, `data` is a cmd-0B body without the command byte. Older GK firmware does not answer.
+`0C` asks the GK firmware for its settings (the 8 lanes, 266 values; `0C 16` gets the same). It answers with parts `0D part total data…` (at most 100 data bytes each, `part` from 0). Joined in order, `data` is a cmd-0B body without the command byte. Older GK firmware does not answer.
 
 ## Song slots (GK firmware)
 
