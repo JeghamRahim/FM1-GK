@@ -1422,6 +1422,9 @@ function knobsFor(){const d=E.track==='drums';
       a.slice(0,3).forEach(k=>{const s0=k.set;k.set=v=>{s0(v);f.mod=1}});return a}
     case 'midi':return [K('DRUM CH',()=>CFG.dch,v=>{CFG.dch=v;saveCfg()},1,16,v=>'CH '+v,{step:1}),K('BASS CH',()=>CFG.bch,v=>{CFG.bch=v;saveCfg()},1,16,v=>'CH '+v,{step:1}),
       K('CLOCK OUT',()=>CFG.clock?1:0,v=>{CFG.clock=!!v;saveCfg()},0,1,v=>v?'ON':'OFF',{list:1}),null];
+    // SAVE: K1 the scene, K2 the sequence slot: where the SEQUENCE box saves / loads / sends and the MIDI import writes (one choice; changes no sound)
+    case 'save':return [K('SCENE',()=>E.scene,null,0,1,v=>'SCENE '+(v+1),{list:1,rel:n=>{E.scene=clamp(E.scene+n,0,1);if(E.midiOpt)E.midiOpt.scene=E.scene}}),
+      K('SLOT',()=>SLOTS.indexOf(E.slot),null,0,SLOTS.length-1,v=>LONG[SLOTS[v]],{list:1,rel:n=>{E.slot=SLOTS[clamp(SLOTS.indexOf(E.slot)+n,0,SLOTS.length-1)];if(E.midiOpt)E.midiOpt.slot=E.slot}}),null,null];
     default:return [null,null,null,null];
   }}
 const compLane=()=>E.track==='drums'&&E.compT>=0&&LANE_COMP(E.compT);
@@ -1652,7 +1655,7 @@ function moogSaveRow(id){const ml=moogLib();return `<div class="title" style="ma
   <div class="slist">${ml.map((m,j)=>`<button class="snd ${S.bass.uName===m.name?'on':''}" data-mload="${j}">★ ${esc(m.name)}</button>`).join('')||'<small>None yet. Shape a sound, name it, press SAVE SOUND.</small>'}</div>`}
 function saveHTML(){const lb=lib(),list=(arr,kind)=>arr.map((x,i)=>`<div><span>${esc(x.name)}</span><span><button class="chip" data-load="${kind},${i}">LOAD</button> <button class="chip" data-del="${kind},${i}">DEL</button></span></div>`).join('')||'<small>empty</small>';
   return `<div class="cols3">
-  <div class="box"><div class="title">SEQUENCE · SC${E.scene+1} ${LONG[E.slot]}</div><div class="row"><input type="text" id="nmSeq" value="${LONG[E.slot]} ${esc(S.name)}"><button class="chip" data-save="seqs">SAVE</button><button class="chip" data-act="sxslot">SEND TO FM-1</button></div><small>LOAD replaces the selected slot</small><div class="lib">${list(lb.seqs,'seqs')}</div></div>
+  <div class="box"><div class="title">SEQUENCE · SC${E.scene+1} ${LONG[E.slot]}</div><div class="row"><input type="text" id="nmSeq" value="${LONG[E.slot]} ${esc(S.name)}"><button class="chip" data-save="seqs">SAVE</button><button class="chip" data-act="sxslot">SEND TO FM-1</button></div><small>K1 SCENE · K2 SLOT choose where SAVE stores and LOAD writes</small><div class="lib">${list(lb.seqs,'seqs')}</div></div>
   <div class="box"><div class="title">SCENE · SCENE ${E.scene+1}</div><div class="row"><input type="text" id="nmScene" value="${esc(S.scenes[E.scene].name)}"><button class="chip" data-save="scenes">SAVE</button><button class="chip" data-act="sxscene">SEND SCENE TO FM-1</button></div><small>LOAD replaces scene ${E.scene+1}</small><div class="lib">${list(lb.scenes,'scenes')}</div></div>
   <div class="box"><div class="title">SONG</div><div class="row"><input type="text" id="nmSong" value="${esc(S.name)}"><button class="chip" data-save="songs">SAVE</button></div>
   <div class="row"><button class="chip" data-act="new">NEW SONG</button><button class="chip" data-act="demo">DEMO</button><button class="chip" data-act="export">EXPORT</button><button class="chip" data-act="import">IMPORT</button></div><div class="lib">${list(lb.songs,'songs')}</div></div>
@@ -1742,9 +1745,9 @@ function midiPreview(){if(!ctx||!E.midi)return;const o=E.midiOpt;if(!o.bass&&!o.
 function midiImport(){if(!E.midi)return;if(P.prev)stopPlay();const o=E.midiOpt;if(!o.bass&&!o.drums){msg('Pick a bass and/or drum part first');return}
   const nb=midiCount(o.bass),nd=midiCount(o.drums),pl=midiPlan();
   if(!nb&&!nd){msg('Nothing to import: bars '+pl.from+'–'+pl.to+' are empty for these parts — nothing was changed');render();return}
-  const keep={bass:o.bass,drums:o.drums};if(!nb)o.bass='';if(!nd)o.drums=''; // a part that is silent in the range keeps the slot's existing part
+  // a part you picked replaces the slot's part, empty if the file has no notes there; only a part left at none keeps the slot's own
   E.midiUndo={scene:o.scene,pats:Object.fromEntries(pl.slots.map(s=>[s,clone(S.scenes[o.scene].patterns[s])]))};
-  const out=midiBuild();o.bass=keep.bass;o.drums=keep.drums;out.forEach(({slot,p})=>S.scenes[o.scene].patterns[slot]=p);
+  const out=midiBuild();out.forEach(({slot,p})=>S.scenes[o.scene].patterns[slot]=p);
   if(o.tempo)S.bpm=clamp(Math.round(E.midi.bpm),40,240);E.scene=o.scene;E.slot=out[0].slot;
   E.midiLast={scene:o.scene,slots:out.map(x=>x.slot)};msg('Imported bars '+midiPlan().from+'–'+midiPlan().to+' → '+out.map(x=>LONG[x.slot]).join(', '));changed()}
 function midiBox(){const mf=E.midi;let h=`<div class="box"><div class="title">IMPORT MIDI FILE</div><div class="row"><button class="chip on" data-act="midi">CHOOSE .MID FILE…</button></div>`;
@@ -1760,10 +1763,10 @@ function midiBox(){const mf=E.midi;let h=`<div class="box"><div class="title">IM
   <div class="row"><small>GRID</small><select data-mopt="res">${RES.map(([v,l])=>opt('res',v,l)).join('')}</select><small>BARS/SLOT</small><select data-mopt="bps">${[1,2,4].map(v=>opt('bps',v,v)).join('')}</select>
     <small>SHIFT</small><select data-mopt="shift">${Array.from({length:25},(_,i)=>i-12).map(v=>opt('shift',v,(v>0?'+':'')+v+(v%4===0&&v?' ('+(v/4)+' beat'+(Math.abs(v)>4?'s':'')+')':''))).join('')}</select><small>16ths</small>
     <small>BASS OCT</small><select data-mopt="oct">${[-2,-1,0,1,2].map(v=>opt('oct',v,(v>0?'+':'')+v)).join('')}</select></div>
-  <div class="row"><small>INTO</small><select data-mopt="scene">${[0,1].map(v=>opt('scene',v,'SCENE '+(v+1))).join('')}</select><select data-mopt="slot">${SLOTS.map(v=>opt('slot',v,LONG[v])).join('')}</select>
+  <div class="row"><small>INTO (K1 / K2)</small><select data-mopt="scene">${[0,1].map(v=>opt('scene',v,'SCENE '+(v+1))).join('')}</select><select data-mopt="slot">${SLOTS.map(v=>opt('slot',v,LONG[v])).join('')}</select>
     <label><input type="checkbox" data-mopt="tempo" ${o.tempo?'checked':''}> <small>set tempo</small></label></div>
   <small>${pl.nb} bar${pl.nb>1?'s':''} → ${pl.slots.map(s=>LONG[s]).join(', ')}${pl.cut?' <span style="color:var(--yel)">(not enough slots — later bars are skipped)</span>':''} · bass notes ${inR(mf.parts.find(x=>x.key===o.bass))} · drum hits ${inR(mf.parts.find(x=>x.key===o.drums))}</small>
-  <div class="row"><button class="chip ${P.prev?'on':''}" data-act="midiprev">${P.prev?'■ STOP':'▶ PREVIEW'}</button><button class="chip on" data-act="midigo">IMPORT</button>${E.midiUndo?'<button class="chip" data-act="midiundo">UNDO IMPORT</button>':''}${E.midiLast?'<button class="chip" data-act="sximp">SEND IMPORTED TO FM-1</button>':''}<small>${P.prev?`previewing bars ${midiPlan().from}–${midiPlan().to}, looping`:"PREVIEW loops the bars · IMPORT replaces those slots' bass / drums"}</small></div></div>`}
+  <div class="row"><button class="chip ${P.prev?'on':''}" data-act="midiprev">${P.prev?'■ STOP':'▶ PREVIEW'}</button><button class="chip on" data-act="midigo">IMPORT</button>${E.midiUndo?'<button class="chip" data-act="midiundo">UNDO IMPORT</button>':''}${E.midiLast?'<button class="chip" data-act="sximp">SEND IMPORTED TO FM-1</button>':''}<small>${P.prev?`previewing bars ${midiPlan().from}–${midiPlan().to}, looping`:"PREVIEW loops the bars · IMPORT replaces those slots' bass / drums (a part at none keeps the slot's)"}</small></div></div>`}
 function padState(id){const c=[];
   if(id==='mb')return 'k-m'+(P.muteB?' mute':'');if(id==='md')return 'k-m'+(P.muteD?' mute':'');
   if(id[0]==='s'){const s=+id[1],cur=P.uiRunning?P.uiScene:P.scene;c.push('k-s');if(P.qScene===s)c.push('armed');if(cur===s)c.push('live');return c.join(' ')}
@@ -1987,7 +1990,8 @@ function dialMove(id,px){if(id[0]==='k'){knobDelta(+id[1],px);return}
 $('#fxBtn').onclick=()=>{if(E.page==='fx')E.fxSlot=(E.fxSlot+1)%4;else E.page='fx';render()};
 $('#playBtn').onclick=()=>{if(!ctx)return;if(P.running)stopPlay();else startPlay(P.activeVar)};
 document.addEventListener('change',e=>{const k=e.target.dataset&&e.target.dataset.mopt;if(!k||!E.midiOpt)return;const el=e.target;
-  E.midiOpt[k]=el.type==='checkbox'?el.checked:['from','to','bps','oct','scene','shift'].includes(k)?+el.value:el.value;if(k==='bass'||k==='drums')midiStartAtMusic();if(P.prev&&k!=='scene'&&k!=='slot')midiPreview();render()});   /* a running preview restarts with the change */
+  E.midiOpt[k]=el.type==='checkbox'?el.checked:['from','to','bps','oct','scene','shift'].includes(k)?+el.value:el.value;if(k==='scene')E.scene=E.midiOpt.scene;if(k==='slot')E.slot=E.midiOpt.slot;   /* INTO = K1 SCENE / K2 SLOT */
+  if(k==='bass'||k==='drums')midiStartAtMusic();if(P.prev&&k!=='scene'&&k!=='slot')midiPreview();render()});   /* a running preview restarts with the change */
 document.addEventListener('keydown',e=>{if(KB.open){if(e.key==='Escape')kbClose();return}if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
   if(e.code==='Space'){e.preventDefault();$('#playBtn').click();return}
   if(E.page==='seq'&&selValid()){const K2={ArrowLeft:['x',-1],ArrowRight:['x',1],ArrowUp:['y',1],ArrowDown:['y',-1]}[e.key];
