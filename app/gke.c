@@ -242,7 +242,21 @@ void gke_bass_load(struct gke_sound *s, unsigned preset)
     s->bass_preset = (uint8_t)preset;
     s->synth = gke_bass_presets[preset].p;
     s->benv = gke_bass_presets[preset].env;
-    s->mfa = 0.004f; s->mfs = 0; s->mkb = 0;   /* the Model D's filter contour and keyboard: as the presets were made */
+}
+/* Before DISCO the list had 21 MODEL D presets (0-7 and 16-28); the 8 disco ones took 0-7, ACID and FM moved down 13.
+ * A song, a USER sound or a card preset from then: its MODEL D bass becomes the disco preset nearest it. */
+static const uint8_t old_moog_disco[29] = {0, 7, 3, 6, 0, 7, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+                                           3, 0, 5, 5, 5, 3, 5, 3, 4, 2, 4, 5, 7};
+/* Then ACID and FM went too (16-20 and 21-26 after DISCO came, 29-39 before): theirs become the nearest disco preset. */
+static const uint8_t old_acidfm_disco[11] = {5, 5, 3, 3, 7, 6, 1, 0, 4, 7, 4};
+void gke_bass_upgrade(struct gke_sound *s)
+{
+    unsigned p = s->bass_preset;
+    if (s->synth.type == GKE_MOOG) gke_bass_load(s, p < 29 ? old_moog_disco[p] : 0);
+    else if (s->synth.type == GKE_ACID || s->synth.type == GKE_FM) {
+        if (p >= 29 && p < 40) p -= 13U;
+        gke_bass_load(s, p >= 16 && p < 27 ? old_acidfm_disco[p - 16U] : s->synth.type == GKE_ACID ? 5U : 1U);
+    }
 }
 unsigned gke_lane_comp(unsigned l) { return l < 2; }
 unsigned gke_lane_reverb(unsigned l) { return l < 2 || l == 4 || l == 5; }
@@ -398,7 +412,7 @@ unsigned gke_fields_v3(struct gke_sound *s, gke_field_fn fn, void *ctx)
         COMP(L->comp);
     }
     struct gke_synth *y = &s->synth;
-    FB(y->type, GKE_GTR); FB(y->w1, GKE_WAVE_NOISE); FB(y->w2, GKE_WAVE_NOISE); FB(y->subw, GKE_WAVE_NOISE); FB(y->wave, GKE_WAVE_NOISE);
+    FB(y->type, GKE_DISCO); FB(y->w1, GKE_WAVE_NOISE); FB(y->w2, GKE_WAVE_NOISE); FB(y->subw, GKE_WAVE_NOISE); FB(y->wave, GKE_WAVE_NOISE);
     FI(y->o1oct, -2, 2); FI(y->o2oct, -2, 2); FI(y->o2semi, -12, 12); FI(y->suboct, -2, 1);   /* (suboct: the MOOG's osc 3 range) */
     FV(y->l1, 10000, 0, 1); FV(y->l2, 10000, 0, 1); FV(y->det, 1000, -50, 50); FV(y->sub, 10000, 0, 1); FV(y->noise, 10000, 0, 1);
     FV(y->cut, 10, 20, 20000); FV(y->res, 10000, 0, 1); FV(y->env, 10, 0, 10000); FV(y->fdec, 10000, 0.005f, 5);
@@ -1036,60 +1050,52 @@ static __attribute__((noinline)) void smp_render(float *out, unsigned n)
     }
 }
 #endif
-/* Minimoog Model D style mono voice (the MOOG engine, its presets and controls as before):
- *   3 VCOs: osc 1, osc 2 (semis, detune), osc 3 on the sub's controls (wave, octave, level), each with a slow
- *   drift of about 3 cents; the mixer driven into the filter (DRIVE: the Model D's mixer overload);
- *   a 4-pole Moog-style ladder: the input and the resonance feedback saturate (tanh), the four poles are linear,
- *   at the sample rate (GK's light version: the Huovilainen ladder it replaced, 2x oversampled with a tanh in every
- *   stage, cost the FM-1 about 23% of its time for one note; this costs a third of that), resonance to self-oscillation,
- *   a third of the keyboard tracking the cutoff; the filter contour (attack, decay to the cutoff) and the loudness
- *   contour (A D S R) as the old engine had them.
+/* DISCO: the bass voice of fm1_disco_bass.c, mono (80s/90s disco, funk and house basses):
+ *   a PolyBLEP saw and pulse, a sub one octave down (a square flipped every cycle), a 2-operator FM voice (its
+ *   modulation decays: the attack's snap), a 2-pole zero-delay state variable lowpass with its envelope, a pitch
+ *   punch on every note, glide, and a cubic soft clip after the loudness envelope (DRIVE x1..3).
+ * On gke_synth: l1 saw, l2 pulse, pw1 its width, sub; msus the FM level, ratio, index, mdec (the FM's decay); cut,
+ * res, env (the filter envelope, Hz), fdec; envmod the punch (semitones), decay its time; glide; drive. Times are 3
+ * time constants, as the other engines'. The pitch, the filter and the FM depth move every 16 samples.
  * Runs from Flash, not RAM (gke_render never reaches it while Flash is written). */
-static struct { float y[4], g, k, drift[3], dv[3]; uint32_t dn; } md;
-enum { MD_K_TENTHS = 56 };   /* the feedback at full resonance x 10 */
-static __attribute__((noinline)) float md_tanh(float x) { return tanhf_(x); }   /* (one copy: Flash is short) */
-static __attribute__((noinline)) void md_render(float *out, unsigned n, float pm, float cmod)
+enum { DZ_TICK = 16 };
+#define DZ_OUT 0.9f
+static struct { float pit, ic1, ic2, sub, cph, a1, a2, a3, dt; uint8_t gate; } dz = {.sub = 1};
+static __attribute__((noinline)) void dz_render(float *out, unsigned n, float pm, float cmod)
 {
     const struct gke_synth *sy = &live.synth;
-    float pre = 1.6f + sy->drive * 6.0f, post = 1.0f / (0.55f + sy->drive * 0.9f);
-    float r[3] = {exp2f_((float)sy->o1oct), exp2f_((float)sy->o2oct + (float)sy->o2semi / 12.0f + sy->det / 1200.0f), exp2f_((float)sy->suboct)};
-    float g[3] = {sy->l1, sy->l2, sy->sub * 0.6f}, gn = sy->noise * 0.35f;
-    const uint8_t w[3] = {sy->w1, sy->w2, sy->subw};
-    float res = clampf(sy->res, 0, 1), kt = exp2f_((bv.ftgt > 1 ? log2_(bv.ftgt / 65.4f) : 0) * live.mkb);
-    float comp = 1.0f + res * 0.6f;
-    unsigned pwm_on = sy->pwmdepth > 0;
+    float l1 = sy->l1, l2 = sy->l2, ls = sy->sub, lf = sy->msus, pw = clampf(sy->pw1, 0.05f, 0.95f), ratio = sy->ratio;
+    float drv = (1.0f + 2.0f * clampf(sy->drive, 0, 1)) * (1.0f / 1.2f), kq = 2.0f - 2.0f * clampf(sy->res, 0, 0.96f);
+    float pk = decay_mul(maxf(sy->decay, 0.003f) * (1.0f / (3.0f * DZ_TICK))), cm = exp2f_(cmod);
+    float ph = bv.ph[0], mph = bv.mph, cph = dz.cph, sub = dz.sub, ic1 = dz.ic1, ic2 = dz.ic2;
+    float a1 = dz.a1, a2 = dz.a2, a3 = dz.a3, dt = dz.dt, pit = dz.pit, mg = bv.mg.v;
     for (unsigned k = 0; k < n; ++k) {
-        bv.f += (bv.ftgt - bv.f) * bv.fk;
-        unsigned walk = (md.dn++ & 255U) == 0;                /* the VCOs' drift, a slow random walk */
-        bv.pwm_ph += sy->pwmrate / FS; if (bv.pwm_ph >= 1) bv.pwm_ph -= 1;
-        float pwm = pwm_on ? sinf_(TAU * bv.pwm_ph) : 0.0f, x = gn > 0 ? rnd() * gn : 0.0f;
-        for (unsigned o = 0; o < 3; ++o) {
-            if (walk) md.dv[o] = rnd() * 0.0017f - md.drift[o] * 0.02f;
-            md.drift[o] += md.dv[o] * (1.0f / 256.0f);
-            float dt = bv.f * pm * r[o] * (1 + md.drift[o]) / FS, pw = 0.5f;
-            if (o < 2) {
-                pw = o ? sy->pw2 : sy->pw1;
-                float lg = 2.0f * minf(sy->pwmdepth, 0.48f - absf(pw - 0.5f));
-                pw = clampf(pw + 0.5f * lg * pwm, 0.02f, 0.98f);
-            }
-            x += osc(w[o], bv.ph[o], dt, pw) * g[o];
-            bv.ph[o] += dt; if (bv.ph[o] >= 1) bv.ph[o] -= 1;
+        if ((bv.coef_n++ & (DZ_TICK - 1U)) == 0) {             /* the control step */
+            bv.f += (bv.ftgt - bv.f) * bv.fk;
+            pit *= pk;
+            mg = ramp_tick(&bv.mg);
+            float fc = clampf(ramp_tick(&bv.cut) * cm, 25.0f, 0.42f * FS), w = PI * fc / FS, g = sinf_(w) / cosf_(w);
+            a1 = 1.0f / (1.0f + g * (g + kq)); a2 = g * a1; a3 = g * a2;
+            dt = minf(bv.f * pm * (1.0f + pit) / FS, 0.45f);
         }
-        float c = ramp_tick(&bv.cut);
-        if ((bv.coef_n++ & 15U) == 0 || md.g == 0) {          /* the ladder's tuning */
-            float fc = clampf(c * kt * exp2f_(cmod) / FS, 0.00005f, 0.4f);
-            md.g = 1.0f - expf_(-TAU * fc);
-            /* The feedback's one-sample delay makes the resonance stronger and lower as the cutoff rises. */
-            md.k = (float)MD_K_TENTHS * 0.1f * res * (1.0f - 0.5f * md.g);
+        float x = (2.0f * ph - 1.0f - blep(ph, dt)) * l1 + sub * ls;
+        if (l2 > 0) {
+            float q = ph - pw; if (q < 0) q += 1;
+            x += ((ph < pw ? 1.0f : -1.0f) + blep(ph, dt) - blep(q, dt)) * l2;
         }
-        x = md_tanh(x * pre) * comp;                          /* the mixer driven into the ladder */
-        float g = md.g, u = md_tanh(x - md.k * md.y[3]);
-        md.y[0] += g * (u - md.y[0]);
-        md.y[1] += g * (md.y[0] - md.y[1]);
-        md.y[2] += g * (md.y[1] - md.y[2]);
-        md.y[3] += g * (md.y[2] - md.y[3]);
-        out[k] += md.y[3] * post * ramp_tick(&bv.vca);
+        ph += dt; if (ph >= 1) { ph -= 1; sub = -sub; }
+        if (lf > 0) {                                           /* the FM voice: the modulator bends the carrier's phase */
+            x += sinf_(TAU * cph + sinf_(TAU * mph) * mg) * lf;
+            mph += dt * ratio; mph -= (float)(int)mph;
+            cph += dt; if (cph >= 1) cph -= 1;
+        }
+        float v3 = x - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;   /* the state variable lowpass */
+        ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
+        float y = clampf(v2 * ramp_tick(&bv.vca) * drv, -1.0f, 1.0f) * 1.2f;
+        out[k] += (y - 0.22f * y * y * y) * DZ_OUT;
     }
+    bv.ph[0] = ph; bv.mph = mph; dz.cph = cph; dz.sub = sub; dz.ic1 = ic1; dz.ic2 = ic2;
+    dz.a1 = a1; dz.a2 = a2; dz.a3 = a3; dz.dt = dt; dz.pit = pit;
 }
 static volatile uint8_t bass_now = 255;   /* the bass note sounding (255 none), for the screen's keyboard */
 static AC void bass_on(unsigned note, float vel, unsigned legato)
@@ -1110,14 +1116,18 @@ static AC void bass_on(unsigned note, float vel, unsigned legato)
         ks_start(&bmem.ks.v[bv.ks_cur], (float)note, vel);
         return;
     }
-    if (sy->type == GKE_MOOG) {
+    if (sy->type == GKE_DISCO || sy->type == GKE_MOOG) {
         float gl = legato ? maxf(sy->glide, 0.045f) : sy->glide;
         bv.ftgt = f;
-        if (gl > 0.003f) bv.fk = tc_coef(gl / 3.0f); else { bv.f = f; bv.fk = 1; }
+        if (gl > 0.003f && (dz.gate || legato)) bv.fk = tc_coef(gl / (3.0f * DZ_TICK)); else { bv.f = f; bv.fk = 1; }   /* glide from a held note */
+        dz.gate = 1;
         if (legato) return;
-        float pk = 0.3f + 0.65f * vel, top = minf(16000.0f, sy->cut + sy->env * (0.4f + 1.1f * vel));
-        ramp_lin(&bv.vca, pk, maxf(e->a, 0.001f), pk * e->s, maxf(e->d, 0.01f) / 3.0f);
-        bv.cut.v = sy->cut; ramp_lin(&bv.cut, top, maxf(live.mfa, 0.001f), sy->cut + (top - sy->cut) * live.mfs, maxf(sy->fdec, 0.01f) / 3.0f);   /* the filter contour */
+        float vs = 0.35f + 0.65f * vel;
+        ramp_lin(&bv.vca, vs, maxf(e->a, 0.001f), vs * e->s, maxf(e->d, 0.01f) / 3.0f);
+        bv.cut.n = 0; bv.cut.v = sy->cut + sy->env * vs; ramp_to(&bv.cut, sy->cut, maxf(sy->fdec, 0.003f) / (3.0f * DZ_TICK));
+        bv.mg.n = 0; bv.mg.v = sy->index * vs; ramp_to(&bv.mg, 0, maxf(sy->mdec, 0.003f) / (3.0f * DZ_TICK));
+        dz.pit = sy->envmod * 0.05946f;                        /* the punch: about a semitone each */
+        bv.coef_n = 0;                                          /* (the next sample tunes the voice) */
     } else if (sy->type == GKE_ACID) {
         bv.ftgt = f;
         if (legato) { bv.fk = tc_coef(0.02f); return; }    /* 303 slide, no retrigger */
@@ -1139,6 +1149,7 @@ static AC void bass_on(unsigned note, float vel, unsigned legato)
 static AC void bass_off(void)
 {
     bass_now = 255;
+    dz.gate = 0;
     out_bass_off();
     float rt = maxf(live.benv.r, 0.005f) / 3.0f;
 #if GK_BSMP
@@ -1170,8 +1181,8 @@ static AC void bass_render(unsigned at, unsigned n)
     }
     if (bv.vca.v < 0.00001f && bv.vca.tgt == 0 && !bv.vca.n) return;
     float pm = exp2f_(lpit * lfo_val[1]);
-    if (sy->type == GKE_MOOG) {
-        md_render(out, n, pm, lcut * lfo_val[1]);
+    if (sy->type == GKE_DISCO || sy->type == GKE_MOOG) {
+        dz_render(out, n, pm, lcut * lfo_val[1]);
     } else if (sy->type == GKE_ACID) {
         float a = 1.0f + sy->drive * 0.8f * 30.0f, an = 1.0f / tanhf_(a);
         for (unsigned k = 0; k < n; ++k) {

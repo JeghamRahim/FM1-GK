@@ -24,7 +24,7 @@
 #include "gk.h"
 
 enum { GKE_WAVE_SINE, GKE_WAVE_TRI, GKE_WAVE_SAW, GKE_WAVE_SQUARE, GKE_WAVE_PULSE, GKE_WAVE_NOISE };
-enum { GKE_MOOG, GKE_ACID, GKE_FM, GKE_GTR };
+enum { GKE_MOOG, GKE_ACID, GKE_FM, GKE_GTR, GKE_DISCO };   /* GKE_MOOG: the old Model D, now played as DISCO */
 enum { GKE_IR_HALL, GKE_IR_PLATE, GKE_IR_ROOM, GKE_IR_GATE };
 enum { GKE_LFO_CUTOFF, GKE_LFO_PITCH, GKE_LFO_VOLUME, GKE_LFO_PAN };
 enum { GKE_FX_REVERB, GKE_FX_DELAY, GKE_FX_CHORUS, GKE_FX_DIST, GKE_FX };
@@ -34,9 +34,11 @@ enum { GKE_EQ_BANDS = 5, GKE_HC = 4 };
 struct gke_synth {
     uint8_t type, w1, w2, subw, wave;
     int8_t o1oct, o2oct, o2semi, suboct;
-    float l1, l2, det, sub, noise, cut, res, env, fdec, glide, drive, pw1, pw2, pwmrate, pwmdepth; /* moog */
+    float l1, l2, det, sub, noise, cut, res, env, fdec, glide, drive, pw1, pw2, pwmrate, pwmdepth;
     float envmod, decay, accent;                                                               /* acid */
     float ratio, index, mdec, msus, tone;                                                      /* fm, gtr tone */
+    /* DISCO: l1 saw, l2 pulse, pw1 its width, sub; msus the FM level, ratio, index, mdec its decay; cut, res, env,
+     * fdec; envmod the pitch punch (semitones), decay its time; glide; drive. */
 };
 struct gke_benv { float a, d, s, r; };
 struct gke_eq { float f, g, q; uint8_t slope24; };
@@ -78,6 +80,9 @@ struct gke_kit {
     uint8_t role[16], lane[GK_LANES]; const char *sound[16];
 };
 unsigned gke_bass_presets_count(void);
+/* Settings from before DISCO: a MODEL D, ACID or FM bass becomes the nearest disco preset (only DISCO and GUITAR now); an ACID or FM
+ * preset's old number (29-39) its number now. */
+void gke_bass_upgrade(struct gke_sound *s);
 const struct gke_bass_preset *gke_bass_preset(unsigned i);
 unsigned gke_kits_count(void);
 unsigned gke_lane_comp(unsigned lane);     /* 1: the lane has a compressor (kick, snare) */

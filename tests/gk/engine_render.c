@@ -2,7 +2,7 @@
 /* Groove Keystone host test (tests/gk/run.sh): the audio engine (app/gke.c) rendering 24 s, for checking that a faster
  * engine sounds the same. The STANDARD kit with a made-up sample bank (8 s), the 808 kit (8 s), the 909 kit (8 s), all
  * 8 lanes playing with their own pans, kick/snare compressors on, reverb, delay and drive sends, the drum and bass
- * strips' EQ and compressors on, the bass playing a line (MOOG, then ACID). Writes the output (int32 stereo, as the FM-1
+ * strips' EQ and compressors on, the bass playing a line (DISCO, then P-FUNK RUBBER, then DISCO). Writes the output (int32 stereo, as the FM-1
  * gets it) to OUT and prints its RMS per 4 s; compare two engines' files with engine_diff.
  *   engine_render OUT.raw [BYPASS]   (BYPASS: GKE_BYPASS_* mask, a stage off to time the rest) */
 #include <stdio.h>
@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     const unsigned blocks = 24U * 44100U / FM1_BLOCK_FRAMES, part = blocks / 3U, step = 44100U / 8U / FM1_BLOCK_FRAMES;   /* 16ths at 120 BPM */
     double sum = 0, ns = 0; unsigned n = 0;
     for (unsigned b = 0; b < blocks; ++b) {
-        if (b % part == 0) setup(b / part, b / part == 1 ? 3U : 0U);
+        if (b % part == 0) setup(b / part, b / part == 1 ? 3U : 0U);   /* 3: P-FUNK RUBBER */
         if (b % step == 0) {
             unsigned s = b / step;
             if (s % 4 == 0) gke_drum_hit(0, 110);

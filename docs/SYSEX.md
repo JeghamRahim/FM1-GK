@@ -104,7 +104,7 @@ The GK firmware **always** answers a PATTERN REQUEST with PART messages (at most
 
 `05 bass kit [reverb delay drive] [drumRev drumDly bassRev bassDly] [chorus chorusMix]`
 
-- `bass`: index in the web app's BASS_PRESETS list (0–39), or 127 to keep the FM-1's sound (the app sends 127 for a user ★ bass).
+- `bass`: index in the web app's BASS_PRESETS list (0–29: 0–7 the disco file's, 8–15 the guitars, 16–23 GM, 24–29 plucked), or 127 to keep the FM-1's sound (the app sends 127 for a user ★ bass).
 - `kit`: the kit's fixed number (`wire` in the web app's KITS list): 0 STANDARD · 8 808 ENGINE · 9 909 ENGINE, or 127 to keep. The numbers of removed kits (1 ROCK, 2 EDM, 3 DISCO, 4 TECHNO, 5 FUNK, 6 LO-FI, 7 USER KIT) play as STANDARD; the firmware reports the kit it plays.
 - `reverb`, `delay`, `drive` (optional): indices in the web app's REVERB, DELAY and DIST preset lists, or 127 to keep (the app sends 127 for an FX that is off or was edited). The FM-1 has no chorus.
 - `drumRev drumDly bassRev bassDly` (optional): reverb and delay sends, 0–15. For the drums the app sends its loudest lane send.
@@ -133,7 +133,7 @@ Every sound setting of the song, so the FM-1 sounds like the web app, not only l
 | 2 × 31 | drum track, then bass track: level, pan (10⁴); 5 EQ bands (low shelf, 2 peaks, high shelf, high cut): freq (10), gain (1000), Q (1000), 24 dB slope (0/1, high cut only); compressor: on, threshold dB (1000), ratio (1000), attack s, release s (10⁵); LFO: shape (sine tri saw square), dest (CUTOFF PITCH VOLUME PAN), rate Hz, depth (10⁴) | |
 | 4 | bass sends: reverb, delay, chorus, dist (10⁴) | |
 | 8 × 16 (or 16 × 16) | each lane: sound (index in the kit's list), level, pan, 4 sends (10⁴); envelope attack, decay, tone (10⁴), pitch st (1000); compressor (as above) | |
-| 32 | bass synth: engine (moog acid fm gtr), osc1/osc2/sub/acid waves (sine tri saw square pulse noise), osc1 oct, osc2 oct, osc2 semi, sub oct; l1, l2, det (1000), sub, noise, cut (10), res, env (10), fdec, glide, drive, pw1, pw2, pwmRate, pwmDepth, envmod (10), decay, accent, ratio, index, mdec, msus, tone (10); others 10⁴ | |
+| 32 | bass synth: engine (0 the old MODEL D, played as disco; 1 acid, 2 fm, 3 gtr, 4 disco; DISCO uses l1 saw, l2 pulse, pw1 its width, sub, msus FM level, ratio, index, mdec FM decay, cut, res, env, fdec, envmod punch semitones, decay punch time, glide, drive), osc1/osc2/sub/acid waves (sine tri saw square pulse noise), osc1 oct, osc2 oct, osc2 semi, sub oct; l1, l2, det (1000), sub, noise, cut (10), res, env (10), fdec, glide, drive, pw1, pw2, pwmRate, pwmDepth, envmod (10), decay, accent, ratio, index, mdec, msus, tone (10); others 10⁴ | |
 | 4 | bass envelope a, d, s, r (10⁵) | |
 | 4 × 8 | reverb, delay, chorus, dist: on, IR (hall plate room gate; reverb only), preset (255 = edited), p0 p1 p2 (10⁴), predelay s (10⁵), tone Hz (10) | |
 

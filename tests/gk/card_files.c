@@ -33,7 +33,7 @@ const char *gk_card_new_file(unsigned k, const char *name) { static char f[9]; i
 #define T(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
 int main(void){ int fails = 0; gk_init();
  gk_song_set_name("GROOVE ONE");
- row_choose(1, 3, 0); row_choose(0, gke_bass_presets_count() + 1, 0);
+ row_choose(1, 3, 0); row_choose(0, builtin_count(0) + 1, 0);
  T(!strcmp(card_kit, "LOFI") && !strcmp(card_bass, "UPRIGHT"));
  store[0][0].drum[3] = 5; store[0][0].dvel[3] = 99; store[1][2].note[0] = 40; store[1][2].bvel[0] = 77; store[1][2].blen[0] = 6;
  T(gk_card_song_save(cc_[2]) == 0);
@@ -63,7 +63,7 @@ int main(void){ int fails = 0; gk_init();
  /* presets on the card: saved, changed, chosen from the list back */
  ready = 1;
  unsigned fac = gk_sound_count(0);
- row_choose(0, gke_bass_presets_count() + 1, 0);   /* UPRIGHT from the card */
+ row_choose(0, builtin_count(0) + 1, 0);   /* UPRIGHT from the card */
  snd.gate = 0.37f; float cut = snd.synth.cut = 1234.0f;
  T(gk_card_preset_save(0, cc_[3], "deep one") == 0 && cc_[3] == 1 && !strcmp(sn[3][0], "DEEP ONE") && !strcmp(sf[3][0], "DEEPONE"));
  T(gk_preset_on(0) == 0 && gk_sound_row(0) == fac + gk_user_rows() && !strcmp(gk_sound_now(0), "DEEP ONE") && gk_sound_sampled(0, fac + gk_user_rows()));

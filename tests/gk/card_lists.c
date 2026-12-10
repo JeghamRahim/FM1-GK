@@ -27,7 +27,7 @@ int main(void){ int fails = 0; gk_init();
  T(gk_sound_count(1) == 5);
  T(!strcmp(gk_sound_name(1,0),"808 ENGINE") && !strcmp(gk_sound_name(1,1),"909 ENGINE") && !strcmp(gk_sound_name(1,2),"EDM") && !strcmp(gk_sound_name(1,4),"STANDARD"));
  T(!gk_sound_sampled(1,0) && gk_sound_sampled(1,3));
- T(gk_sound_count(0) == gke_bass_presets_count() + 2 && gk_sound_sampled(0, gke_bass_presets_count()) && !gk_sound_sampled(0, 8));
+ T(gk_sound_count(0) == builtin_count(0) + 2 && gk_sound_sampled(0, builtin_count(0)) && !gk_sound_sampled(0, 7));
  printf("start: kit row %u (%s), bass row %u (%s)\n", gk_sound_row(1), gk_sound_now(1), gk_sound_row(0), gk_sound_now(0));
  row_choose(1, 3, 0);   /* LO-FI from the card (on the STANDARD kit: one sampled kit) */
  T(!strcmp(card_kit, "LOFI") && !strcmp(gk_kit_name(snd.kit), "STANDARD") && gk_sound_row(1) == 3 && !strcmp(gk_card_want(1), "LOFI"));
@@ -39,7 +39,7 @@ int main(void){ int fails = 0; gk_init();
  memcpy(card_kit, "ROCK", 5); T(gk_sound_row(1) == GK_NO_ROW && !strcmp(gk_sound_now(1), "ROCK") && !gk_card_want(1));
  gk_sound_step(1, 1); T(gk_sound_row(1) == 0);
  /* card bass: the guitar bass of its name */
- unsigned b = gke_bass_presets_count();
+ unsigned b = builtin_count(0);
  row_choose(0, b, 0); T(!strcmp(card_bass, "FINGER") && !strcmp(gk_bass_name(snd.bass_preset), "FINGER BASS") && gk_sound_row(0) == b);
  row_choose(0, b + 1, 0); T(!strcmp(card_bass, "UPRIGHT") && !strcmp(gk_bass_name(snd.bass_preset), "UPRIGHT") && gk_sound_row(0) == b + 1);
  gk_sound_step(0, -1); T(gk_sound_row(0) == b && !strcmp(card_bass, "FINGER"));

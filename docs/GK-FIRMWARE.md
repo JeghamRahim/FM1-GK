@@ -52,7 +52,7 @@ The web app's kits and 40 bass presets play on GK's own engine, built from the w
 |---|---|
 | STANDARD (sampled) | The sample bank the web app sends (SEND KIT SAMPLES, below), or a kit on the microSD card (SD build) |
 | 808 ENGINE, 909 ENGINE | Synthesized live, as in the web app |
-| MOOG, ACID, FM presets | The same voices (Moog-style, 303, 2-operator FM) |
+| DISCO presets | The disco bass of fm1_disco_bass.c. The bass list is 22 DISCO presets: the file's 8 (80S BOOGIE SLAP … FRENCH HOUSE SUB), the 8 General MIDI basses (GM ACOUSTIC … GM SYNTH 2) and 6 plucked electric-bass styles (MOTOWN THUMB … ROCK PICK). The MODEL D, ACID and FM presets are gone: a song that used one gets the nearest of the 8, and USER sounds of those engines are deleted. The guitar presets stay only as the SD card basses' base sounds |
 | Bass guitars (GTR) | A plucked-string model per preset (the recorded guitar samples don't fit), or the bass sample sets on the card (SD build) |
 | Removed kits ROCK, EDM, DISCO, TECHNO, FUNK, LO-FI, USER KIT | Gone from the web app and the FM-1. An older song that used one loads with STANDARD |
 
@@ -414,14 +414,16 @@ fm1_open is GPLv3 with a linking exception for M-VAVE's binary SDK. Flashing you
 
 The FM-1 plays no M-VAVE engine, track or sequencer (since commit 586fb84).
 `app/gke.c` is a new audio engine built from the web app's audio code (playDrum, the
-Moog/Acid/FM voices, scheduleStep/barEnd, makeTrack, buildAudio). The framework only supplies
+Disco/Acid/FM voices, scheduleStep/barEnd, makeTrack, buildAudio). The framework only supplies
 the buttons, knobs, keys, screen, MIDI, Flash and audio output.
 
 - **Drums:** the standard kit's 8 lanes. STANDARD plays the sample bank sent by the web app;
   808/909 ENGINE kits are synthesized live. Each lane has level, pan, attack, decay, tone and
   pitch and its FX sends; the kick and snare have their own compressor, and only they and the
   toms send to the (mono) reverb.
-- **Bass:** Moog, Acid (303), FM and guitar voices, all 40 web presets. The guitar basses use a
+- **Bass:** the 22 DISCO presets of the web app, and the guitar voice for the SD card's basses. DISCO is the voice of fm1_disco_bass.c (a
+  PolyBLEP saw and pulse, a sub one octave down, a 2-operator FM snap, a 2-pole state variable lowpass with its envelope,
+  a pitch punch, glide, a cubic soft clip); it replaced the heavier Model D style voice. The guitar basses use a
   plucked-string model because the recorded guitar samples are not on the FM-1. Each guitar
   preset has its own string character, so they no longer sound alike: FINGER BASS round and
   warm; PICK BASS bright with a pick click; SLAP BASS a thumb thump and a pop; SLAP BASS 2 a
@@ -479,7 +481,7 @@ the buttons, knobs, keys, screen, MIDI, Flash and audio output.
   (older firmware skips it; an older song starts at 0 % and NATURAL, so it sounds as it did); the web app doesn't have
   them. PRESETS steps through drum lanes 1-8; ALGORITHM right goes to the BASS
   envelope, left back to the lane you were on. The bass engines' own filter
-  envelopes (MOOG's ENV and filter decay, ACID's ENVMOD and DECAY, FM's modulator envelope) stay on the EDIT pages.
+  envelopes (DISCO's ENV AMT / ENV DECAY, FM decay and punch, ACID's ENVMOD and DECAY, FM's modulator envelope) stay on the EDIT pages.
 - **LFO** opens the LFO pages, for the **bass only** (the drums' LFO no longer moves anything, so the drums
   stay steady); SELECT or PRESETS switch between two pages, the FILTER first:
   - **FILTER**: an analogue-style filter on the bass track, after the synth: a 4-pole transistor ladder (Moog
@@ -497,12 +499,13 @@ the buttons, knobs, keys, screen, MIDI, Flash and audio output.
   PITCH, on its second page, lit from the middle). On ENV the title band, its letters, the line under it and the box edge take
   the lane's colour from the SEQ page (the bass: amber); LFO stays red / orange. On these pages SELECT chooses the target instead of setting the tempo.
   Pressing ENV / LFO again, or HOME, returns to the pads. (On the SEQ page ENV / LFO choose the slot.)
-- **EDIT** opens the bass SYNTH pages for the current engine: MOOG has 6 (WAVES, TUNE,
-  MIXER, PULSE, FILTER, DRIVE), ACID 2 (FILTER/ENV, WAVE/ACCENT), FM 2 (MODULATOR, TONE/DRIVE),
+- **EDIT** opens the bass SYNTH pages for the current engine: DISCO has 5 (OSC: SAW, PULSE, WIDTH, SUB; FM: FM LEVEL,
+  RATIO, FM AMT, FM DECAY; FILTER: CUTOFF, RESO, ENV AMT, ENV DECAY; PUNCH: PUNCH, PUNCH DEC, GLIDE, DRIVE; OUTPUT: LEVEL,
+  PAN, GATE), ACID 2 (FILTER/ENV, WAVE/ACCENT), FM 2 (MODULATOR, TONE/DRIVE),
   GUITAR 1 (TONE/LEVEL). **SELECT** steps through them, stopping at the first and last; EDIT steps to the
   next page, then back to the pads; HOME returns to the pads. On these pages SELECT doesn't set the tempo.
   They fill the screen in the InfeKt style of the FX pages (no song / scene header): the page name in the red
-  title band, the engine (MOOG, ACID, FM, GUITAR) and the bass preset under it, then K1-K4 as knobs in a
+  title band, the engine (DISCO, ACID, FM, GUITAR) and the bass preset under it, then K1-K4 as knobs in a
   compact orange-outlined box, each in its colour, and below it the next page's box in grey with its name on the
   top edge (the last page has none). A +/- setting (OSC2 DETUNE, an octave, the GUITAR's PAN) lights from the
   middle. A wave setting (WAVE 1 / 2, SUB WAVE, the ACID WAVE, and the LFO page's SHAPE) shows the wave's
@@ -515,7 +518,7 @@ the buttons, knobs, keys, screen, MIDI, Flash and audio output.
   entered) a semitone; with no note selected, and on the drum grid, OCT pages the steps.
 - **Storage:** song images are "GKS6": name, every sound setting (the 266 `gke_fields` values,
   as int32), then tagged blocks that older firmware skips (GLOB, USRP, RVB1, FLT1, MDC1, SDN1, DEN1, TON1: the global
-  settings, the user sounds in use, the reverb's character, the bass filter, the MOOG filter contour, the card's kit and bass set,
+  settings, the user sounds in use, the reverb's character, the bass filter, the old MOOG filter contour (unused now), the card's kit and bass set,
   the drums' sustain and release, their tone shelves), and the patterns as lists of used cells. They must fit 2 sectors;
   edits that would not fit are refused. The firmware still reads GKS1–GKS5 images; songs from the 16-lane firmware are
   converted by role.

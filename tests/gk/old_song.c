@@ -109,4 +109,31 @@ int main(int argc, char **argv) { int fails = 0;
  unsigned ok = 1; for (unsigned l = 0; l < GK_LANES; ++l) ok &= near(snd.lane[l].level, 0.1f + 0.05f * (float)from[l]) && snd.lane[l].snd == l;
  T(ok && !strcmp(gk_kit_name(snd.kit), "STANDARD"));
  T(lane_map[4] == -1 && lane_map[5] == 4 && lane_map[13] == 7 && lane_map[8] == -1 && lane_map[15] == -1);
- printf(fails ? "%d FAILED\n" : "standard kit (8 lanes): ok\n", fails); return fails; }
+ /* Before DISCO: a MODEL D bass (BLUE MONDAY, old 22) becomes ITALO SEQ BASS; an old ACID one (31, RUBBER ACID) and a later FM one (21,
+  * EIGHTIES FM) become P-FUNK RUBBER and 80S TIGHT POP; the bass list is the disco presets. */
+ gke_bass_load(&snd, 0); snd.synth.type = GKE_MOOG; snd.synth.l1 = 0.123f; snd.bass_preset = 22; gke_bass_upgrade(&snd);
+ T(snd.bass_preset == 5 && snd.synth.type == GKE_DISCO && !strcmp(gke_bass_preset(5)->name, "ITALO SEQ BASS") && snd.synth.l1 > 0.5f);
+ gke_bass_load(&snd, 0); snd.synth.type = GKE_ACID; snd.bass_preset = 31; gke_bass_upgrade(&snd);
+ T(snd.bass_preset == 3 && snd.synth.type == GKE_DISCO && !strcmp(gke_bass_preset(3)->name, "P-FUNK RUBBER"));
+ gke_bass_load(&snd, 0); snd.synth.type = GKE_FM; snd.bass_preset = 21; gke_bass_upgrade(&snd);
+ T(snd.bass_preset == 6 && snd.synth.type == GKE_DISCO);
+ T(gke_bass_presets_count() == 30 && builtin_count(0) == 22 && !strcmp(gk_sound_name(0, 21), "ROCK PICK") && !strcmp(gk_sound_name(0, 7), "FRENCH HOUSE SUB"));
+ /* the list: the 8, then the 8 GM basses (presets 16-23, after the guitars); a guitar preset has no row */
+ T(!strcmp(gk_sound_name(0, 8), "GM ACOUSTIC") && !strcmp(gk_sound_name(0, 15), "GM SYNTH 2") && bass_row_preset(8) == 16 &&
+   bass_preset_row(16) == 8 && bass_preset_row(10) == GK_NONE && bass_preset_row(5) == 5);
+ row_choose(0, 9, 0); T(snd.bass_preset == 17 && snd.synth.type == GKE_DISCO && sound_row_now(0) == 9);
+ gke_bass_load(&snd, 10); gke_bass_upgrade(&snd); T(snd.bass_preset == 10 && snd.synth.type == GKE_GTR);   /* (unchanged) */
+ /* USER sounds: the engine exactly now, older ones as 0-65535 of 0-3; MODEL D and ACID USER basses are dropped, a
+  * DISCO one keeps its sound. */
+ T(user_engine(0) == GKE_MOOG && user_engine(21845) == GKE_ACID && user_engine(43690) == GKE_FM && user_engine(65535) == GKE_GTR &&
+   user_engine(0xF004) == GKE_DISCO && user_engine(0xF002) == GKE_FM);
+ { struct user_at a = {0, ~0U}; (void)gke_fields(&snd, user_type_at, &a); T(a.at < UB_FIELDS);
+   memset(&ubank, 0, sizeof ubank);
+   ubank.bass[0].used = 1; ubank.bass[0].base = 22; strcpy(ubank.bass[0].name, "BLUE MONDAY"); ubank.bass[0].v[a.at] = 0;
+   ubank.bass[1].used = 1; ubank.bass[1].base = 31; strcpy(ubank.bass[1].name, "MY ACID"); ubank.bass[1].v[a.at] = 21845;
+   user_drop_model_d();
+   T(!ubank.bass[0].used && !ubank.bass[1].used);
+   gke_bass_load(&snd, 3); struct user_io io = {0, 0, UB_FIELDS, 1, ubank.bass[2].v}; (void)gke_fields(&snd, user_fields, &io);
+   gke_bass_load(&snd, 10); struct user_io in = {0, 0, UB_FIELDS, 0, ubank.bass[2].v}; (void)gke_fields(&snd, user_fields, &in);
+   T(snd.synth.type == GKE_DISCO && near(snd.synth.l1, gke_bass_preset(3)->p.l1)); }
+ printf(fails ? "%d FAILED\n" : "standard kit (8 lanes), old basses, USER sounds: ok\n", fails); return fails; }

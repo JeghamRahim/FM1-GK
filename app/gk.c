@@ -69,7 +69,7 @@ static void pattern_clear(struct gk_pattern *p) { memset(p, 0, sizeof *p); p->ba
 static void mark_dirty(uint32_t now);
 static struct gke_sound snd;
 static uint32_t sound_ms;
-static void sound_publish(void) { gke_publish(&snd); }
+static void sound_publish(void) { if (snd.synth.type != GKE_DISCO && snd.synth.type != GKE_GTR) gke_bass_upgrade(&snd); gke_publish(&snd); }
 static unsigned playing(void) { struct gke_transport t; gke_transport_read(&t); return t.running; }
 static const struct gk_pattern *pattern_of(unsigned sc, unsigned sl)
 {
@@ -387,9 +387,22 @@ static void sound_choose(unsigned bass, unsigned kit, uint32_t now)
  * the drum engines (808, 909): the recorded kits come from the card, each played over the kit of its name (its
  * levels and tunings), else over the first recorded kit. A song or the web app naming a recorded kit (POP...)
  * plays the card kit of that name. */
+/* The bass list is the disco presets in order (the 8, then the GM ones after the guitars); the guitar presets are only
+ * the card basses' base sounds. A list row -> its preset, and a preset -> its row (GK_NONE: a guitar's). */
+static unsigned bass_row_preset(unsigned row)
+{
+    for (unsigned p = 0; p < gke_bass_presets_count(); ++p) if (gke_bass_preset(p)->p.type != GKE_GTR && !row--) return p;
+    return GK_NONE;
+}
+static unsigned bass_preset_row(unsigned preset)
+{
+    unsigned row = 0;
+    for (unsigned p = 0; p < preset && p < gke_bass_presets_count(); ++p) row += gke_bass_preset(p)->p.type != GKE_GTR;
+    return preset < gke_bass_presets_count() && gke_bass_preset(preset)->p.type == GKE_GTR ? GK_NONE : row;
+}
 static unsigned builtin_count(unsigned which)
 {
-    if (!which) return gke_bass_presets_count();
+    if (!which) return bass_preset_row(gke_bass_presets_count());
     if (!GK_SD) return gke_kits_count();
     unsigned n = 0;
     for (unsigned k = 0; k < gke_kits_count(); ++k) n += gke_kit(k)->engine != 0;
@@ -441,7 +454,7 @@ unsigned gk_user_rows(void) { return gk_card_ready() ? 0U : GK_USER; }
 const char *gk_sound_name(unsigned which, unsigned row)
 {
     unsigned b = builtin_count(which);
-    if (row < b) return which ? gk_kit_name(builtin_kit(row)) : gk_bass_name(row);
+    if (row < b) return which ? gk_kit_name(builtin_kit(row)) : gk_bass_name(bass_row_preset(row));
     return row < gk_sound_count(which) ? gk_card_name(which, row - b) : "--";
 }
 unsigned gk_sound_sampled(unsigned which, unsigned row)
@@ -464,7 +477,7 @@ static unsigned sound_row_now(unsigned which)
         for (unsigned r = 0; r < b && !card_kit[0]; ++r) if (builtin_kit(r) == snd.kit) return r;
         return GK_NO_ROW;
     }
-    if (!card_bass[0]) return snd.bass_preset < b ? snd.bass_preset : GK_NO_ROW;
+    if (!card_bass[0]) { unsigned r = bass_preset_row(snd.bass_preset); return snd.bass_preset < gke_bass_presets_count() && r < b ? r : GK_NO_ROW; }
     int c = gk_card_find(0, card_bass, NULL);
     return c >= 0 ? b + (unsigned)c : GK_NO_ROW;
 }
@@ -483,7 +496,7 @@ static void row_choose(unsigned which, unsigned row, uint32_t now)
 {
     unsigned b = builtin_count(which);
     if (row >= b) card_choose(which, row - b, now);
-    else sound_choose(which ? GK_NONE : row, which ? builtin_kit(row) : GK_NONE, now);
+    else sound_choose(which ? GK_NONE : bass_row_preset(row), which ? builtin_kit(row) : GK_NONE, now);
 }
 static int user_apply(unsigned which, unsigned n);
 /* The factory list, then USER 1-8 (empty ones are skipped), then the card's presets. */
@@ -839,25 +852,23 @@ void gk_mod_knob(unsigned page, unsigned target, unsigned k, int d)
     sound_publish(); mark_dirty(fm1_millis());
 }
 /* ------------------------------------------------------- SYNTH pages (EDIT)
- * The web app's bass engine pages: MOOG has WAVES, TUNE, MIXER, PULSE (its
- * OSC tabs) plus FILTER and DRIVE; ACID, FM and the guitars have their SOUND
- * pages. Ranges and readouts follow the web app's knobs. */
+ * The web app's bass engine pages: DISCO has OSC, FM, FILTER, PUNCH and OUTPUT;
+ * ACID, FM and the guitars have their SOUND pages. Ranges and readouts follow
+ * the web app's knobs. */
 enum { O_W1, O_W2, O_SUBW, O_WAVE, O_O1OCT, O_O2OCT, O_O2SEMI, O_SUBOCT,   /* bytes */
        O_L1, O_L2, O_SUB, O_NOISE, O_DET, O_CUT, O_RES, O_ENV, O_FDEC, O_GLIDE, O_DRIVE, O_PW1, O_PW2,
        O_PWMRATE, O_PWMDEPTH, O_ENVMOD, O_DECAY, O_ACCENT, O_RATIO, O_INDEX, O_MDEC, O_MSUS, O_TONE,
-       O_LEVEL, O_PAN, O_GATE, O_MKB };
-enum { M_PCT, M_HZ_LOG, M_HZ_LIN, M_SEC_LOG, M_SEC_LIN, M_CENTS, M_OCT, M_SEMI, M_WAVE, M_SUBW, M_ACIDW, M_RATIO, M_TENTH, M_PAN };
+       O_LEVEL, O_PAN, O_GATE, O_MKB, O_NONE };
+enum { M_ST, M_PCT, M_HZ_LOG, M_HZ_LIN, M_SEC_LOG, M_SEC_LIN, M_CENTS, M_OCT, M_SEMI, M_WAVE, M_SUBW, M_ACIDW, M_RATIO, M_TENTH, M_PAN };
 struct osc_knob { const char *label; uint8_t id, mode; float lo, hi; };
 struct osc_page { const char *name; struct osc_knob k[4]; };
-/* MOOG: the Minimoog Model D's panel, left to right: the oscillator bank (osc 3 on the sub's settings), the mixer,
- * the filter (its contour on the ENV page's FILTER), the controllers. PULSE is GK's own. */
-static const struct osc_page osc_moog[6] = {
-    {"OSC 1 + 2", {{"WAVE 1", O_W1, M_WAVE, 0, 4}, {"RANGE 1", O_O1OCT, M_OCT, -2, 2}, {"WAVE 2", O_W2, M_WAVE, 0, 4}, {"RANGE 2", O_O2OCT, M_OCT, -2, 2}}},
-    {"OSC 2 + 3", {{"FREQ 2", O_O2SEMI, M_SEMI, -12, 12}, {"FINE 2", O_DET, M_CENTS, -50, 50}, {"RANGE 3", O_SUBOCT, M_OCT, -2, 1}, {"WAVE 3", O_SUBW, M_WAVE, 0, 4}}},
-    {"MIXER", {{"OSC 1", O_L1, M_PCT, 0, 1}, {"OSC 2", O_L2, M_PCT, 0, 1}, {"OSC 3", O_SUB, M_PCT, 0, 1}, {"NOISE", O_NOISE, M_PCT, 0, 1}}},
-    {"FILTER", {{"CUTOFF", O_CUT, M_HZ_LOG, 40, 8000}, {"EMPHASIS", O_RES, M_PCT, 0, 1}, {"CONTOUR", O_ENV, M_HZ_LIN, 0, 8000}, {"KEYBOARD", O_MKB, M_PCT, 0, 1}}},
-    {"CONTROLLERS", {{"GLIDE", O_GLIDE, M_SEC_LIN, 0, 0.3f}, {"OVERLOAD", O_DRIVE, M_PCT, 0, 1}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}, {"GATE", O_GATE, M_PCT, 0.05f, 1}}},
-    {"PULSE", {{"WIDTH 1", O_PW1, M_PCT, 0.05f, 0.95f}, {"WIDTH 2", O_PW2, M_PCT, 0.05f, 0.95f}, {"PWM RATE", O_PWMRATE, M_HZ_LOG, 0.05f, 12}, {"PWM DEPTH", O_PWMDEPTH, M_PCT, 0, 0.45f}}}};
+/* DISCO (fm1_disco_bass.c): the oscillators' mix, the FM voice, the filter, the punch, glide and drive, the output. */
+static const struct osc_page osc_disco[5] = {
+    {"OSC", {{"SAW", O_L1, M_PCT, 0, 1}, {"PULSE", O_L2, M_PCT, 0, 1}, {"WIDTH", O_PW1, M_PCT, 0.05f, 0.95f}, {"SUB", O_SUB, M_PCT, 0, 1}}},
+    {"FM", {{"FM LEVEL", O_MSUS, M_PCT, 0, 1}, {"RATIO", O_RATIO, M_RATIO, 0, 7}, {"FM AMT", O_INDEX, M_TENTH, 0, 8}, {"FM DECAY", O_MDEC, M_SEC_LOG, 0.02f, 2}}},
+    {"FILTER", {{"CUTOFF", O_CUT, M_HZ_LOG, 40, 8000}, {"RESO", O_RES, M_PCT, 0, 0.96f}, {"ENV AMT", O_ENV, M_HZ_LIN, 0, 6000}, {"ENV DECAY", O_FDEC, M_SEC_LOG, 0.02f, 3}}},
+    {"PUNCH", {{"PUNCH", O_ENVMOD, M_ST, 0, 24}, {"PUNCH DEC", O_DECAY, M_SEC_LOG, 0.01f, 1}, {"GLIDE", O_GLIDE, M_SEC_LIN, 0, 0.3f}, {"DRIVE", O_DRIVE, M_PCT, 0, 1}}},
+    {"OUTPUT", {{"LEVEL", O_LEVEL, M_PCT, 0, 1}, {"PAN", O_PAN, M_PAN, -1, 1}, {"GATE", O_GATE, M_PCT, 0.05f, 1}, {NULL, O_NONE, M_PCT, 0, 1}}}};
 static const struct osc_page osc_acid[2] = {
     {"FILTER/ENV", {{"CUTOFF", O_CUT, M_HZ_LOG, 40, 6000}, {"RESONANCE", O_RES, M_PCT, 0, 1}, {"ENV MOD", O_ENVMOD, M_HZ_LIN, 0, 6000}, {"DECAY", O_DECAY, M_SEC_LOG, 0.05f, 2}}},
     {"WAVE/ACCENT", {{"WAVE", O_WAVE, M_ACIDW, 0, 1}, {"ACCENT", O_ACCENT, M_PCT, 0, 1}, {"DRIVE", O_DRIVE, M_PCT, 0, 1}, {"LEVEL", O_LEVEL, M_PCT, 0, 1}}}};
@@ -873,7 +884,7 @@ static const struct osc_page *osc_pages(unsigned *n)
     case GKE_ACID: *n = 2; return osc_acid;
     case GKE_FM: *n = 2; return osc_fm;
     case GKE_GTR: *n = 1; return osc_gtr;
-    default: *n = 6; return osc_moog;
+    default: *n = 5; return osc_disco;
     }
 }
 static float *osc_float(unsigned id)
@@ -907,8 +918,8 @@ static int list_at(const uint8_t *list, unsigned n, uint8_t v) { for (unsigned i
 unsigned gk_osc_pages(void) { unsigned n; (void)osc_pages(&n); return n; }
 const char *gk_osc_engine(void)
 {
-    static const char *const names[4] = {"MODEL D", "ACID", "FM", "GUITAR"};
-    return names[snd.synth.type < 4 ? snd.synth.type : 0];
+    static const char *const names[5] = {"DISCO", "ACID", "FM", "GUITAR", "DISCO"};
+    return names[snd.synth.type < 5 ? snd.synth.type : 0];
 }
 /* K1-K4 of a SYNTH page as 0..1 for the knobs (-1 unused); returns the knobs lit from
  * the middle (bits: a +- setting such as a detune, an octave, the pan). */
@@ -919,6 +930,7 @@ unsigned gk_osc_dials(unsigned page, float pos[4])
     if (page >= n) return 0;
     for (unsigned k = 0; k < 4; ++k) {
         const struct osc_knob *q = &pg[page].k[k];
+        if (q->id == O_NONE) continue;
         float *f = osc_float(q->id); int8_t *i8 = osc_i8(q->id); uint8_t *u8 = osc_u8(q->id);
         float x = 0, span = q->hi - q->lo;
         switch (q->mode) {
@@ -944,6 +956,7 @@ const char *gk_osc_view(unsigned page, struct gk_fx_view *v)
     for (unsigned k = 0; k < 4; ++k) {
         const struct osc_knob *q = &pg[page].k[k];
         char *o = v->value[k];
+        if (q->id == O_NONE) continue;
         v->label[k] = q->label;
         float *f = osc_float(q->id); int8_t *i8 = osc_i8(q->id); uint8_t *u8 = osc_u8(q->id);
         switch (q->mode) {
@@ -959,6 +972,7 @@ const char *gk_osc_view(unsigned page, struct gk_fx_view *v)
             strcat(o, "ct"); break; }
         case M_RATIO: o[0] = 'x'; put_tenths(o + 1, (int)(*f * 10.0f + 0.5f), ""); break;
         case M_TENTH: put_tenths(o, (int)(*f * 10.0f + 0.5f), ""); break;
+        case M_ST: if (*f < 0.05f) strcpy(o, "OFF"); else { o[0] = '+'; put_tenths(o + 1, (int)(*f * 10.0f + 0.5f), " ST"); } break;
         case M_HZ_LOG: if (q->hi <= 20) put_hundredths(o, *f, "Hz"); else put_hz(o, *f); break;
         case M_HZ_LIN: put_hz(o, *f); break;
         case M_SEC_LOG: case M_SEC_LIN: put_ms(o, *f); break;
@@ -973,6 +987,7 @@ void gk_osc_knob(unsigned page, unsigned k, int d)
     unsigned n; const struct osc_page *pg = osc_pages(&n);
     if (!d || page >= n || k > 3) return;
     const struct osc_knob *q = &pg[page].k[k];
+    if (q->id == O_NONE) return;
     float *f = osc_float(q->id); int8_t *i8 = osc_i8(q->id); uint8_t *u8 = osc_u8(q->id);
     switch (q->mode) {
     case M_WAVE: { int x = (int)*u8 + d; *u8 = (uint8_t)(x < 0 ? 0 : x > (int)q->hi ? (int)q->hi : x); break; }
@@ -984,6 +999,7 @@ void gk_osc_knob(unsigned page, unsigned k, int d)
         int x = (int)at + d; *f = fm_ratios[x < 0 ? 0 : x > 7 ? 7 : x]; break; }
     case M_CENTS: *f = lin_step((float)(int)(*f + (*f < 0 ? -0.5f : 0.5f)), d, 1, q->lo, q->hi); break;
     case M_TENTH: *f = lin_step(*f, d, 0.1f, q->lo, q->hi); break;
+    case M_ST: *f = lin_step((float)(int)(*f * 2.0f + 0.5f) * 0.5f, d, 0.5f, q->lo, q->hi); break;   /* half semitones */
     case M_HZ_LOG: case M_SEC_LOG: {
         float v = *f < q->lo ? q->lo : *f;
         for (int i = d; i > 0; --i) v *= 1.04f;
@@ -1518,7 +1534,9 @@ static unsigned stage_apply(void)
     struct fields_io io = {0};
     (void)gke_fields(&snd, fields_load, &io);
     if (kit < gke_kits_count()) snd.kit = (uint8_t)kit;
-    snd.bass_preset = staged_bass < gke_bass_presets_count() ? staged_bass : GK_NONE;
+    snd.bass_preset = staged_bass;
+    gke_bass_upgrade(&snd);   /* (a song or message from before DISCO) */
+    if (snd.bass_preset >= gke_bass_presets_count()) snd.bass_preset = GK_NONE;
     const struct gke_kit *k = gke_kit(snd.kit);
     for (unsigned l = 0; l < GK_LANES; ++l)
         if (k && snd.lane[l].snd >= k->sounds) snd.lane[l].snd = k->lane[l];
@@ -2623,6 +2641,30 @@ static void user_kit_from_v3(uint16_t *v)
 }
 static void uk_lanes_from_old(uint16_t *v, unsigned lanes, unsigned wire);
 static unsigned old_kit_index(unsigned base) { return kit_from_web(base < 6 ? old_kit_wire[base] : 0U); }
+/* USER bass sounds of the engines that went (MODEL D, ACID, FM) are deleted (the slot is free). */
+struct user_at { unsigned n, at; };
+/* The bass engine is kept exactly (0xF000 | engine) since DISCO (4) widened its range; older presets and card files
+ * hold it as 0-65535 of 0-3 (0 the MODEL D, 1 ACID, 2 FM, 3 GUITAR). */
+static unsigned user_engine(uint16_t v) { return (v & 0xFFF0U) == 0xF000U ? v & 15U : ((unsigned)v * 3U + 32767U) / 65535U; }
+static void user_type_at(void *c, const struct gke_field *f)
+{
+    struct user_at *a = c;
+    if (!user_field(0, f->p)) return;
+    if (f->p == &snd.synth.type) a->at = a->n;
+    ++a->n;
+}
+static void user_drop_model_d(void)
+{
+    struct user_at a = {0, ~0U};
+    (void)gke_fields(&snd, user_type_at, &a);
+    if (a.at >= UB_FIELDS) return;
+    for (unsigned i = 0; i < GK_USER; ++i) {
+        struct user_bass *u = &ubank.bass[i];
+        if (!u->used) continue;
+        unsigned e = user_engine(u->v[a.at]);
+        if (e != GKE_DISCO && e != GKE_GTR) { u->used = 0; u->name[0] = 0; }
+    }
+}
 static void user_load(void)
 {
     user_loaded = 1;
@@ -2632,6 +2674,7 @@ static void user_load(void)
         ubank.r.bytes != body || groove_crc32(~0U, (const uint8_t *)&ubank + sizeof ubank.r, body) != ubank.r.crc)
         memset(&ubank, 0, sizeof ubank);
     for (unsigned i = 0; i < GK_USER; ++i) { ubank.bass[i].name[GK_NAME] = 0; ubank.kit[i].name[GK_NAME] = 0; }
+    user_drop_model_d();
     if (!ubank.r.magic || fm1_flash_read(GROOVE_GK_PRESETS_OFFSET + UCARDS_AT, &ucards, sizeof ucards) ||
         ucards.magic != GK_UCARDS || ucards.crc != ucards_crc())
         memset(&ucards, 0, sizeof ucards);
@@ -2659,6 +2702,11 @@ static void user_fields(void *c, const struct gke_field *f)
 {
     struct user_io *io = c;
     if (!user_field(io->which, f->p) || io->n >= io->max) return;
+    if (f->p == &snd.synth.type) {
+        if (io->save) io->v[io->n] = (uint16_t)(0xF000U | snd.synth.type);
+        else gke_field_set(f, (int32_t)user_engine(io->v[io->n]));
+        ++io->n; return;
+    }
     float lo = f->lo * (float)f->scale, hi = f->hi * (float)f->scale, span = hi - lo;
     if (io->save) {
         float q = span > 0 ? ((float)gke_field_get(f) - lo) / span * 65535.0f + 0.5f : 0;
@@ -3300,7 +3348,11 @@ void gk_poll(uint32_t now)
     unsigned bank = groove_samples_status() == 2 ? groove_samples_size() ^ groove_samples_groups() << 24 : 0U;
     int group = kit_group(snd.kit);
     if (bank != bank_seen || group != group_seen) { bank_seen = bank; group_seen = group; kit_bind(); }
-    if (!playing() && dirty && now - dirty_ms >= 1500U) storage_save();
+    /* A Flash write silences the audio for its length: save only once the tracks have been quiet a moment (not as the
+     * preset list closes, 1.5 s after a sound was chosen, while it is still playing). */
+    static uint32_t loud_ms;
+    if (gke_meter_db(0) > -60 || gke_meter_db(1) > -60) loud_ms = now;
+    if (!playing() && dirty && now - dirty_ms >= 1500U && now - loud_ms >= 700U) storage_save();
     if ((groove_clock_mode() == GROOVE_CLOCK_MIDI) != glob_follow_seen) global_publish();   /* the clock setting changed elsewhere */
 }
 int gk_play_toggle(void)

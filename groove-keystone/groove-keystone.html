@@ -168,7 +168,7 @@ canvas.lcdc{width:100%;height:190px;display:block;background:#0d1714;border:1px 
 <body>
 <div id="boot"><div class="bootbox">
   <img class="logoicon" src="gk-icon.svg" alt=""><div class="logo">GROOVE KEYSTONE<span>OS FOR M-VAVE FM1</span></div>
-  <p>Drums · Moog bass · 2 scenes · pads · MIDI / BLE-MIDI</p>
+  <p>Drums · Disco bass · 2 scenes · pads · MIDI / BLE-MIDI</p>
   <button id="power">POWER ON</button>
   <p style="font-size:11px;color:var(--lcdMid)">The browser only starts audio after a click.</p>
 </div></div>
@@ -267,14 +267,18 @@ function findRole(kitId,role){const s=KIT[kitId].sounds;let i=s.findIndex(x=>x[1
   if(i<0&&ROLE_FALLBACK[role])i=s.findIndex(x=>x[1]===ROLE_FALLBACK[role]);return i<0?0:i}
 
 const BASS_PRESETS=[
- {name:'CLASSIC MOOG',type:'moog',p:{w1:'sawtooth',w2:'sawtooth',det:7,sub:.5,cut:520,res:.35,env:2400,fdec:.25,glide:.0,drive:.3},env:{a:.002,d:.3,s:.7,r:.08}},
- {name:'SUB BASS',type:'moog',p:{w1:'triangle',w2:'sine',det:0,sub:.8,cut:300,res:.1,env:300,fdec:.3,glide:0,drive:.15},env:{a:.004,d:.4,s:.9,r:.1}},
- {name:'ACID SQUELCH',type:'moog',p:{w1:'sawtooth',w2:'sawtooth',det:0,sub:0,cut:260,res:.85,env:3600,fdec:.17,glide:.05,drive:.45},env:{a:.002,d:.25,s:.6,r:.05}},
- {name:'FAT SQUARE',type:'moog',p:{w1:'square',w2:'sawtooth',det:12,sub:.6,cut:700,res:.25,env:1800,fdec:.3,glide:0,drive:.35},env:{a:.002,d:.3,s:.8,r:.08}},
- {name:'FUNK PLUCK',type:'moog',p:{w1:'sawtooth',w2:'square',det:5,sub:.3,cut:380,res:.5,env:3200,fdec:.11,glide:0,drive:.25},env:{a:.001,d:.18,s:.35,r:.05}},
- {name:'REESE',type:'moog',p:{w1:'sawtooth',w2:'sawtooth',det:28,sub:.4,cut:900,res:.2,env:400,fdec:.5,glide:.02,drive:.4},env:{a:.01,d:.5,s:1,r:.15}},
- {name:'TAURUS',type:'moog',p:{w1:'sawtooth',w2:'sawtooth',det:4,sub:.7,cut:240,res:.3,env:1500,fdec:.6,glide:.04,drive:.3},env:{a:.004,d:.6,s:.8,r:.2}},
- {name:'DISCO OCTAVE',type:'moog',p:{w1:'square',w2:'square',det:3,sub:.2,cut:900,res:.4,env:2000,fdec:.14,glide:0,drive:.2},env:{a:.001,d:.15,s:.5,r:.04}},
+ // DISCO: the voice of fm1_disco_bass.c (saw, pulse, sub, a 2-op FM snap, a 2-pole filter, a pitch punch, soft clip).
+ // Its keys: l1 saw, l2 pulse, pw1 width, sub; msus FM level, ratio, index, mdec FM decay; cut res env fdec; envmod the punch
+ // (semitones), decay its time; glide; drive (x1..3). Times are 3 time constants (the patches' ms x 3).
+ // The MODEL D presets went (songs from before: migrate() gives them the nearest of these, ACID/FM move down 13).
+ {name:'80S BOOGIE SLAP',type:'disco',p:{l1:.75,l2:.35,pw1:.3,sub:.55,msus:.15,ratio:2,index:1.5,mdec:.09,cut:160,res:.52,env:2400,fdec:.57,envmod:7,decay:.054,glide:.036,drive:.2},env:{a:.001,d:.96,s:.45,r:.18}},
+ {name:'90S LATELY BASS',type:'disco',p:{l1:0,l2:0,pw1:.5,sub:.25,msus:.9,ratio:1,index:3.8,mdec:.42,cut:950,res:.15,env:1200,fdec:.45,envmod:12,decay:.066,glide:0,drive:.1},env:{a:.001,d:.84,s:.35,r:.15}},
+ {name:'DISCO OCTAVE',type:'disco',p:{l1:.65,l2:0,pw1:.5,sub:.85,msus:.1,ratio:3,index:1,mdec:.06,cut:210,res:.38,env:1450,fdec:.48,envmod:4,decay:.042,glide:.024,drive:.15},env:{a:.001,d:.72,s:.6,r:.135}},
+ {name:'P-FUNK RUBBER',type:'disco',p:{l1:.85,l2:.45,pw1:.22,sub:.6,msus:0,ratio:1,index:0,mdec:.03,cut:130,res:.74,env:3100,fdec:.69,envmod:5,decay:.075,glide:.084,drive:.4},env:{a:.001,d:1.2,s:.7,r:.24}},
+ {name:'90S ORGAN BASS',type:'disco',p:{l1:.15,l2:0,pw1:.5,sub:.4,msus:.85,ratio:3,index:2.6,mdec:.285,cut:600,res:.2,env:1600,fdec:.33,envmod:12,decay:.045,glide:0,drive:.15},env:{a:.001,d:.63,s:.2,r:.12}},
+ {name:'ITALO SEQ BASS',type:'disco',p:{l1:.9,l2:.5,pw1:.45,sub:.5,msus:.2,ratio:2,index:2,mdec:.075,cut:280,res:.48,env:2800,fdec:.36,envmod:3,decay:.036,glide:0,drive:.3},env:{a:.001,d:.54,s:.15,r:.105}},
+ {name:'80S TIGHT POP',type:'disco',p:{l1:.55,l2:.4,pw1:.35,sub:.45,msus:.45,ratio:2,index:2.2,mdec:.165,cut:240,res:.35,env:1900,fdec:.42,envmod:6,decay:.048,glide:.015,drive:.125},env:{a:.001,d:.75,s:.4,r:.12}},
+ {name:'FRENCH HOUSE SUB',type:'disco',p:{l1:.6,l2:0,pw1:.5,sub:.95,msus:.25,ratio:1,index:1.8,mdec:.12,cut:110,res:.44,env:1100,fdec:.63,envmod:14,decay:.078,glide:.045,drive:.35},env:{a:.001,d:1.08,s:.65,r:.225}},
  // recorded bass guitars (FluidR3_GM, CC BY 3.0) — multisampled every 3 semitones
  {name:'FINGER BASS',type:'gtr',set:'electric_bass_finger',p:{tone:7000},env:{a:.002,d:2,s:1,r:.07}},
  {name:'PICK BASS',type:'gtr',set:'electric_bass_pick',p:{tone:10000},env:{a:.001,d:2,s:1,r:.06}},
@@ -284,39 +288,27 @@ const BASS_PRESETS=[
  {name:'UPRIGHT',type:'gtr',set:'acoustic_bass',p:{tone:6000},env:{a:.002,d:2,s:1,r:.1}},
  {name:'MUTED PICK',type:'gtr',set:'electric_bass_pick',p:{tone:3000},env:{a:.001,d:.22,s:.12,r:.04}},
  {name:'USER BASS',type:'gtr',set:'user',p:{tone:12000},env:{a:.002,d:2,s:1,r:.08}},
- // famous Moog-style basses — appended (never inserted) so saved songs keep their preset index.
- // Settings translated from published patch recipes (Syntorial "preset recipes", Reverb/MusicRadar Minimoog guides).
- {name:'JIVE FUNK',type:'moog',src:"after Bee Gees – Jive Talkin'",p:{w1:'sawtooth',w2:'sawtooth',l1:.65,l2:0,det:0,sub:.9,subW:'square',subOct:-1,cut:256,res:.7,env:2400,fdec:.5,glide:0,drive:.25},env:{a:.001,d:.3,s:1,r:.02}},
- {name:'FLASH FUNK',type:'moog',src:'after Parliament – Flash Light (Bernie Worrell)',p:{w1:'sawtooth',w2:'square',l1:.6,l2:.4,det:5,sub:.3,noise:.05,cut:433,res:.35,env:900,fdec:.4,glide:.03,drive:.32},env:{a:.001,d:.3,s:1,r:.015}},
- {name:'FEEL LOVE',type:'moog',src:'after Donna Summer – I Feel Love (Moroder sequence)',p:{w1:'sawtooth',w2:'sawtooth',l1:.8,l2:0,det:0,sub:.4,subW:'triangle',subOct:-1,cut:333,res:.15,env:4000,fdec:.25,glide:0,drive:.2},env:{a:.001,d:.65,s:0,r:.22}},
- {name:'THE MODEL',type:'moog',src:'after Kraftwerk – The Model',p:{w1:'square',w2:'square',l1:.8,l2:0,det:0,sub:.2,cut:256,res:.1,env:400,fdec:.9,glide:0,drive:.15},env:{a:.001,d:.8,s:.2,r:.4}},
- {name:'EUROPE ENDLESS',type:'moog',src:'after Kraftwerk – Europe Endless',p:{w1:'square',w2:'square',l1:.5,l2:.5,det:8,sub:.15,cut:961,res:.2,env:2400,fdec:.03,glide:0,drive:.16},env:{a:.001,d:.45,s:0,r:.16}},
- {name:'CROWLEY',type:'moog',src:'after Ozzy Osbourne – Mr Crowley (Don Airey)',p:{w1:'pulse',pw1:.5,w2:'square',o2oct:1,l1:.7,l2:.3,det:16,sub:.3,subW:'square',pwmRate:2,pwmDepth:.15,cut:961,res:.45,env:3600,fdec:1.5,glide:.02,drive:.3},env:{a:.001,d:3.1,s:0,r:.02}},
- {name:'BLUE MONDAY',type:'moog',src:"after New Order – Blue Monday '88",p:{w1:'sawtooth',w2:'square',l1:.7,l2:.3,det:11,sub:0,cut:737,res:.2,env:2000,fdec:.3,glide:0,drive:.15},env:{a:.001,d:.25,s:.2,r:.16}},
- {name:'ACID TRACKS',type:'moog',src:'after Phuture – Acid Tracks (TB-303)',p:{w1:'square',w2:'square',l1:.8,l2:0,det:0,sub:0,cut:333,res:.92,env:1500,fdec:.45,glide:0,drive:.39},env:{a:.001,d:.3,s:1,r:.02}},
- {name:'FADE TO GREY',type:'moog',src:'after Visage – Fade To Grey',p:{w1:'pulse',pw1:.5,pwmRate:2,pwmDepth:.09,w2:'square',l1:.8,l2:0,det:0,sub:0,cut:2772,res:.1,env:0,fdec:.3,glide:0,drive:.1},env:{a:.01,d:.3,s:1,r:.45}},
- {name:'HEART OF GLASS',type:'moog',src:'after Blondie – Heart Of Glass',p:{w1:'pulse',pw1:.2,w2:'pulse',pw2:.2,l1:.5,l2:.5,det:6,sub:.5,subW:'square',subOct:-1,cut:566,res:.7,env:600,fdec:.2,glide:0,drive:.15},env:{a:.001,d:.3,s:1,r:.02}},
- {name:'SHOW ME LOVE',type:'moog',src:'after Robin S – Show Me Love (Korg M1 "Organ 2")',p:{w1:'triangle',w2:'square',o2oct:2,o2semi:7,l1:.4,l2:.6,det:0,sub:0,cut:566,res:.1,env:800,fdec:1.5,glide:0,drive:.1},env:{a:.001,d:1.9,s:0,r:.2}},
- {name:'TRANSTAR',type:'moog',src:'after Transa – Transtar',p:{w1:'sawtooth',w2:'sawtooth',l1:.6,l2:.4,det:9,sub:.1,subW:'triangle',subOct:-1,cut:433,res:.65,env:2000,fdec:.95,glide:0,drive:.2},env:{a:.001,d:.3,s:1,r:.02}},
- {name:'WOMBASS',type:'moog',src:'after Oliver Heldens – Wombass',p:{w1:'sawtooth',w2:'sawtooth',o2oct:2,o2semi:7,l1:.5,l2:.5,det:3,sub:0,cut:256,res:.5,env:1600,fdec:1.45,glide:0,drive:.78},env:{a:.001,d:.3,s:1,r:.02}},
- // ACID engine (303-style): one osc, resonant filter, per-step ACCENT (velocity ≥ 115 or accent flag) and SLIDE
- {name:'ACID LINE',type:'acid',p:{wave:'sawtooth',cut:300,res:.85,envmod:2500,decay:.35,accent:.7,drive:.3},env:{a:.003,d:.6,s:.8,r:.03}},
- {name:'ACID SQUARE',type:'acid',p:{wave:'square',cut:260,res:.8,envmod:2200,decay:.4,accent:.6,drive:.25},env:{a:.003,d:.6,s:.8,r:.03}},
- {name:'RUBBER ACID',type:'acid',p:{wave:'sawtooth',cut:500,res:.6,envmod:1500,decay:.2,accent:.5,drive:.1},env:{a:.003,d:.4,s:.7,r:.03}},
- {name:'SCREAMER',type:'acid',p:{wave:'sawtooth',cut:400,res:.95,envmod:4000,decay:.5,accent:1,drive:.7},env:{a:.003,d:.6,s:.85,r:.03}},
- {name:'DEEP ACID',type:'acid',p:{wave:'square',cut:150,res:.7,envmod:900,decay:.6,accent:.4,drive:.2},env:{a:.003,d:.7,s:.9,r:.04}},
- // FM engine (DX-style 2-operator stacks): sine carrier modulated by a sine, no filter needed
- {name:'EIGHTIES FM',type:'fm',src:'the classic 80s DX-style bass',p:{ratio:1,index:4.5,mdec:.35,msus:.15,det:7,tone:9000,drive:.1},env:{a:.001,d:.8,s:.4,r:.08}},
- {name:'SOLID FM',type:'fm',p:{ratio:1,index:3,mdec:.2,msus:.05,det:0,tone:6000,drive:.15},env:{a:.001,d:.5,s:.6,r:.06}},
- {name:'FM SLAP',type:'fm',p:{ratio:1,index:8,mdec:.08,msus:0,det:5,tone:12000,drive:.1},env:{a:.001,d:.4,s:.3,r:.06}},
- {name:'WOODY FM',type:'fm',p:{ratio:.5,index:2,mdec:.5,msus:.3,det:0,tone:3000,drive:.1},env:{a:.002,d:.6,s:.5,r:.08}},
- {name:'DIGI SUB',type:'fm',p:{ratio:1,index:1,mdec:.3,msus:.3,det:0,tone:2000,drive:.2},env:{a:.002,d:.6,s:.9,r:.08}},
- {name:'METAL FM',type:'fm',p:{ratio:7,index:3,mdec:.15,msus:.05,det:4,tone:10000,drive:.15},env:{a:.001,d:.5,s:.3,r:.06}},
+ // The 8 General MIDI basses (programs 33-40) on the disco engine, after the guitars so older numbers keep their sound.
+ {name:'GM ACOUSTIC',type:'disco',p:{l1:.15,l2:0,pw1:.5,sub:.15,msus:.9,ratio:1,index:1.6,mdec:.105,cut:170,res:.05,env:700,fdec:.27,envmod:1.2,decay:.036,glide:0,drive:.05},env:{a:.001,d:1.26,s:.06,r:.27}},
+ {name:'GM FINGER',type:'disco',p:{l1:.45,l2:0,pw1:.5,sub:.15,msus:.7,ratio:1,index:1.4,mdec:.21,cut:220,res:.1,env:1100,fdec:.72,envmod:.6,decay:.036,glide:0,drive:.075},env:{a:.001,d:3.3,s:.3,r:.24}},
+ {name:'GM PICK',type:'disco',p:{l1:.65,l2:.3,pw1:.18,sub:.1,msus:.45,ratio:2,index:2.4,mdec:.075,cut:320,res:.18,env:2600,fdec:.36,envmod:1,decay:.024,glide:0,drive:.15},env:{a:.001,d:2.4,s:.35,r:.18}},
+ {name:'GM FRETLESS',type:'disco',p:{l1:.55,l2:.2,pw1:.4,sub:.15,msus:.5,ratio:1,index:1,mdec:.45,cut:260,res:.45,env:900,fdec:1.26,envmod:.4,decay:.12,glide:.105,drive:.1},env:{a:.001,d:4.8,s:.5,r:.36}},
+ {name:'GM SLAP 1',type:'disco',p:{l1:.7,l2:.25,pw1:.3,sub:.3,msus:.55,ratio:3,index:3.5,mdec:.054,cut:300,res:.3,env:3800,fdec:.27,envmod:2,decay:.03,glide:0,drive:.225},env:{a:.001,d:1.5,s:.3,r:.15}},
+ {name:'GM SLAP 2',type:'disco',p:{l1:.8,l2:.4,pw1:.2,sub:.25,msus:.6,ratio:4,index:4.5,mdec:.036,cut:380,res:.4,env:4500,fdec:.21,envmod:3,decay:.024,glide:0,drive:.3},env:{a:.001,d:1.05,s:.2,r:.12}},
+ {name:'GM SYNTH 1',type:'disco',p:{l1:.9,l2:0,pw1:.5,sub:.35,msus:0,ratio:1,index:0,mdec:.03,cut:300,res:.55,env:2200,fdec:.54,envmod:0,decay:.03,glide:0,drive:.2},env:{a:.001,d:1.2,s:.5,r:.15}},
+ {name:'GM SYNTH 2',type:'disco',p:{l1:.2,l2:.85,pw1:.5,sub:.45,msus:.2,ratio:2,index:1.2,mdec:.09,cut:420,res:.35,env:1800,fdec:.39,envmod:1,decay:.03,glide:0,drive:.15},env:{a:.001,d:.9,s:.55,r:.15}},
+ // Plucked electric-bass styles on the disco engine: an FM pluck, a quick filter, a slight pitch settle, a natural decay.
+ {name:'MOTOWN THUMB',type:'disco',p:{l1:.3,l2:0,pw1:.5,sub:.25,msus:.8,ratio:1,index:1.2,mdec:.075,cut:140,res:.06,env:600,fdec:.33,envmod:.5,decay:.042,glide:0,drive:.05},env:{a:.001,d:1.56,s:.12,r:.21}},
+ {name:'JAZZ BRIDGE',type:'disco',p:{l1:.6,l2:.35,pw1:.22,sub:.1,msus:.55,ratio:2,index:2.2,mdec:.09,cut:380,res:.22,env:1800,fdec:.48,envmod:.7,decay:.03,glide:0,drive:.175},env:{a:.001,d:3.9,s:.25,r:.24}},
+ {name:'MUTED PICK BASS',type:'disco',p:{l1:.55,l2:.25,pw1:.25,sub:.2,msus:.4,ratio:1,index:2,mdec:.06,cut:200,res:.15,env:1500,fdec:.21,envmod:.8,decay:.024,glide:0,drive:.125},env:{a:.001,d:.54,s:0,r:.12}},
+ {name:'DUB DEEP',type:'disco',p:{l1:.1,l2:0,pw1:.5,sub:.4,msus:.9,ratio:1,index:.8,mdec:.12,cut:120,res:.05,env:300,fdec:.45,envmod:.4,decay:.06,glide:0,drive:.075},env:{a:.001,d:5.4,s:.45,r:.45}},
+ {name:'FUNK FINGER',type:'disco',p:{l1:.7,l2:.2,pw1:.3,sub:.2,msus:.5,ratio:3,index:2.8,mdec:.045,cut:280,res:.28,env:3000,fdec:.3,envmod:1.5,decay:.027,glide:0,drive:.2},env:{a:.001,d:1.8,s:.25,r:.135}},
+ {name:'ROCK PICK',type:'disco',p:{l1:.8,l2:.4,pw1:.15,sub:.15,msus:.45,ratio:2,index:3,mdec:.06,cut:450,res:.25,env:3200,fdec:.45,envmod:1.2,decay:.024,glide:0,drive:.45},env:{a:.001,d:3.6,s:.4,r:.18}},
 ];
-const OSC_TABS={moog:['WAVES','TUNE','MIXER','PULSE'],acid:['FILTER / ENV','WAVE / ACCENT'],fm:['MODULATOR','TONE / DRIVE'],gtr:['TONE / LEVEL']};
-const FM_RATIOS=[.5,1,1.5,2,3,4,5,7],ENG_NAME={moog:'MOOG ENGINE',acid:'ACID ENGINE (303-style)',fm:'FM ENGINE (DX-style)'};
-// PRESET-pot / list order: Moog engine first, then recorded guitars, then the user's ★ sounds
-function bassOrder(){const o={moog:[],acid:[],fm:[],gtr:[]};BASS_PRESETS.forEach((b,i)=>o[b.type].push(i));return o.moog.concat(o.acid,o.fm,o.gtr,moogLib().map((_,j)=>BASS_PRESETS.length+j))}
+const OSC_TABS={disco:['OSC','FM','FILTER','PUNCH','OUTPUT'],acid:['FILTER / ENV','WAVE / ACCENT'],fm:['MODULATOR','TONE / DRIVE'],gtr:['TONE / LEVEL']};
+const FM_RATIOS=[.5,1,1.5,2,3,4,5,7],ENG_NAME={disco:'DISCO ENGINE',acid:'ACID ENGINE (303-style)',fm:'FM ENGINE (DX-style)'};
+// PRESET-pot / list order: Disco engine first, then recorded guitars, then the user's ★ sounds
+function bassOrder(){const o={disco:[],acid:[],fm:[],gtr:[]};BASS_PRESETS.forEach((b,i)=>o[b.type].push(i));return o.disco.concat(o.acid,o.fm,o.gtr,moogLib().map((_,j)=>BASS_PRESETS.length+j))}
 const KS_DEFAULT={damp:.996,bright:.4,pos:.2,pop:0,fund:.55}; // fallback if a sample set is missing
 
 /* ---------------- song model ---------------- */
@@ -372,7 +364,12 @@ const HC=4,hcOff=b=>b.f>=19990;
 const EQR=[[20,500],[60,4000],[300,10000],[1500,18000],[200,20000]];
 const laneComp=()=>({on:false,th:-18,ra:4,at:.003,re:.1});
 const newLane=(kit,i)=>({snd:findRole(kit,LANE_ROLES[i]),level:.85,pan:LANE_PANS[i],send:[i===1?.18:i===4||i===5?.12:0,0,0,0],env:{a:0,d:1,p:0,t:1},comp:laneComp()});
-const MOOG_DEF={o1oct:0,o2oct:0,o2semi:0,l1:.5,l2:.5,subOct:-1,subW:'square',noise:0,pw1:.25,pw2:.25,pwmRate:.6,pwmDepth:0};
+/* Before DISCO the list had 21 MODEL D presets (0-7, 16-28): an old song's becomes the nearest disco preset (as app/gke.c). */
+/* ACID and FM went too (they were 16-26 after DISCO came): an old song's becomes the nearest disco preset (as app/gke.c). */
+const OLD_ACIDFM=[5,5,3,3,7,6,1,0,4,7,4];
+const OLD_MOOG=[0,7,3,6,0,7,7,2,null,null,null,null,null,null,null,null,3,0,5,5,5,3,5,3,4,2,4,5,7];
+function discoFromOld(b){const p=b.preset;if(OLD_MOOG[p]!=null){const d=OLD_MOOG[p];b.preset=d;b.synth=clone(BASS_PRESETS[d].p);b.env=clone(BASS_PRESETS[d].env);b.uName=null}else if(p>=29&&p<40)b.preset=p-13}
+function discoFromAcidFm(b){const d=OLD_ACIDFM[b.preset-16];if(d!=null){b.preset=d;b.synth=clone(BASS_PRESETS[d].p);b.env=clone(BASS_PRESETS[d].env);b.uName=null}}
 const OSC_W=['sine','triangle','sawtooth','square','pulse','noise'];
 /* A song from before the standard kit: each new lane takes the first old lane whose sound has its role (the old kit's
    sound orders below), its hits too; old lanes of other roles (clap, kick 2, rim, pedal hat, mid tom, shaker…) are dropped. */
@@ -386,8 +383,8 @@ function stdFromOld(s){const roles=OLD_ROLES[s.drums.kit]||OLD_SAMPLED,old=s.dru
   const kit=KIT[s.drums.kit]?s.drums.kit:(KIT_GONE[s.drums.kit]||'pop');
   s.drums.lanes=LANE_ROLES.map((r,j)=>{const i=map.indexOf(j),n=newLane(kit,j);return i<0?n:Object.assign(clone(old[i]),{snd:n.snd})});
   s.scenes.forEach(sc=>{Object.values(sc.patterns).forEach(p=>patFromOld(p,map));sc.std=1});s.std=1}
-function migrate(s){if(!s.std)stdFromOld(s);s.scenes.forEach(sc=>sc.std=1);if(!(s.bass.preset<BASS_PRESETS.length))s.bass.preset=0;
-  if(BASS_PRESETS[s.bass.preset].type==='moog')s.bass.synth=Object.assign({},MOOG_DEF,s.bass.synth);if(!KIT[s.drums.kit])s.drums.kit=KIT_GONE[s.drums.kit]||'pop';
+function migrate(s){if(!s.std)stdFromOld(s);s.scenes.forEach(sc=>sc.std=1);if(!s.disco){discoFromOld(s.bass);s.disco=1}if(!s.disco2){discoFromAcidFm(s.bass);s.disco2=1}if(!(s.bass.preset<BASS_PRESETS.length))s.bass.preset=0;
+  if(!KIT[s.drums.kit])s.drums.kit=KIT_GONE[s.drums.kit]||'pop';
   if(s.bass.synth.tone==null&&BASS_PRESETS[s.bass.preset].type==='gtr')s.bass.synth=clone(BASS_PRESETS[s.bass.preset].p);s.drums.lanes.forEach(L=>{if(!L.comp)L.comp=laneComp();if(L.comp.on==null){L.comp.on=L.comp.ra>1.01;if(!L.comp.on)L.comp.ra=4}});
   for(const t of [s.drums,s.bass]){if(t.comp.on==null)t.comp.on=true;if(t.eq.length<5)t.eq.push(defEQ()[HC])}
   s.drums.lanes.length=Math.min(s.drums.lanes.length,LANES);while(s.drums.lanes.length<LANES)s.drums.lanes.push(newLane(s.drums.kit,s.drums.lanes.length));
@@ -397,7 +394,7 @@ const compRatio=c=>c.on?c.ra:1,compMakeup=c=>c.on?10**((-c.th*(1-1/c.ra)*.4)/20)
 function defaultSong(){
   const kit='pop';
   const bp=BASS_PRESETS[0];
-  return migrate({std:1,name:'DEMO GROOVE',bpm:112,swing:0,master:.85,
+  return migrate({std:1,disco:1,disco2:1,name:'DEMO GROOVE',bpm:112,swing:0,master:.85,
     drums:{kit,level:.9,pan:0,eq:defEQ(),comp:{th:-14,ra:3,at:.005,re:.12},lfo:{rate:2,depth:0,shape:'sine',dest:'CUTOFF'},
       lanes:LANE_ROLES.map((_,i)=>newLane(kit,i))},
     bass:{preset:0,synth:clone(bp.p),env:clone(bp.env),gate:.6,level:.8,pan:0,eq:defEQ(),comp:{th:-16,ra:4,at:.01,re:.15},lfo:{rate:3,depth:0,shape:'sine',dest:'CUTOFF'},send:[.06,.08,.15,0]},
@@ -653,20 +650,17 @@ function buildAudio(){
   // 8 drum-sound compressors (lane strips) feeding the drum-track bus
   A.lanes=[...Array(LANES).keys()].map(()=>{const c=ctx.createDynamicsCompressor(),m=ctx.createGain();c.connect(m);m.connect(A.drums.input);return {comp:c,makeup:m}});
   A.drumFx=[0,1,2,3].map(i=>{const g=ctx.createGain();g.connect(A.fxIn[i]);return g}); // per-hit sends, gated by drum mute
-  // Moog mono voice
-  const M=A.moog={};M.o1=ctx.createOscillator();M.o2=ctx.createOscillator();M.sub=ctx.createOscillator();M.sub.type='square';
-  M.g1=ctx.createGain();M.g2=ctx.createGain();M.gs=ctx.createGain();M.g1.gain.value=.5;M.g2.gain.value=.5;
-  M.shp=ctx.createWaveShaper();M.f1=ctx.createBiquadFilter();M.f2=ctx.createBiquadFilter();M.f1.type=M.f2.type='lowpass';M.vca=ctx.createGain();M.vca.gain.value=0;
-  {const N=256,re=new Float32Array(N),im=new Float32Array(N);for(let n=1;n<N;n++)im[n]=2*(n%2?1:-1)/(Math.PI*n);M.rawSaw=ctx.createPeriodicWave(re,im,{disableNormalization:true})} // full ±1 ramp, so width is exact
-  M.pwm=ctx.createOscillator();M.pwm.type='sine';M.pwm.start();
-  M.pw=[[M.o1,M.g1],[M.o2,M.g2]].map(([o,g])=>{const sh=ctx.createWaveShaper(),off=ctx.createConstantSource(),lg=ctx.createGain(),hp=ctx.createBiquadFilter();
-    off.offset.value=0;off.start();lg.gain.value=0;M.pwm.connect(lg);lg.connect(off.offset);hp.type='highpass';hp.frequency.value=8;hp.Q.value=.5;
-    sh.curve=PW_LIN;const og=ctx.createGain(),ng=ctx.createGain();ng.gain.value=0;o.connect(sh);off.connect(sh);sh.connect(hp);hp.connect(og);og.connect(g);ng.connect(g);return {sh,off,lg,og,ng,mode:''}});
-  M.sub.connect(M.gs);M.nz=ctx.createBufferSource();M.nz.buffer=toBuf(noise(2));M.nz.loop=true;M.gn=ctx.createGain();M.gn.gain.value=0;M.nz.connect(M.gn);M.nz.start();M.pw.forEach(P=>M.nz.connect(P.ng)); // NOISE wave per oscillator
-  for(const g of [M.g1,M.g2,M.gs,M.gn])g.connect(M.shp);
-  M.shp.connect(M.f1);M.f1.connect(M.f2);M.f2.connect(M.vca);M.vca.connect(A.bass.input);
-  for(const o of [M.o1,M.o2,M.sub]){o.frequency.value=55;o.start();A.bass.lpit.connect(o.detune)}
-  A.bass.lcut.connect(M.f1.detune);A.bass.lcut.connect(M.f2.detune);
+  {const N=256,re=new Float32Array(N),im=new Float32Array(N);for(let n=1;n<N;n++)im[n]=2*(n%2?1:-1)/(Math.PI*n);A.rawSaw=ctx.createPeriodicWave(re,im,{disableNormalization:true})} // full ±1 ramp
+  // DISCO mono voice (fm1_disco_bass.c, as app/gke.c): saw + pulse + sub (−1 oct) + FM carrier -> 2-pole lowpass -> vca -> cubic soft clip
+  const D=A.disco={};D.saw=ctx.createOscillator();D.saw.setPeriodicWave(A.rawSaw);D.pul=ctx.createOscillator();D.sub=ctx.createOscillator();D.sub.type='square';
+  D.mod=ctx.createOscillator();D.car=ctx.createOscillator();D.mg=ctx.createGain();D.mg.gain.value=0;D.mod.connect(D.mg);D.mg.connect(D.car.frequency);
+  D.gs=[D.saw,D.pul,D.sub,D.car].map(o=>{const g=ctx.createGain();g.gain.value=0;o.connect(g);return g});
+  D.f=ctx.createBiquadFilter();D.f.type='lowpass';D.vca=ctx.createGain();D.vca.gain.value=0;D.pre=ctx.createGain();D.shp=ctx.createWaveShaper();D.out=ctx.createGain();D.out.gain.value=.9;
+  D.shp.curve=(()=>{const n=2048,c=new Float32Array(n);for(let i=0;i<n;i++){const y=(i/(n-1)*2-1)*1.2;c[i]=y-.22*y*y*y}return c})(); // ±1.2 clip, then y − 0.22y³
+  D.gs.forEach(g=>g.connect(D.f));D.f.connect(D.vca);D.vca.connect(D.pre);D.pre.connect(D.shp);D.shp.connect(D.out);D.out.connect(A.bass.input);
+  D.punch=ctx.createConstantSource();D.punch.offset.value=0;D.punch.start();D.offAt=0;
+  for(const o of [D.saw,D.pul,D.sub,D.mod,D.car]){o.frequency.value=55;o.start();A.bass.lpit.connect(o.detune);D.punch.connect(o.detune)}
+  A.bass.lcut.connect(D.f.detune);
   // ACID mono voice: osc -> 2 resonant lowpass stages -> drive -> vca
   const Q=A.acid={};Q.o=ctx.createOscillator();Q.f1=ctx.createBiquadFilter();Q.f2=ctx.createBiquadFilter();Q.f1.type=Q.f2.type='lowpass';Q.hp=ctx.createBiquadFilter();Q.hp.type='highpass';Q.hp.frequency.value=35;
   Q.shp=ctx.createWaveShaper();Q.vca=ctx.createGain();Q.vca.gain.value=0;Q.o.connect(Q.f1);Q.f1.connect(Q.f2);Q.f2.connect(Q.hp);Q.hp.connect(Q.shp);Q.shp.connect(Q.vca);Q.vca.connect(A.bass.input);
@@ -710,20 +704,18 @@ function applyAudio(){if(!ctx)return;
   A.clfo.frequency.value=fx[2].p[0];A.cdep.gain.value=fx[2].p[1]*.006;A.cdepI.gain.value=-fx[2].p[1]*.006;
   if(A.lastDrive!==fx[3].p[0]){A.lastDrive=fx[3].p[0];A.shp.curve=shaperCurve(fx[3].p[0])}A.dstTone.frequency.value=500*2**(fx[3].p[1]*5.2);
   const pr=BASS_PRESETS[S.bass.preset],sy=S.bass.synth;
-  if(pr.type==='moog'){const M=A.moog;[[M.o1,sy.w1],[M.o2,sy.w2]].forEach(([o,w])=>{if(w==='noise')return;if(w==='pulse'){if(o.type!=='custom')o.setPeriodicWave(M.rawSaw)}else o.type=w});
-    M.pwm.frequency.value=sy.pwmRate??.6;[sy.w1,sy.w2].forEach((w,i)=>{const P=M.pw[i],on=w==='pulse',pw=(i?sy.pw2:sy.pw1)??.25;
-      if(P.mode!==(on?'p':'l')){P.mode=on?'p':'l';P.sh.curve=on?PW_STEP:PW_LIN;P.sh.oversample=on?'4x':'none'}
-      P.off.offset.value=on?2*pw-1:0;const nz=w==='noise';P.og.gain.value=nz?0:1;P.ng.gain.value=nz?.85:0;P.lg.gain.value=on?2*Math.min(sy.pwmDepth||0,.48-Math.abs(pw-.5)):0});
-    M.sub.type=sy.subW||'square';M.o1.detune.value=(sy.o1oct||0)*1200;M.o2.detune.value=(sy.o2oct||0)*1200+(sy.o2semi||0)*100+sy.det;
-    M.g1.gain.value=sy.l1??.5;M.g2.gain.value=sy.l2??.5;M.gs.gain.value=sy.sub*.6;M.gn.gain.value=(sy.noise||0)*.35;
-    if(A.lastMD!==sy.drive){A.lastMD=sy.drive;M.shp.curve=shaperCurve(sy.drive*.5)}M.f1.Q.value=sy.res*22;M.f2.Q.value=sy.res*4;
-    if(!A.moogBusy){tgt(M.f1.frequency,sy.cut);tgt(M.f2.frequency,sy.cut)}}
-  else if(pr.type==='acid'){const Q=A.acid;if(Q.wave!==sy.wave){if(sy.wave==='sawtooth')Q.o.setPeriodicWave(A.moog.rawSaw);else Q.o.type='square'}Q.wave=sy.wave;
+  if(pr.type==='disco'){const D=A.disco,pw=Math.round(Math.min(.95,Math.max(.05,sy.pw1??.5))*100)/100;
+    if(D.pw!==pw){D.pw=pw;const N=128,re=new Float32Array(N),im=new Float32Array(N);for(let n=1;n<N;n++){re[n]=2*Math.sin(2*Math.PI*n*pw)/(Math.PI*n);im[n]=2*(1-Math.cos(2*Math.PI*n*pw))/(Math.PI*n)}
+      D.pul.setPeriodicWave(ctx.createPeriodicWave(re,im,{disableNormalization:true}))} // a ±1 pulse, high for the first WIDTH of the cycle
+    [sy.l1,sy.l2,sy.sub,sy.msus].forEach((v,i)=>tgt(D.gs[i].gain,v||0));
+    D.f.Q.value=20*Math.log10(1/(2-2*Math.min(.96,Math.max(0,sy.res))));D.pre.gain.value=(1+2*Math.min(1,Math.max(0,sy.drive)))/1.2;
+    if(!A.discoBusy)tgt(D.f.frequency,Math.min(sy.cut,SR*.42))}
+  else if(pr.type==='acid'){const Q=A.acid;if(Q.wave!==sy.wave){if(sy.wave==='sawtooth')Q.o.setPeriodicWave(A.rawSaw);else Q.o.type='square'}Q.wave=sy.wave;
     Q.f1.Q.value=sy.res*25;Q.f2.Q.value=.7+sy.res*2;if(A.lastAD!==sy.drive){A.lastAD=sy.drive;Q.shp.curve=shaperCurve(sy.drive*.8)}
     if(!A.acidBusy){tgt(Q.f1.frequency,sy.cut);tgt(Q.f2.frequency,sy.cut*1.2)}}
   else if(pr.type==='fm'){const F=A.fm;if(F.cur)F.cur.c2.detune.value=sy.det||0;F.g1.gain.value=.55;F.g2.gain.value=sy.det?.45:0;F.tone.frequency.value=sy.tone;
     if(A.lastFD!==sy.drive){A.lastFD=sy.drive;F.shp.curve=shaperCurve(sy.drive*.8)}}
-  else{A.gtone.frequency.value=sy.tone;tgt(A.moog.vca.gain,0)}
+  else{A.gtone.frequency.value=sy.tone;tgt(A.disco.vca.gain,0)}
 }
 
 /* ---------------- voices ---------------- */
@@ -745,13 +737,14 @@ function playDrum(l,t,vel,fxThrow,gate=0){
   s.start(t);s.stop(end);
   if(!P.muteD)midiNote(CFG.dch,LANE_NOTES[l],Math.round(vel*127),t,.05);
 }
-function moogOn(t,midi,vel,legato){vel=vel===true?1:vel===false?.75:vel;const M=A.moog,sy=S.bass.synth,e=S.bass.env,f=mtof(midi),gl=legato?Math.max(sy.glide,.045):sy.glide;
-  [[M.o1,f],[M.o2,f],[M.sub,f*2**(sy.subOct??-1)]].forEach(([o,fr])=>{hold(o.frequency,t);if(gl>.003)o.frequency.setTargetAtTime(fr,t,gl/3);else o.frequency.setValueAtTime(fr,t)});
-  if(legato)return;A.moogBusy=true;
-  const pk=.3+.65*vel;hold(M.vca.gain,t);M.vca.gain.linearRampToValueAtTime(pk,t+Math.max(e.a,.001));M.vca.gain.setTargetAtTime(pk*e.s,t+Math.max(e.a,.001),Math.max(e.d,.01)/3);
-  const top=Math.min(16000,sy.cut+sy.env*(.4+1.1*vel)); // velocity opens the filter
-  for(const fl of [M.f1,M.f2]){hold(fl.frequency,t);fl.frequency.setValueAtTime(sy.cut,t);fl.frequency.linearRampToValueAtTime(top,t+.004);fl.frequency.setTargetAtTime(sy.cut,t+.004,Math.max(sy.fdec,.01)/3)}}
-function moogOff(t){const M=A.moog;hold(M.vca.gain,t);M.vca.gain.setTargetAtTime(0,t,Math.max(S.bass.env.r,.005)/3)}
+function discoOn(t,midi,vel,legato){vel=vel===true?1:vel===false?.75:vel;const D=A.disco,sy=S.bass.synth,e=S.bass.env,f=mtof(midi),vs=.35+.65*vel;
+  const held=legato||t<D.offAt,gl=legato?Math.max(sy.glide,.045):sy.glide;D.offAt=Infinity; // glide from a held note (and on SLIDE)
+  for(const [o,fr] of [[D.saw,f],[D.pul,f],[D.sub,f/2],[D.car,f],[D.mod,f*sy.ratio]]){hold(o.frequency,t);if(held&&gl>.003)o.frequency.setTargetAtTime(fr,t,gl/3);else o.frequency.setValueAtTime(fr,t)}
+  if(legato)return;A.discoBusy=true;const a=Math.max(e.a,.001);
+  hold(D.vca.gain,t);D.vca.gain.linearRampToValueAtTime(vs,t+a);D.vca.gain.setTargetAtTime(vs*e.s,t+a,Math.max(e.d,.01)/3);
+  hold(D.f.frequency,t);D.f.frequency.setValueAtTime(Math.min(SR*.42,sy.cut+sy.env*vs),t);D.f.frequency.setTargetAtTime(Math.min(SR*.42,sy.cut),t,Math.max(sy.fdec,.003)/3); // the filter envelope
+  hold(D.mg.gain,t);D.mg.gain.setValueAtTime(sy.index*vs*f*sy.ratio,t);D.mg.gain.setTargetAtTime(0,t,Math.max(sy.mdec,.003)/3); // the FM snap (phase depth INDEX)
+  hold(D.punch.offset,t);D.punch.offset.setValueAtTime(1200*Math.log2(1+(sy.envmod||0)*.05946),t);D.punch.offset.setTargetAtTime(0,t,Math.max(sy.decay,.003)/3)} // the pitch punch
 function gtrNote(t,midi,dur,vel){vel=vel===true?1:vel===false?.75:vel;const e=S.bass.env,s=ctx.createBufferSource(),sm=bassSample(midi);s.buffer=sm.buf;s.playbackRate.value=sm.rate;
   const len=sm.buf.duration/sm.rate;
   const g=ctx.createGain(),pk=.25+.75*vel,a=Math.max(e.a,.001);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(pk,t+a);
@@ -759,7 +752,7 @@ function gtrNote(t,midi,dur,vel){vel=vel===true?1:vel===false?.75:vel;const e=S.
   A.bass.lpit.connect(s.detune);s.onended=()=>{try{A.bass.lpit.disconnect(s.detune)}catch(x){}};
   if(A.lastG&&A.lastG!==g){hold(A.lastG.gain,t);A.lastG.gain.setTargetAtTime(0,t,.012)}A.lastG=g; // mono bass: new note cuts the previous one
   s.connect(g);g.connect(A.gtone);s.start(t);s.stop(t+(dur==null?len:Math.min(len,dur+e.r*3+.05)));return g}
-const isMoog=()=>BASS_PRESETS[S.bass.preset].type==='moog',engT=()=>BASS_PRESETS[S.bass.preset].type,isSynth=()=>engT()!=='gtr';
+const isDisco=()=>BASS_PRESETS[S.bass.preset].type==='disco',engT=()=>BASS_PRESETS[S.bass.preset].type,isSynth=()=>engT()!=='gtr';
 function acidOn(t,midi,vel,legato){vel=vel===true?1:vel===false?.75:vel;const Q=A.acid,sy=S.bass.synth,e=S.bass.env,f=mtof(midi);
   hold(Q.o.frequency,t);if(legato){Q.o.frequency.setTargetAtTime(f,t,.02);return}Q.o.frequency.setValueAtTime(f,t); // 303 slide ≈ 60 ms, no retrigger
   A.acidBusy=true;const ak=vel>=.9?sy.accent:0,pk=2*(.4+.35*vel)*(1+.6*ak),dec=ak?Math.min(sy.decay,.22):sy.decay,top=Math.min(16000,sy.cut+sy.envmod*(1+1.6*ak));
@@ -775,8 +768,8 @@ function fmOn(t,midi,vel,legato){vel=vel===true?1:vel===false?.75:vel;const F=A.
   V.mg.gain.setValueAtTime(pkI,t);V.mg.gain.setTargetAtTime(pkI*sy.msus,t,Math.max(sy.mdec,.01)/3);
   const old=F.cur;F.cur=V;if(old)for(const o of [old.m,old.c1,old.c2]){try{o.stop(t+.004)}catch(x){}o.onended=()=>{try{A.bass.lpit.disconnect(o.detune)}catch(x){}}}
   const pk=1.9*(.3+.6*vel);hold(F.vca.gain,t);F.vca.gain.linearRampToValueAtTime(pk,t+Math.max(e.a,.001));F.vca.gain.setTargetAtTime(pk*e.s,t+Math.max(e.a,.001),Math.max(e.d,.01)/3)}
-function synthOn(t,midi,vel,legato){const ty=engT();if(ty==='acid')acidOn(t,midi,vel,legato);else if(ty==='fm')fmOn(t,midi,vel,legato);else moogOn(t,midi,vel,legato)}
-function synthOff(t){const rt=Math.max(S.bass.env.r,.005)/3;for(const v of [A.moog,A.acid,A.fm]){if(!v)continue;hold(v.vca.gain,t);v.vca.gain.setTargetAtTime(0,t,rt)}}
+function synthOn(t,midi,vel,legato){const ty=engT();if(ty==='acid')acidOn(t,midi,vel,legato);else if(ty==='fm')fmOn(t,midi,vel,legato);else discoOn(t,midi,vel,legato)}
+function synthOff(t){const rt=Math.max(S.bass.env.r,.005)/3;if(A.disco)A.disco.offAt=t;for(const v of [A.disco,A.acid,A.fm]){if(!v)continue;hold(v.vca.gain,t);v.vca.gain.setTargetAtTime(0,t,rt)}}
 
 /* =====================================================================
    Sequencer / song arranger
@@ -966,7 +959,7 @@ function gksApplySound(b){
 /* ---- GK firmware: full settings (0B send, 0C request, 0D reply parts) ----
    Every sound setting in the firmware's gke_fields order (app/gke.c), as value × scale.
    Keep the two lists in step. */
-const GKF_TYPES=['moog','acid','fm','gtr'],GKF_IRS=['hall','plate','room','gate'],GKF_DEST=['CUTOFF','PITCH','VOLUME','PAN'];
+const GKF_TYPES=['moog','acid','fm','gtr','disco'],GKF_IRS=['hall','plate','room','gate'],GKF_DEST=['CUTOFF','PITCH','VOLUME','PAN'];
 const GKF_SDEF={l1:.5,l2:.5,pw1:.25,pw2:.25,pwmRate:.6,ratio:1,tone:12000,cut:500};
 function gkFields(lanes=LANES){const F=[],num=(o,k,sc,lo,hi,d=0)=>F.push({g:()=>o()[k]??d,s:v=>o()[k]=v,sc,lo,hi,key:k}),
   sel=(o,k,list,d)=>F.push({g:()=>Math.max(0,list.indexOf(o()[k]??d)),s:v=>o()[k]=list[v],sc:1,lo:0,hi:list.length-1,key:k}),
@@ -1007,12 +1000,12 @@ function sxFullMessages(lanes=GKS.lanes){const body=sxFullBody(lanes);if(body.le
 /* A full-settings body (after the command byte, as 0B or the joined 0D parts) → S. 16 lanes, or 8 (older firmware). */
 function gkApplyFull(b){if(b.length<4)return false;const n=b[2]<<7|b[3];if(b.length!==4+n*3)return false;
   const vals=[];for(let i=0;i<n;i++){const u=b[4+i*3]<<14|b[5+i*3]<<7|b[6+i*3];vals.push(u&0x100000?u-0x200000:u)}
-  const F=gkFields(n===gkFields(LANES).length?LANES:LANES_OLD),ti=F.findIndex(f=>f.type),type=GKF_TYPES[vals[ti]]||'moog';
+  const F=gkFields(n===gkFields(LANES).length?LANES:LANES_OLD),ti=F.findIndex(f=>f.type),type=GKF_TYPES[vals[ti]]==='moog'?'disco':GKF_TYPES[vals[ti]]||'disco';
   // The kit first (lane sounds index it), then the bass engine: its preset (or the first of that type) as the base.
   const kit=kitByWire(b[0]);if(kit&&kit.id!==S.drums.kit){S.drums.kit=kit.id;if(ctx)setTimeout(()=>loadKit(kit.id),0)}
   let bp=b[1]<BASS_PRESETS.length&&BASS_PRESETS[b[1]].type===type?b[1]:BASS_PRESETS.findIndex(p=>p.type===type);if(bp<0)bp=0;
   const P_=BASS_PRESETS[bp];S.bass.preset=bp;S.bass.uName=b[1]<BASS_PRESETS.length?null:S.bass.uName;
-  const base=P_.type==='moog'?Object.assign({},MOOG_DEF,clone(P_.p)):clone(P_.p),keep=new Set(Object.keys(base));S.bass.synth=base;
+  const base=clone(P_.p),keep=new Set(Object.keys(base));S.bass.synth=base;
   F.forEach((f,i)=>{if(i>=vals.length||f.type)return;const v=Math.max(f.lo,Math.min(f.hi,vals[i]/f.sc));
     if(f.ysynth&&!keep.has(f.ysynth))return;f.s(f.sc===1?Math.round(v):v)});
   const K_=KIT[S.drums.kit];S.drums.lanes.forEach(L=>{if(L.snd>=K_.sounds.length)L.snd=0});
@@ -1389,9 +1382,15 @@ function knobsFor(){const d=E.track==='drums';
       if(engT()==='fm')return E.kpage?[K('DETUNE',()=>sy.det,v=>sy.det=v,0,30,v=>v<.5?'OFF':Math.round(v)+' ct'),K('TONE',()=>sy.tone,v=>sy.tone=v,300,14000,hz,{log:1}),K('DRIVE',()=>sy.drive,v=>sy.drive=v,0,1),K('LEVEL',()=>S.bass.level,v=>S.bass.level=v,0,1)]
         :[K('RATIO',()=>Math.max(0,FM_RATIOS.indexOf(sy.ratio)),v=>sy.ratio=FM_RATIOS[v],0,FM_RATIOS.length-1,v=>'×'+FM_RATIOS[v],{list:1}),K('MOD AMT',()=>sy.index,v=>sy.index=v,0,12,v=>v.toFixed(1)),
           K('MOD DECAY',()=>sy.mdec,v=>sy.mdec=v,.02,2,sec,{log:1}),K('MOD SUST',()=>sy.msus,v=>sy.msus=v,0,1)];
-      if(!isMoog())return [K('TONE',()=>sy.tone,v=>sy.tone=v,200,14000,hz,{log:1}),K('LEVEL',()=>S.bass.level,v=>S.bass.level=v,0,1),K('PAN',()=>S.bass.pan,v=>S.bass.pan=v,-1,1,panF),K('GATE',()=>S.bass.gate,v=>S.bass.gate=v,.05,1)];
-      return E.kpage?[K('SUB OSC',()=>sy.sub,v=>sy.sub=v,0,1),K('DRIVE',()=>sy.drive,v=>sy.drive=v,0,1),K('FLT DECAY',()=>sy.fdec,v=>sy.fdec=v,.02,1.5,sec,{log:1}),K('LEVEL',()=>S.bass.level,v=>S.bass.level=v,0,1)]
-        :[K('CUTOFF',()=>sy.cut,v=>sy.cut=v,40,8000,hz,{log:1}),K('RESONANCE',()=>sy.res,v=>sy.res=v,0,1),K('ENV AMT',()=>sy.env,v=>sy.env=v,0,8000,hz),K('GLIDE',()=>sy.glide,v=>sy.glide=v,0,.3,sec)];}
+      if(!isDisco())return [K('TONE',()=>sy.tone,v=>sy.tone=v,200,14000,hz,{log:1}),K('LEVEL',()=>S.bass.level,v=>S.bass.level=v,0,1),K('PAN',()=>S.bass.pan,v=>S.bass.pan=v,-1,1,panF),K('GATE',()=>S.bass.gate,v=>S.bass.gate=v,.05,1)];
+      switch(Math.min(E.kpage,4)){   // DISCO: the FM-1's pages (app/gk.c osc_disco)
+        case 1:return [K('FM LEVEL',()=>sy.msus,v=>sy.msus=v,0,1),K('RATIO',()=>Math.max(0,FM_RATIOS.indexOf(sy.ratio)),v=>sy.ratio=FM_RATIOS[v],0,FM_RATIOS.length-1,v=>'×'+FM_RATIOS[v],{list:1}),
+          K('FM AMT',()=>sy.index,v=>sy.index=v,0,8,v=>v.toFixed(1)),K('FM DECAY',()=>sy.mdec,v=>sy.mdec=v,.02,2,sec,{log:1})];
+        case 2:return [K('CUTOFF',()=>sy.cut,v=>sy.cut=v,40,8000,hz,{log:1}),K('RESO',()=>sy.res,v=>sy.res=v,0,.96),K('ENV AMT',()=>sy.env,v=>sy.env=v,0,6000,hz),K('ENV DECAY',()=>sy.fdec,v=>sy.fdec=v,.02,3,sec,{log:1})];
+        case 3:return [K('PUNCH',()=>sy.envmod||0,v=>sy.envmod=v,0,24,v=>v<.05?'OFF':'+'+v.toFixed(1)+' ST',{step:.5}),K('PUNCH DEC',()=>sy.decay,v=>sy.decay=v,.01,1,sec,{log:1}),
+          K('GLIDE',()=>sy.glide,v=>sy.glide=v,0,.3,sec),K('DRIVE',()=>sy.drive,v=>sy.drive=v,0,1)];
+        case 4:return [K('LEVEL',()=>S.bass.level,v=>S.bass.level=v,0,1),K('PAN',()=>S.bass.pan,v=>S.bass.pan=v,-1,1,panF),K('GATE',()=>S.bass.gate,v=>S.bass.gate=v,.05,1),null];
+        default:return [K('SAW',()=>sy.l1,v=>sy.l1=v,0,1),K('PULSE',()=>sy.l2,v=>sy.l2=v,0,1),K('WIDTH',()=>sy.pw1??.5,v=>sy.pw1=v,.05,.95),K('SUB',()=>sy.sub,v=>sy.sub=v,0,1)]}}
     case 'env':if(d){const e=()=>L().env;return [K('ATTACK',()=>e().a,v=>e().a=v,0,1,v=>Math.round(v*100)+'ms'),K('DECAY',()=>e().d,v=>e().d=v,.02,1,v=>v>=.995?'NATURAL':pct(v)),
         K('PITCH',()=>e().p,v=>e().p=v,-12,12,v=>(v>0?'+':'')+v+'st',{step:1}),K('TONE',()=>e().t,v=>e().t=v,0,1,v=>v>=.99?'OFF':hz(50*2**(v*7.644)))]}
       {const e=S.bass.env;return [K('ATTACK',()=>e.a,v=>e.a=v,.001,2,sec,{log:1}),K('DECAY',()=>e.d,v=>e.d=v,.01,3,sec,{log:1}),K('SUSTAIN',()=>e.s,v=>e.s=v,0,1),K('RELEASE',()=>e.r,v=>e.r=v,.005,3,sec,{log:1})]}
@@ -1399,15 +1398,8 @@ function knobsFor(){const d=E.track==='drums';
       return [K('RATE',()=>l().rate,v=>l().rate=v,.05,20,v=>v.toFixed(2)+'Hz',{log:1}),K('DEPTH',()=>l().depth,v=>l().depth=v,0,1),
         K('SHAPE',()=>SHAPES.indexOf(l().shape),v=>l().shape=SHAPES[v],0,3,v=>SHAPES[v].slice(0,5).toUpperCase(),{list:1}),
         K('DEST',()=>Math.max(0,dests.indexOf(l().dest)),v=>l().dest=dests[v],0,dests.length-1,v=>dests[v],{list:1})]}
-    case 'osc':{if(!isMoog()){const sv=[E.page,E.kpage,E.track];E.oscTab=Math.min(E.oscTab,OSC_TABS[engT()].length-1);E.page='sound';E.kpage=E.oscTab;E.track='bass';
-        try{return knobsFor()}finally{[E.page,E.kpage,E.track]=sv}}const sy=S.bass.synth,W=OSC_W,wf=v=>['SINE','TRI','SAW','SQUARE','PULSE','NOISE'][v],oc=v=>(v>0?'+':'')+v+' OCT';
-      const wave=(lab,key)=>K(lab,()=>W.indexOf(sy[key]),v=>sy[key]=W[v],0,5,wf,{list:1}),pc=v=>Math.round(v*100)+'%';
-      if(E.oscTab===3)return [K('OSC1 WIDTH',()=>sy.pw1??.25,v=>sy.pw1=v,.05,.95,pc),K('OSC2 WIDTH',()=>sy.pw2??.25,v=>sy.pw2=v,.05,.95,pc),
-        K('PWM RATE',()=>sy.pwmRate??.6,v=>sy.pwmRate=v,.05,12,v=>v.toFixed(2)+'Hz',{log:1}),K('PWM DEPTH',()=>sy.pwmDepth||0,v=>sy.pwmDepth=v,0,.45,pc)];
-      if(E.oscTab===0)return [wave('OSC1 WAVE','w1'),K('OSC1 OCT',()=>sy.o1oct,v=>sy.o1oct=v,-2,2,oc,{list:1}),wave('OSC2 WAVE','w2'),K('OSC2 OCT',()=>sy.o2oct,v=>sy.o2oct=v,-2,2,oc,{list:1})];
-      if(E.oscTab===1)return [K('OSC2 SEMI',()=>sy.o2semi,v=>sy.o2semi=v,-12,12,v=>(v>0?'+':'')+v+' ST',{list:1}),K('OSC2 DETUNE',()=>sy.det,v=>sy.det=v,-50,50,v=>(v>0?'+':'')+Math.round(v)+' ct'),
-        K('SUB OCT',()=>sy.subOct,v=>sy.subOct=v,-2,-1,v=>v+' OCT',{list:1}),K('SUB WAVE',()=>['square','sine','triangle'].indexOf(sy.subW),v=>sy.subW=['square','sine','triangle'][v],0,2,v=>['SQUARE','SINE','TRI'][v],{list:1})];
-      return [K('OSC1 LVL',()=>sy.l1,v=>sy.l1=v,0,1),K('OSC2 LVL',()=>sy.l2,v=>sy.l2=v,0,1),K('SUB LVL',()=>sy.sub,v=>sy.sub=v,0,1),K('NOISE LVL',()=>sy.noise,v=>sy.noise=v,0,1)]}
+    case 'osc':{const sv=[E.page,E.kpage,E.track];E.oscTab=Math.min(E.oscTab,OSC_TABS[engT()].length-1);E.page='sound';E.kpage=E.oscTab;E.track='bass';
+        try{return knobsFor()}finally{[E.page,E.kpage,E.track]=sv}}
     case 'eq':{const b=()=>trk().eq[E.eqBand],r=EQR[E.eqBand],bandK=K('BAND',()=>E.eqBand,v=>E.eqBand=v,0,4,v=>v===HC?'HIGH CUT':'BAND '+(v+1),{list:1});
       if(E.eqBand===HC)return [bandK,K('FREQ',()=>b().f,v=>b().f=v,r[0],r[1],v=>v>=19990?'OFF':hz(v),{log:1}),K('SLOPE',()=>b().sl===24?1:0,v=>b().sl=v?24:12,0,1,v=>v?'24dB/oct':'12dB/oct',{list:1}),K('RESO',()=>b().q,v=>b().q=v,.5,6,v=>v.toFixed(2),{log:1})];
       return [bandK,
@@ -1459,7 +1451,7 @@ function applyFxPreset(i,j){const pr=FX_PRESETS[i][j],f=S.fx[i];f.p=[...pr.p];if
 function setKit(id){const old=KIT[S.drums.kit];S.drums.kit=id;const k=KIT[id];
   S.drums.lanes.forEach(L=>{const role=old.sounds[Math.min(L.snd,old.sounds.length-1)][1];L.snd=findRole(id,role)});
   if(ctx)setTimeout(()=>loadKit(id),0);msg('KIT: '+k.name);changed()}
-function setBassPreset(i){if(i>=BASS_PRESETS.length){loadMoogUser(i-BASS_PRESETS.length);return}if(ctx)synthOff(ctx.currentTime);if(BASS_PRESETS[i].type!==engT())E.oscTab=0;const p=BASS_PRESETS[i];S.bass.preset=i;S.bass.uName=null;S.bass.synth=p.type==='moog'?Object.assign({},MOOG_DEF,clone(p.p)):clone(p.p);S.bass.env=clone(p.env);if(ctx)applyAudio();msg('BASS: '+p.name);E.kpage=0;changed()}
+function setBassPreset(i){if(i>=BASS_PRESETS.length){loadMoogUser(i-BASS_PRESETS.length);return}if(ctx)synthOff(ctx.currentTime);if(BASS_PRESETS[i].type!==engT())E.oscTab=0;const p=BASS_PRESETS[i];S.bass.preset=i;S.bass.uName=null;S.bass.synth=clone(p.p);S.bass.env=clone(p.env);if(ctx)applyAudio();msg('BASS: '+p.name);E.kpage=0;changed()}
 function setControlAbs(id,v,cc){
   if(id[0]==='k'){const k=curKnobs[+id[1]];if(!k)return;
     if(k.rel){const raw=Math.round(v*127),last=E.ccTrack[cc];E.ccTrack[cc]=raw;
@@ -1486,7 +1478,7 @@ const HINTS={pads:'Tap a pad. Intros/fills play for 1 bar, variations switch at 
   seq:'Click = add/select hit (click again = delete) · knobs/arrows edit the selected hit: move ◀▶ ▲▼, length ◀ ▶ · velocity: drag the VEL lane, scroll on a hit, or +/− · Esc = deselect · Shift = accent · Alt/⌥ = FX throw (cycles R/D/C/X) · ALGORITHM pot walks lanes 1–8 → BASS',
   seqb:'Click = add/select note (again = delete) · knobs/arrows edit it: move ◀▶, pitch ▲▼, length ◀ ▶ · velocity: VEL lane / scroll / +/− · Shift = accent · Alt/⌥ = slide · Esc = deselect',
   sound:'PRESET pot = drum kit / bass preset. Click a sound to assign it to the selected lane.',
-  env:'Drums: each lane (hit) has its own envelope. Bass: amp ADSR.',lfo:'LFO per track, knobs 1-4.',osc:'OSC: editor for the selected bass engine (Moog / Acid / FM / guitar) — tabs pick the knob page. Filter & glide are on the SOUND page.',
+  env:'Drums: each lane (hit) has its own envelope. Bass: amp ADSR.',lfo:'LFO per track, knobs 1-4.',osc:'OSC: editor for the selected bass engine (Disco / Acid / FM / guitar) — tabs pick the knob page. Filter & glide are on the SOUND page.',
   eq:'4-band parametric EQ per track (low shelf, 2 peaks, high shelf) + HIGH CUT (band 5): FREQ (max = OFF), SLOPE 12/24 dB/oct, RESO.',comp:'Drums: DRUM BUS = whole kit, chips 1-8 = one compressor per drum sound. ON/OFF bypasses a compressor and keeps its settings. Auto make-up gain.',
   fx:'FX button cycles slots. PRESET pot / preset buttons load presets. Click a card header to switch it on/off. Drum lanes send to every slot (SEQ page knobs).',
   midi:'In: ch10 GM drum notes = lanes 1-16 (36 38 42 46 39 41 48 49, then 35 40 37 44 45 51 54 56), notes 60-75 & Program Change = pads, other ch = bass. Start/Stop honoured.',
@@ -1536,27 +1528,22 @@ function pageHTML(){const d=E.track==='drums';
         <small>Name files with their note (e.g. bass_E1.wav, A2.wav or MIDI number 40). Missing notes are pitched from the nearest sample.</small></div>
         <small>${un.length?un.map(m=>nn(m)+': '+esc(USER.bassNames[m])).join(' · '):'No samples loaded yet.'}</small>`:'';
       return `<div class="title">BASS PRESET (${ENG_NAME[pr.type]||(pr.set==='user'?'YOUR SAMPLES':'RECORDED BASS GUITAR')})</div><div class="big">${esc(bassName())}</div>${pr.src&&!S.bass.uName?`<small>${esc(pr.src)}</small>`:''}${userBox}
-      ${pr.type!=='gtr'?`<div class="row" style="margin-top:8px">${({moog:['FILTER / GLIDE','OSC / DRIVE'],acid:['FILTER / ENV','WAVE / ACCENT'],fm:['MODULATOR','TONE / DRIVE']})[pr.type].map((l,i)=>`<button class="chip ${E.kpage===i?'on':''}" data-kpage="${i}">${l}</button>`).join('')}</div>`:''}
+      ${pr.type!=='gtr'?`<div class="row" style="margin-top:8px">${({disco:OSC_TABS.disco,acid:['FILTER / ENV','WAVE / ACCENT'],fm:['MODULATOR','TONE / DRIVE']})[pr.type].map((l,i)=>`<button class="chip ${E.kpage===i?'on':''}" data-kpage="${i}">${l}</button>`).join('')}</div>`:''}
       ${pr.type==='acid'?'<small>ACCENT plays on accented steps (velocity ≥ 115). SLIDE steps glide without retriggering — just like the classic box.</small>':''}
-      <div class="title">MOOG ENGINE</div><div class="slist">${BASS_PRESETS.map((b,i)=>b.type==='moog'?`<button class="snd ${S.bass.preset===i&&!S.bass.uName?'on':''}" data-bp="${i}">${b.name}</button>`:'').join('')}</div>
-      ${['acid','fm'].map(ty=>`<div class="title">${ENG_NAME[ty]}</div><div class="slist">${BASS_PRESETS.map((b,i)=>b.type===ty?`<button class="snd ${S.bass.preset===i&&!S.bass.uName?'on':''}" data-bp="${i}">${b.name}</button>`:'').join('')}</div>`).join('')}${moogSaveRow('nmMoogS')}
+      <div class="title">DISCO ENGINE</div><div class="slist">${BASS_PRESETS.map((b,i)=>b.type==='disco'?`<button class="snd ${S.bass.preset===i&&!S.bass.uName?'on':''}" data-bp="${i}">${b.name}</button>`:'').join('')}</div>${moogSaveRow('nmMoogS')}
       <div class="title">BASS GUITARS (recorded, multisampled)</div><div class="slist">${BASS_PRESETS.map((b,i)=>b.type==='gtr'?`<button class="snd ${S.bass.preset===i?'on':''}" data-bp="${i}">${b.name}</button>`:'').join('')}</div>
       <div class="title" style="margin-top:10px">CREDITS</div><small>Bass recordings: FluidR3_GM SoundFont by Frank Wen, via gleitz/midi-js-soundfonts (CC BY 3.0).</small>`}
   case 'env':return (d?laneChips():'<div class="title">BASS AMP ENVELOPE</div>')+`<canvas class="lcdc" id="cv"></canvas>`;
   case 'osc':{const ty=engT(),tabs=OSC_TABS[ty];E.oscTab=Math.min(E.oscTab,tabs.length-1);
     const head=`<div class="patsel">${tabs.map((t,i)=>`<button class="chip ${E.oscTab===i?'on':''}" data-osctab="${i}">${t}</button>`).join('')}<span class="sep"></span><span>${ENG_NAME[ty]||'RECORDED BASS'} · ${esc(bassName())}</span></div>`;
-    if(ty!=='moog'){const sy=S.bass.synth;
-      if(ty==='gtr')return head+`<div class="big" style="margin-top:8px">${esc(bassName())}</div><p>Recorded bass guitar — no oscillators to edit. Knobs: TONE (brightness), LEVEL, PAN, GATE (note length). Shape attack/release on ENV. Pick a Moog, Acid or FM preset with the PRESET pot for a synth engine.</p>`;
+    {const sy=S.bass.synth;
+      if(ty==='gtr')return head+`<div class="big" style="margin-top:8px">${esc(bassName())}</div><p>Recorded bass guitar — no oscillators to edit. Knobs: TONE (brightness), LEVEL, PAN, GATE (note length). Shape attack/release on ENV. Pick a Disco, Acid or FM preset with the PRESET pot for a synth engine.</p>`;
       const box=(k,v)=>`<div><small>${k}</small>${v}</div>`,hzT=v=>v>=1000?(v/1000).toFixed(1)+'kHz':Math.round(v)+'Hz',ms=v=>v<1?Math.round(v*1000)+'ms':v.toFixed(2)+'s';
-      const kv=ty==='acid'?box('WAVE',sy.wave==='square'?'SQUARE':'SAW')+box('CUTOFF',hzT(sy.cut))+box('RESONANCE',pct(sy.res))+box('ENV MOD',hzT(sy.envmod))+box('DECAY',ms(sy.decay))+box('ACCENT',pct(sy.accent))+box('DRIVE',pct(sy.drive))
+      const kv=ty==='disco'?box('OSC','SAW '+pct(sy.l1)+' · PULSE '+pct(sy.l2)+' ('+pct(sy.pw1??.5)+') · SUB '+pct(sy.sub))+box('FM',pct(sy.msus)+' ×'+sy.ratio+' amt '+sy.index.toFixed(1)+' · '+ms(sy.mdec))
+        +box('FILTER',hzT(sy.cut)+' reso '+pct(sy.res)+' + '+hzT(sy.env)+' · '+ms(sy.fdec))+box('PUNCH',(sy.envmod||0)<.05?'OFF':'+'+(+sy.envmod).toFixed(1)+' st · '+ms(sy.decay))+box('GLIDE',sy.glide>.003?ms(sy.glide):'OFF')+box('DRIVE','×'+(1+2*sy.drive).toFixed(2))
+        :ty==='acid'?box('WAVE',sy.wave==='square'?'SQUARE':'SAW')+box('CUTOFF',hzT(sy.cut))+box('RESONANCE',pct(sy.res))+box('ENV MOD',hzT(sy.envmod))+box('DECAY',ms(sy.decay))+box('ACCENT',pct(sy.accent))+box('DRIVE',pct(sy.drive))
         :box('RATIO','×'+sy.ratio)+box('MOD AMT',sy.index.toFixed(1))+box('MOD ENV',ms(sy.mdec)+' → '+pct(sy.msus))+box('DETUNE',sy.det?Math.round(sy.det)+' ct':'OFF')+box('TONE',hzT(sy.tone))+box('DRIVE',pct(sy.drive));
-      return head+`<canvas class="lcdc" id="cv" style="height:150px"></canvas><div class="kv">${kv}</div>${ty==='acid'?'<small>ACCENT = steps with velocity ≥ 115. SLIDE steps glide without retriggering.</small>':''}${moogSaveRow('nmMoogO')}`}
-    const sy=S.bass.synth,wn=(w,pw)=>w==='pulse'?'PULSE '+Math.round((pw??.25)*100)+'%':({sine:'SINE',triangle:'TRI',sawtooth:'SAW',square:'SQR',noise:'NOISE'})[w];
-    return head+`
-    <canvas class="lcdc" id="cv" style="height:150px"></canvas><div class="kv">
-    <div><small>OSC 1</small>${wn(sy.w1,sy.pw1)} ${sy.o1oct>0?'+':''}${sy.o1oct} oct · ${pct(sy.l1)}</div>
-    <div><small>OSC 2</small>${wn(sy.w2,sy.pw2)} ${sy.o2oct>0?'+':''}${sy.o2oct} oct ${sy.o2semi>0?'+':''}${sy.o2semi} st ${Math.round(sy.det)} ct · ${pct(sy.l2)}</div>
-    <div><small>SUB</small>${(sy.subW||'square').toUpperCase()} ${sy.subOct} oct · ${pct(sy.sub)}</div><div><small>NOISE</small>${pct(sy.noise)}</div><div><small>PWM</small>${sy.pwmDepth?pct(sy.pwmDepth/.45)+' @ '+(sy.pwmRate??.6).toFixed(2)+'Hz':'OFF'}</div></div>${moogSaveRow('nmMoogO')}`}
+      return head+`<canvas class="lcdc" id="cv" style="height:150px"></canvas><div class="kv">${kv}</div>${ty==='acid'?'<small>ACCENT = steps with velocity ≥ 115. SLIDE steps glide without retriggering.</small>':''}${moogSaveRow('nmMoogO')}`}}
   case 'lfo':return `<div class="title">${d?'DRUMS':'BASS'} LFO</div><canvas class="lcdc" id="cv"></canvas>`;
   case 'eq':return `<div class="title">${d?'DRUMS':'BASS'} EQ</div><canvas class="lcdc" id="cv"></canvas><div class="kv">${trk().eq.map((b,i)=>`<div data-band="${i}" style="cursor:pointer;${E.eqBand===i?'border-color:var(--lcdInk)':''}">${i===HC?`<small>HIGH CUT · ${b.sl===24?24:12}dB/oct</small>${hcOff(b)?'OFF':hz(b.f)+' reso '+b.q.toFixed(2)}`:`<small>BAND ${i+1} · ${b.t.toUpperCase()}</small>${hz(b.f)} ${b.g>0?'+':''}${b.g.toFixed(1)}dB Q${b.q.toFixed(1)}`}</div>`).join('')}</div>`;
   case 'comp':{const c=compObj(),k=KIT[S.drums.kit];
@@ -1634,6 +1621,8 @@ const FACTORY_GROOVES=()=>{const sh='x.x'.repeat(8),gs=[...'.g.'.repeat(8)];gs[1
  grv('BRUNO WHAT I LIKE · 134','16',1,['x......x..x.....','........X.......','x.x.x.x.x.x.xxxx','','........X.......'],'G#1^ . . . . . . . G#1 . . . A#1~ C2 . .'),
  ]};
 function lib(){const l=store.get('da.lib',{seqs:[],scenes:[],songs:[]});l.moog=l.moog||[];
+  if(!l.discoV){l.moog=l.moog.filter(m=>OLD_MOOG[m.base]==null);l.moog.forEach(m=>{if(m.base>=29&&m.base<40)m.base-=13});l.discoV=1;store.set('da.lib',l)} // MY SYNTH SOUNDS from before DISCO: the MODEL D ones deleted, ACID/FM renumbered
+  if(!l.discoV2){l.moog=l.moog.filter(m=>!(m.base>=16&&m.base<27));l.discoV2=1;store.set('da.lib',l)} // and the ACID/FM ones (only the 8 disco presets now)
   if(!l.groovesV){l.seqs.push(...FACTORY_GROOVES());l.groovesV=3;store.set('da.lib',l)}
   else if(l.groovesV<3){const F=FACTORY_GROOVES();
     if(l.groovesV<2){const w=F.find(g=>g.name.startsWith('WE WILL')),ix=l.seqs.findIndex(x=>x.name===w.name);if(ix>=0)l.seqs[ix]=w;else l.seqs.push(w)} // v2: fuller stomp-clap + bass
@@ -1645,8 +1634,8 @@ function moogLib(){return lib().moog}
 function bassName(){return S.bass.uName||BASS_PRESETS[S.bass.preset].name}
 function bassPresetIndex(){if(S.bass.uName){const j=moogLib().findIndex(m=>m.name===S.bass.uName);if(j>=0)return BASS_PRESETS.length+j}return S.bass.preset}
 function loadMoogUser(j){const u=moogLib()[j];if(!u)return;const bt=BASS_PRESETS[u.base]?.type;S.bass.preset=bt&&bt!=='gtr'?u.base:0;
-  S.bass.synth=BASS_PRESETS[S.bass.preset].type==='moog'?Object.assign({},MOOG_DEF,clone(u.synth)):clone(u.synth);S.bass.env=clone(u.env);S.bass.uName=u.name;if(ctx)applyAudio();msg('BASS: '+u.name);E.kpage=0;changed()}
-function saveMoogUser(name){if(!isSynth()){msg('Pick a synth preset first');return}name=(name||'').trim().toUpperCase().slice(0,20)||'MY MOOG';
+  S.bass.synth=clone(u.synth);S.bass.env=clone(u.env);S.bass.uName=u.name;if(ctx)applyAudio();msg('BASS: '+u.name);E.kpage=0;changed()}
+function saveMoogUser(name){if(!isSynth()){msg('Pick a synth preset first');return}name=(name||'').trim().toUpperCase().slice(0,20)||'MY BASS';
   if(BASS_PRESETS.some(b=>b.name===name)){msg('Name taken by a factory preset');return}
   const lb=lib(),it={name,base:S.bass.preset,synth:clone(S.bass.synth),env:clone(S.bass.env)},ix=lb.moog.findIndex(m=>m.name===name);
   if(ix>=0)lb.moog[ix]=it;else lb.moog.push(it);store.set('da.lib',lb);S.bass.uName=name;msg((ix>=0?'Updated ':'Saved ')+name);changed()}
@@ -1659,7 +1648,7 @@ function saveHTML(){const lb=lib(),list=(arr,kind)=>arr.map((x,i)=>`<div><span>$
   <div class="box"><div class="title">SCENE · SCENE ${E.scene+1}</div><div class="row"><input type="text" id="nmScene" value="${esc(S.scenes[E.scene].name)}"><button class="chip" data-save="scenes">SAVE</button><button class="chip" data-act="sxscene">SEND SCENE TO FM-1</button></div><small>LOAD replaces scene ${E.scene+1}</small><div class="lib">${list(lb.scenes,'scenes')}</div></div>
   <div class="box"><div class="title">SONG</div><div class="row"><input type="text" id="nmSong" value="${esc(S.name)}"><button class="chip" data-save="songs">SAVE</button></div>
   <div class="row"><button class="chip" data-act="new">NEW SONG</button><button class="chip" data-act="demo">DEMO</button><button class="chip" data-act="export">EXPORT</button><button class="chip" data-act="import">IMPORT</button></div><div class="lib">${list(lb.songs,'songs')}</div></div>
-  <div class="box"><div class="title">SYNTH SOUND · ${esc(bassName())}</div>${isSynth()?`<div class="row"><input type="text" id="nmMoog" maxlength="20" value="${esc(S.bass.uName||'MY '+BASS_PRESETS[S.bass.preset].name)}"><button class="chip" data-msave="nmMoog">SAVE</button></div>`:'<small>Pick a Moog, Acid or FM preset to save a sound.</small>'}<small>All engine settings + amp envelope. Shared by every song.</small><div class="lib">${list(lb.moog,'moog')}</div></div>
+  <div class="box"><div class="title">SYNTH SOUND · ${esc(bassName())}</div>${isSynth()?`<div class="row"><input type="text" id="nmMoog" maxlength="20" value="${esc(S.bass.uName||'MY '+BASS_PRESETS[S.bass.preset].name)}"><button class="chip" data-msave="nmMoog">SAVE</button></div>`:'<small>Pick a Disco, Acid or FM preset to save a sound.</small>'}<small>All engine settings + amp envelope. Shared by every song.</small><div class="lib">${list(lb.moog,'moog')}</div></div>
   ${midiBox()}</div>`}
 /* =====================================================================
    MIDI FILE IMPORT — Standard MIDI Files (format 0/1), bar X → bar Y, into consecutive slots
@@ -1804,10 +1793,9 @@ function after(){const C=cvs();if(!C)return;const {g,w,h}=C,d=E.track==='drums';
       g.globalAlpha=.45;curve(true);g.globalAlpha=1;curve(false);g.fillStyle='#5fb79a';g.fillText('FILTER ENVELOPE over 1.2 s — bright: normal step · faint: ACCENT step',8,14)}
     else{const cyc=2,draw=I=>{g.beginPath();for(let x=0;x<=w;x++){const ph=x/w*cyc,y=Math.sin(2*Math.PI*ph+I*Math.sin(2*Math.PI*sy.ratio*ph));x?g.lineTo(x,h/2-y*(h/2-14)):g.moveTo(x,h/2-y*(h/2-14))}g.stroke()};
       g.globalAlpha=.4;draw(sy.index*sy.msus);g.globalAlpha=1;draw(sy.index);g.fillStyle='#5fb79a';g.fillText('FM WAVE — bright: note attack (full MOD AMT) · faint: after MOD DECAY (sustain)',8,14)}}
-  if(E.page==='osc'&&isMoog()){const sy=S.bass.synth,wv=(w,ph,pw)=>{ph=((ph%1)+1)%1;return w==='noise'?rnd():w==='pulse'?(ph<(pw??.25)?1:-1):w==='sine'?Math.sin(ph*2*Math.PI):w==='triangle'?1-4*Math.abs(ph-.5):w==='sawtooth'?2*ph-1:ph<.5?1:-1};
-    const r2=2**(sy.o2oct+sy.o2semi/12+sy.det/1200),r1=2**sy.o1oct,rs=2**(sy.subOct+1)/2,cyc=2;g.beginPath();let pk=0;const ys=[];
-    for(let x=0;x<=w;x++){const ph=x/w*cyc;let y=sy.l1*wv(sy.w1,ph*r1,sy.pw1)+sy.l2*wv(sy.w2,ph*r2,sy.pw2)+sy.sub*.6*wv(sy.subW||'square',ph*rs*2/2)+(sy.noise||0)*.35*rnd();ys.push(y);pk=Math.max(pk,Math.abs(y))}
-    ys.forEach((y,x)=>g.lineTo(x,h/2-y/(pk||1)*(h/2-12)));g.stroke();g.fillStyle='#5fb79a';g.fillText('MIXED OSCILLATOR OUTPUT (2 cycles of OSC 1)',8,14)}
+  if(E.page==='osc'&&isDisco()){const sy=S.bass.synth,pw=sy.pw1??.5,cyc=2,ys=[];let pk=0;g.beginPath(); // 2 cycles of the saw: the mix at the note's start
+    for(let x=0;x<=w;x++){const ph=x/w*cyc,p=ph%1,y=sy.l1*(2*p-1)+sy.l2*(p<pw?1:-1)+sy.sub*(Math.floor(ph)%2?-1:1)+sy.msus*Math.sin(2*Math.PI*ph+sy.index*Math.sin(2*Math.PI*sy.ratio*ph));ys.push(y);pk=Math.max(pk,Math.abs(y))}
+    ys.forEach((y,x)=>g.lineTo(x,h/2-y/(pk||1)*(h/2-12)));g.stroke();g.fillStyle='#5fb79a';g.fillText('OSCILLATOR MIX AT THE NOTE START (saw + pulse + sub + FM), 2 cycles',8,14)}
   if(E.page==='lfo'){const l=trk().lfo;g.beginPath();for(let x=0;x<=w;x++){const ph=(x/w*3)%1;let y;
       switch(l.shape){case 'sine':y=Math.sin(ph*2*Math.PI);break;case 'triangle':y=1-4*Math.abs(ph-.5);break;case 'sawtooth':y=2*ph-1;break;default:y=ph<.5?1:-1}
       g.lineTo(x,h/2-y*l.depth*(h/2-14))}g.stroke();g.fillStyle='#5fb79a';g.fillText(`RATE ${l.rate.toFixed(2)}Hz · DEPTH ${pct(l.depth)} · ${l.shape.toUpperCase()} → ${l.dest}`,8,14)}

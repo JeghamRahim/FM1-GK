@@ -14,8 +14,8 @@ of this firmware.
   ride), sampled (sent from the web app, or from the microSD card) or synthesized (808 and 909 engines). Each lane has
   level, pan, an ADSR envelope, pitch, a three-band tone (low shelf, bell, high shelf), its FX sends, and the kick and
   snare a compressor.
-- **Bass:** the web app's 40 presets on Moog, Acid (303), FM and plucked-string guitar voices, with an envelope, an
-  analogue-style ladder filter, an LFO and an arpeggiator.
+- **Bass:** the web app's 22 disco-engine presets (the disco file's 8, the 8 GM basses, 6 plucked electric styles) and
+  the SD card's sampled basses, with an envelope, a resonant filter, an LFO and an arpeggiator.
 - **Tracks and FX:** drum and bass tracks with EQ, high cut and FET-style compressors; reverb (hall, plate, room,
   gate), chorus and drive as sends; a master limiter.
 - **Sequencer:** 2 scenes × 12 slots (intro, variations, fills, outro) played from the 16 white keys, with the web

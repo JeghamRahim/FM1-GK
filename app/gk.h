@@ -214,7 +214,7 @@ void gk_rec_knob(unsigned knob, int delta);             /* 0-3 K1-K4, 4 the clic
 void gk_click_text(char out[8]);
 unsigned gk_tempo_display(unsigned *external);
 const char *gk_ble_device_name(void);                 /* BLUETOOTH HOST: the device K4 picks, "" if none */         /* the tempo shown: the followed MIDI clock's when following */
-/* SYNTH pages (EDIT): the bass engine's settings, 4 knobs a page (MOOG 6 pages, ACID 2, FM 2, GUITAR 1). */
+/* SYNTH pages (EDIT): the bass engine's settings, 4 knobs a page (DISCO 5 pages, ACID 2, FM 2, GUITAR 1). */
 unsigned gk_osc_pages(void);
 const char *gk_osc_engine(void);
 const char *gk_osc_view(unsigned page, struct gk_fx_view *view);   /* returns the page name */

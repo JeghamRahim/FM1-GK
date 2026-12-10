@@ -21,13 +21,12 @@ const E909 = eval(grab('const E909=[', '];\n'));
 const KITS = eval(grab('const KITS=[', '];\nconst KIT='));
 const BASS = eval(grab('const BASS_PRESETS=[', '\n];'));
 const FX = eval(grab('const FX_PRESETS=[', '];const FXS'));
-const MOOG_DEF = line('MOOG_DEF');
 const ROLE_FALLBACK = line('ROLE_FALLBACK');
 const DIVS = eval(grab('const DIVS=[', '];\n'));
 
 const ROLES = ['kick', 'kick2', 'snare', 'snare2', 'rim', 'clap', 'chh', 'phh', 'ohh', 'ltom', 'mtom', 'htom', 'crash', 'ride', 'shaker', 'cowbell', 'clave'];
 const WAVES = ['sine', 'triangle', 'sawtooth', 'square', 'pulse', 'noise'];
-const TYPES = ['moog', 'acid', 'fm', 'gtr'];
+const TYPES = ['moog', 'acid', 'fm', 'gtr', 'disco'];
 const IRS = ['hall', 'plate', 'room', 'gate'];
 const f = v => { const s = (+v).toPrecision(6).replace(/\.?0+$/, ''); return (s.includes('.') || s.includes('e') ? s : s + '.0') + 'f'; };
 const str = s => JSON.stringify(s.replace(/[^\x20-\x7e]/g, '-'));
@@ -39,7 +38,7 @@ out.push(`enum { GKE_BASS_PRESETS = ${BASS.length}, GKE_KITS = ${KITS.length}, G
 out.push(`static const uint8_t gke_fx_counts[4] = {${FX.map(x => x.length).join(', ')}};`);
 out.push('static const struct gke_bass_preset gke_bass_presets[GKE_BASS_PRESETS] = {');
 for (const b of BASS) {
-  const p = b.type === 'moog' ? Object.assign({}, MOOG_DEF, b.p) : b.p;
+  const p = b.p;
   const v = {
     type: TYPES.indexOf(b.type), w1: wave(p.w1), w2: wave(p.w2), subw: wave(p.subW ?? 'square'), wave: wave(p.wave ?? 'sawtooth'),
     o1oct: p.o1oct ?? 0, o2oct: p.o2oct ?? 0, o2semi: p.o2semi ?? 0, suboct: p.subOct ?? -1,
